@@ -1,0 +1,46 @@
+# DevOS build plan (v1)
+
+Decisions come from the spike phase: `docs/adr/` (all 13 accepted 2026-12-13) and `docs/SPIKES_SUMMARY.md`. Raw findings stay in `~/Code/devos-spikes`.
+
+**Stack:** companion in TypeScript/Node (`companion/`), phone app in Flutter (`phone/`, Android first, iPhone too). During development, agents only work in `~/devos-spike-sandbox/`.
+
+## Milestone 1: the first slice, end to end
+> From the phone: start a task in a sandbox project → watch its output live → approve one permission request → see it finish.
+
+**Companion**
+- Runs one agent through the Agent SDK, driving the installed `claude` (ADR 0001), as one streaming session with our own session record (ADR 0003), in its own git worktree and branch (ADR 0005).
+- Permission requests go into a durable approval queue and wait for an answer from the phone (ADR 0002).
+- HTTP + WebSocket server bound only to the Mac's Tailscale address (retry until the interface has it), with a random token on every request (ADR 0010).
+- Every event has an id and is kept, so the phone can catch up from its last id; heartbeat every 5 s; dead clients dropped.
+- Storage for the queue, session records and events: to decide at the start (SQLite is the likely choice).
+
+**Phone (Flutter)**
+- Pairing: enter or scan the Mac's address and token once.
+- Screens: task list, "new task" (project + prompt), live output, approval card (allow / deny, with the reason).
+- Reconnects by itself on app foreground and when heartbeats stop; shows "Mac not responding since HH:MM" instead of a stale "live".
+
+**Done when:** on the Android phone over mobile data, a task in `~/devos-spike-sandbox/project-a` starts, its output streams live, one permission request is approved from the phone, and the task finishes; locking the phone mid-task and coming back loses no events.
+
+## Milestone 2: working while you're away
+- Companion as a LaunchAgent at login, with a full PATH and no projects in protected folders (ADR 0006).
+- "Before you leave" check: today's queued tasks, what each needs, pre-approval from the user-wide permission memory behind the guard hook (ADR 0008), at-the-Mac warnings (restart password, Docker, updates).
+- Keep-awake while agents run, and away mode on power (ADR 0007).
+- Network drops: "paused, offline" and automatic resume (ADR 0009).
+- Push notifications for approvals when the phone is locked (Firebase Cloud Messaging; to design).
+
+## Milestone 3: inbox, router and voice
+- Thought inbox on the phone (typed and voice).
+- Haiku router suggests where placeless prompts go; handoff summaries for finished tasks (ADR 0012).
+- Voice memos transcribed with the Gemini API, key in the macOS Keychain (ADR 0013).
+
+## Milestone 4: usage view
+- 5-hour and weekly % from the freshest source, with its age; per-task tokens from `modelUsage`; every projection labelled as an estimate (ADR 0004).
+
+## Milestone 5: terminal fallback
+- Phone terminal with a server-side screen model, one viewer owning the size, and a labelled key bar with Ctrl (ADR 0011).
+
+## Rules that carry over from the spikes
+- Network servers bind to the Tailscale address (or 127.0.0.1), never `0.0.0.0`; anything that can run commands needs a token.
+- Shells and agents started by the companion get no `CLAUDE*` variables from its own environment.
+- After `npm install`, node-pty's `spawn-helper` needs `chmod +x` (milestone 5).
+- Usage and cost figures are estimates and are labelled as such.

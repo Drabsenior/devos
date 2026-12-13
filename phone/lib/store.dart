@@ -200,10 +200,11 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     } catch (_) {}
   }
 
-  /// Returns the new task's id, or throws with the companion's error message.
-  Future<String> startTask(String project, String prompt) async {
+  /// Returns the new task's id, or throws with the companion's error message. `queue`: wait for "before you leave".
+  Future<String> startTask(String project, String prompt, {bool queue = false}) async {
     final r = await http
-        .post(Uri.parse('${pairing!.base}/api/tasks'), headers: _headers, body: jsonEncode({'project': project, 'prompt': prompt}))
+        .post(Uri.parse('${pairing!.base}/api/tasks'), headers: _headers,
+            body: jsonEncode({'project': project, 'prompt': prompt, 'queue': queue}))
         .timeout(const Duration(seconds: 20));
     final j = jsonDecode(r.body) as Json;
     if (r.statusCode != 201) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
@@ -238,6 +239,22 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
     return j;
   }
+
+  Future<Json> leaveCheck() async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/leave-check'), headers: _headers).timeout(const Duration(seconds: 30));
+    final j = jsonDecode(r.body) as Json;
+    if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
+    return j;
+  }
+
+  /// Start the queued tasks with the rules the user kept ticked; optionally turn Away mode on.
+  Future<void> approveLeave(Map<String, List<String>> rulesByTask, bool away) =>
+      _post('/api/leave-check', {
+        'away': away,
+        'tasks': [for (final e in rulesByTask.entries) {'id': e.key, 'rules': e.value}],
+      });
+
+  Future<void> startQueued(String taskId) => _post('/api/tasks/$taskId/start');
 
   Future<void> setAway(bool on) async {
     mac = await _post('/api/away', {'on': on});

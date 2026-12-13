@@ -136,7 +136,7 @@ export const merge = (id: string) => serial(() => {
 
 export const discard = (id: string) => serial(() => {
   const t = need(id);
-  if (!FINISHED.includes(t.status)) throw new Error(`task is ${t.status}`);
+  if (![...FINISHED, 'queued'].includes(t.status)) throw new Error(`task is ${t.status}`);
   cleanup(t);
   emit(t.id, 'discarded', { branch: t.branch });
   const done = updateTask(t.id, { status: 'discarded' });

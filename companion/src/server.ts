@@ -8,6 +8,8 @@ import { listProjects, startTask, answer, resume, stop, keepWaiting } from './ag
 import { status as macStatus, setAway } from './power.ts';
 import { listTasks, pendingApprovals } from './db.ts';
 import { changes, merge, discard } from './review.ts';
+import { leaveCheck, approveLeave } from './leave.ts';
+import { startQueued } from './agent.ts';
 import { eventsSince, lastEventId, subscribe } from './events.ts';
 
 const HEARTBEAT_MS = 5000;
@@ -29,13 +31,18 @@ export function makeServer(token: string) {
       if (req.method === 'GET' && url.pathname === '/api/projects') return send(res, 200, { projects: listProjects() });
       if (req.method === 'GET' && url.pathname === '/api/tasks') return send(res, 200, { tasks: listTasks(), approvals: pendingApprovals(), last_event_id: lastEventId() });
       if (req.method === 'POST' && url.pathname === '/api/tasks') {
-        const b = await body(req); return send(res, 201, { task: startTask(String(b.project ?? ''), String(b.prompt ?? '')) });
+        const b = await body(req); return send(res, 201, { task: startTask(String(b.project ?? ''), String(b.prompt ?? ''), b.queue === true) });
       }
-      const tm = url.pathname.match(/^\/api\/tasks\/([0-9a-f]+)\/(changes|merge|discard|resume|stop|keep-waiting)$/);
+      if (url.pathname === '/api/leave-check') {
+        if (req.method === 'GET') return send(res, 200, await leaveCheck());
+        if (req.method === 'POST') return send(res, 200, await approveLeave(await body(req)));
+      }
+      const tm = url.pathname.match(/^\/api\/tasks\/([0-9a-f]+)\/(changes|merge|discard|resume|stop|keep-waiting|start)$/);
       if (tm && req.method === 'GET' && tm[2] === 'changes') return send(res, 200, changes(tm[1]));
       if (tm && req.method === 'POST' && tm[2] === 'merge') return send(res, 200, { task: await merge(tm[1]) });
       if (tm && req.method === 'POST' && tm[2] === 'discard') return send(res, 200, { task: await discard(tm[1]) });
       if (tm && req.method === 'POST' && tm[2] === 'resume') { const b = await body(req); return send(res, 200, { task: resume(tm[1], b.message ? String(b.message) : 'continue') }); }
+      if (tm && req.method === 'POST' && tm[2] === 'start') return send(res, 200, { task: startQueued(tm[1], []) });
       if (tm && req.method === 'POST' && tm[2] === 'stop') { stop(tm[1]); return send(res, 200, { ok: true }); }
       if (tm && req.method === 'POST' && tm[2] === 'keep-waiting') { keepWaiting(tm[1]); return send(res, 200, { ok: true }); }
       const m = url.pathname.match(/^\/api\/approvals\/([0-9a-f]+)$/);

@@ -12,6 +12,7 @@ import { emit } from './events.ts';
 import { currentBranch, snapshot } from './review.ts';
 import { canReachApi, looksOffline } from './net.ts';
 import { setBusy, setOnline, asleepMsSince } from './power.ts';
+import { guardHook, remember, suggestedRules, label } from './memory.ts';
 
 const id = () => randomBytes(4).toString('hex');
 const waiting = new Map<string, (r: PermissionResult) => void>();
@@ -24,18 +25,28 @@ export function listProjects(): string[] {
   return readdirSync(PROJECTS_DIR).filter(n => !n.startsWith('.') && statSync(`${PROJECTS_DIR}/${n}`).isDirectory() && existsSync(`${PROJECTS_DIR}/${n}/.git`)).sort();
 }
 
-export function startTask(project: string, prompt: string): Task {
+/** Start a task now, or queue it for the "before you leave" check (its worktree is made when it starts). */
+export function startTask(project: string, prompt: string, queue = false): Task {
   if (!listProjects().includes(project)) throw new Error(`unknown project: ${project}`);
   if (!prompt.trim()) throw new Error('empty prompt');
-  const tid = id(); const branch = `devos/${tid}`; const worktree = `${WORKTREES_DIR}/${project}-${tid}`;
-  const base = currentBranch(`${PROJECTS_DIR}/${project}`);
+  const tid = id(); const t = now();
+  db.prepare('insert into tasks (id, project, prompt, status, branch, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?)')
+    .run(tid, project, prompt, 'queued', `devos/${tid}`, t, t);
+  if (queue) { const task = getTask(tid)!; emit(tid, 'task', task); return task; }
+  return startQueued(tid, []);
+}
+
+/** Make the task's worktree from the project's current branch and run it, with `rules` allowed without asking (ADR 0008). */
+export function startQueued(taskId: string, rules: string[]): Task {
+  const q = getTask(taskId);
+  if (!q || q.status !== 'queued') throw new Error('task is not queued');
+  const worktree = `${WORKTREES_DIR}/${q.project}-${q.id}`;
+  const base = currentBranch(`${PROJECTS_DIR}/${q.project}`);
   mkdirSync(WORKTREES_DIR, { recursive: true });
-  execFileSync('git', ['-C', `${PROJECTS_DIR}/${project}`, 'worktree', 'add', '-q', '-b', branch, worktree, base.commit], { stdio: 'pipe' });
-  const t = now();
-  db.prepare('insert into tasks (id, project, prompt, status, branch, worktree, base_branch, base_commit, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(tid, project, prompt, 'running', branch, worktree, base.branch, base.commit, t, t);
-  const task = getTask(tid)!;
-  emit(tid, 'task', task);
+  execFileSync('git', ['-C', `${PROJECTS_DIR}/${q.project}`, 'worktree', 'add', '-q', '-b', q.branch!, worktree, base.commit], { stdio: 'pipe' });
+  const task = updateTask(taskId, { status: 'running', worktree, base_branch: base.branch, base_commit: base.commit, allowed_rules: JSON.stringify(rules) });
+  emit(taskId, 'task', task);
+  if (rules.length) emit(taskId, 'preapproved', { rules, labels: rules.map(label) });
   void run(task, task.prompt);
   return task;
 }
@@ -84,7 +95,9 @@ async function run(task: Task, prompt: string, resumeId?: string) {
   const q = query({ prompt, options: {
     cwd: task.worktree!, pathToClaudeCodeExecutable: CLAUDE_BIN, model: MODEL, env: agentEnv(),
     settingSources: [], permissionMode: 'default', ...(resumeId ? { resume: resumeId } : {}),
-    canUseTool: (tool, input, { signal }) => askPhone(task.id, tool, input, signal) } });
+    allowedTools: JSON.parse(getTask(task.id)!.allowed_rules ?? '[]'),          // this task's pre-approvals only
+    hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [guardHook] }] },           // risky commands always ask
+    canUseTool: (tool, input, o) => askPhone(task.id, tool, input, o) } });
   const l: Live = { q, lastEventAt: Date.now(), stuck: false, stopRequested: false };
   live.set(task.id, l); refreshBusy();
   try {
@@ -100,13 +113,13 @@ async function run(task: Task, prompt: string, resumeId?: string) {
         progressed = true;
         for (const b of m.message.content as any[]) {
           if (b.type === 'text' && b.text.trim()) emit(task.id, 'text', { text: b.text });
-          if (b.type === 'tool_use') emit(task.id, 'tool', { tool: b.name, title: describe(b.name, b.input) });
+          if (b.type === 'tool_use') emit(task.id, 'tool', { tool: b.name, title: describe(b.name, b.input, task.worktree) });
         }
       }
       if (m.type === 'user' && Array.isArray(m.message.content)) for (const b of m.message.content as any[]) {
         if (b.type !== 'tool_result') continue;
         // After a Stop, Claude Code's rejection text ("The user doesn't want to proceed…") is noise: say what happened.
-        emit(task.id, 'tool_result', l.stopRequested && b.is_error ? { is_error: false, preview: 'Command stopped.' } : { is_error: !!b.is_error, preview: preview(b.content) });
+        emit(task.id, 'tool_result', l.stopRequested && b.is_error ? { is_error: false, preview: 'Command stopped.' } : { is_error: !!b.is_error, preview: preview(b.content).split(`${task.worktree}/`).join('') });
       }
       if (m.type === 'result') {
         const r = m as any; const text = l.stopRequested ? 'Stopped from the phone' : String(r.result ?? r.errors?.join('; ') ?? r.subtype);
@@ -178,11 +191,13 @@ export function startWatchdog() {
 }
 
 /** Park the request in the approval queue and wait, as long as it takes, for the phone (spike 02: waits of 10+ min work). */
-function askPhone(taskId: string, tool: string, input: Record<string, unknown>, signal: AbortSignal): Promise<PermissionResult> {
+function askPhone(taskId: string, tool: string, input: Record<string, unknown>,
+  { signal, suggestions, decisionReason }: { signal: AbortSignal; suggestions?: unknown; decisionReason?: string }): Promise<PermissionResult> {
   if (tool === 'AskUserQuestion') return Promise.resolve({ behavior: 'deny', message: "Questions can't be answered from the phone yet. Make a reasonable choice and say which." });
   const aid = id(); const t = now();
-  db.prepare('insert into approvals (id, task_id, tool, input, title, status, created_at) values (?, ?, ?, ?, ?, ?, ?)')
-    .run(aid, taskId, tool, JSON.stringify(input), describe(tool, input), 'pending', t);
+  const reason = decisionReason?.startsWith('DevOS guard') ? decisionReason : null;   // the guard's reason is for the card
+  db.prepare('insert into approvals (id, task_id, tool, input, title, status, created_at, suggested, reason) values (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(aid, taskId, tool, JSON.stringify(input), describe(tool, input, getTask(taskId)?.worktree), 'pending', t, JSON.stringify(suggestedRules(suggestions)), reason);
   emit(taskId, 'approval', getApproval(aid));
   emit(taskId, 'task', updateTask(taskId, { status: 'waiting_approval' }));
   return new Promise(resolve => {
@@ -198,6 +213,9 @@ export function answer(approvalId: string, decision: 'allow' | 'deny', message?:
   if (a.status !== 'pending' || !resolve) throw new Error(`approval is ${a.status === 'pending' ? 'no longer waited for' : a.status}`);
   waiting.delete(approvalId);
   const updated = settle(approvalId, decision === 'allow' ? 'allowed' : 'denied', message ?? null);
+  // Remember the answer for the whole user (ADR 0008). Guard prompts are remembered too, but their rules are never proposed.
+  remember({ project: getTask(a.task_id)?.project ?? '', task_id: a.task_id, tool: a.tool, input: JSON.parse(a.input),
+    suggested: JSON.parse(a.suggested ?? '[]'), answer: decision, source: 'phone' });
   emit(a.task_id, 'task', updateTask(a.task_id, { status: 'running' }));
   const l = live.get(a.task_id); if (l) l.lastEventAt = Date.now();   // waiting for the user is not being stuck
   resolve(decision === 'allow' ? { behavior: 'allow' } : { behavior: 'deny', message: message || 'The developer denied this from the phone.' });
@@ -211,9 +229,9 @@ function settle(approvalId: string, status: string, message: string | null): App
   return a;
 }
 
-/** One line a person can approve on a phone screen. */
-function describe(tool: string, input: any): string {
-  const s = (v: unknown) => String(v ?? '').replace(/\s+/g, ' ').slice(0, 200);
+/** One line a person can approve on a phone screen. Paths inside the task's own copy are shown relative to it. */
+function describe(tool: string, input: any, cwd?: string | null): string {
+  const s = (v: unknown) => { let t = String(v ?? '').replace(/\s+/g, ' '); if (cwd) t = t.split(`${cwd}/`).join(''); return t.slice(0, 200); };
   if (tool === 'Bash') return `Run: ${s(input.command)}`;
   if (['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(tool)) return `${tool}: ${s(input.file_path ?? input.notebook_path)}`;
   if (tool === 'Read') return `Read: ${s(input.file_path)}`;

@@ -49,20 +49,22 @@ async function toTaskList() {
   for (let i = 0; i < 5 && !texts().some(t => /^New task$/.test(t)); i++) { back(); await sleep(700); }
   await waitFor(/^New task$/, 10_000);
 }
-async function newTask(prompt: string) {
+async function newTask(prompt: string, queue = false) {
   await tap(/^New task$/);
   await tap(/^Project$/);
   await tap(/^project-a$/);
   const field = screen().find(n => n.cls === 'android.widget.EditText')!; tapAt(field); await sleep(400);
   typeText(prompt); await sleep(400);
   back(); await sleep(400);              // close the keyboard
-  await tap(/^Start$/);
+  await tap(queue ? /^Queue$/ : /^Start now$/);
 }
 
 try {
   if (/isKeyguardShowing=true/.test(adb('shell', 'dumpsys', 'window').toString())) throw new Error('the phone is locked: unlock it and run again');
   adb('shell', 'input', 'keyevent', 'KEYCODE_WAKEUP');
   await step('app open on the task list, connected', async () => { await toTaskList(); await waitFor(/^live$/, 20_000); });
+  const ONLY = process.env.ONLY;   // ONLY=leave runs just the "before you leave" part
+  if (ONLY !== 'leave') {
   await step('Mac line shows power state', async () => { await waitFor(/On (power|battery)/); shot('1-task-list'); });
 
   await step('start a task from the phone', () => newTask('Create a file PHONE_TEST.md containing the word ok. Then reply done.'));
@@ -90,7 +92,31 @@ try {
     await waitFor(/Finished/, 120_000); shot('7-resumed-finished');
   });
   await step('discard the long task', async () => { await tap(/^Review changes$/); await tap(/^Discard$/, 20_000); await tap(/^Discard$/); await waitFor(/Discarded/, 20_000); });
+  }
+
   await toTaskList();
-} catch { /* the failing step is already recorded */ }
+  await step('queue a task for before you leave', async () => { await newTask('Create a file LEAVE_TEST.md containing ok. Then reply done.', true); await sleep(800); });
+  await step('Before you leave shows the Mac checks and the queued task', async () => {
+    await toTaskList(); await tap(/^Before you leave\n/);   // the banner: title and subtitle in one node
+    await waitFor(/^Your Mac$/, 20_000); await waitFor(/Claude Code and git found/); await waitFor(/LEAVE_TEST\.md/);
+    const s = texts(); say(`leave screen: ${JSON.stringify(s.filter(t => /Run|Edit|asks|approved|said no|Start \d/.test(t)))}`);
+    shot('8-before-you-leave');
+  });
+  let asked = 0;
+  await step('Start from Before you leave; the task finishes', async () => {
+    await tap(/^Start 1 task$/); await waitFor(/^New task$/, 15_000);
+    tapAt(screen().find(n => /LEAVE_TEST\.md/.test(n.text) && /Running|Needs you|Finished|Done/.test(n.text)) ?? await waitFor(/LEAVE_TEST\.md[\s\S]*(Running|Done)/, 15_000)); await sleep(500);   // the new one, not an older discarded one
+    const end = Date.now() + 120_000;
+    while (Date.now() < end) {
+      const s = texts();
+      if (s.some(t => /Finished/.test(t))) break;
+      if (s.some(t => /The agent wants to/.test(t))) { asked++; shot(`9-asked-${asked}`); await tap(/^Allow$/); }
+      await sleep(1000);
+    }
+    await waitFor(/Finished/, 5_000); shot('10-leave-task-finished'); say(`approvals needed: ${asked}`);
+  });
+  await step('discard the queued task\'s work', async () => { await tap(/^Review changes$/); await tap(/^Discard$/, 20_000); await tap(/^Discard$/); await waitFor(/Discarded/, 20_000); });
+  await toTaskList();
+} catch (e) { if (!results.some(r => r.startsWith('FAIL'))) results.push(`FAIL  before the first step: ${(e as Error).message}`); }
 console.log('\n' + results.join('\n'));
 console.log(`${results.filter(r => r.startsWith('PASS')).length}/${results.length} passed · screenshots in ${SHOTS}`);

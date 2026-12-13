@@ -66,6 +66,7 @@ const _statusLabels = {
   'interrupted': 'Interrupted',
   'merged': 'Merged',
   'discarded': 'Discarded',
+  'queued': 'Queued for before you leave',
   'paused_offline': 'Paused: Mac offline',
   'needs_you': "Couldn't resume",
 };
@@ -90,6 +91,18 @@ class TasksScreen extends StatelessWidget {
       ]),
       body: Column(children: [
         _MacBar(store: store),
+        if (tasks.any((t) => t['status'] == 'queued'))
+          Card(
+            margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+            color: Theme.of(context).colorScheme.secondaryContainer,
+            child: ListTile(
+              leading: const Icon(Icons.luggage),
+              title: const Text('Before you leave'),
+              subtitle: Text('${tasks.where((t) => t['status'] == 'queued').length} queued · check the Mac and approve once'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => LeaveScreen(store: store))),
+            ),
+          ),
         if (waiting.isNotEmpty)
           Card(
             margin: const EdgeInsets.all(12),
@@ -144,6 +157,7 @@ Widget _statusIcon(String status) => switch (status) {
       'failed' => const Icon(Icons.error, color: Colors.red),
       'merged' => const Icon(Icons.merge, color: Colors.green),
       'paused_offline' => const Icon(Icons.cloud_off, color: Colors.orange),
+      'queued' => const Icon(Icons.schedule),
       'needs_you' => const Icon(Icons.report, color: Colors.orange),
       'discarded' => const Icon(Icons.delete_outline, color: Colors.grey),
       _ => const Icon(Icons.pause_circle),
@@ -191,20 +205,34 @@ class _NewTaskSheetState extends State<NewTaskSheet> {
               decoration: InputDecoration(labelText: 'What should the agent do?', border: const OutlineInputBorder(), errorText: _error),
             ),
             const SizedBox(height: 12),
-            FilledButton(
-              onPressed: _busy || _project == null ? null : _start,
-              child: Text(_busy ? 'Starting…' : 'Start'),
-            ),
+            Row(children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: _busy || _project == null ? null : () => _start(queue: true),
+                  child: const Text('Queue'),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: FilledButton(
+                  onPressed: _busy || _project == null ? null : _start,
+                  child: Text(_busy ? 'Starting…' : 'Start now'),
+                ),
+              ),
+            ]),
+            const SizedBox(height: 4),
+            Text('Queue: runs after your "before you leave" check, with the permissions you approve there.',
+                style: Theme.of(context).textTheme.bodySmall),
           ]),
         );
       },
     );
   }
 
-  Future<void> _start() async {
+  Future<void> _start({bool queue = false}) async {
     setState(() => _busy = true);
     try {
-      final id = await widget.store.startTask(_project!, _prompt.text);
+      final id = await widget.store.startTask(_project!, _prompt.text, queue: queue);
       if (mounted) Navigator.of(context).pop(id);
     } catch (e) {
       setState(() {
@@ -331,6 +359,8 @@ class _Entry extends StatelessWidget {
       'resumed' => Text(d['auto'] == true ? '↻ Resumed automatically' : '↻ You: ${d['message']}',
           style: const TextStyle(fontWeight: FontWeight.w600)),
       'stuck' => Text('⚠ No activity for ${((d['idle_s'] as num) / 60).round()} min', style: const TextStyle(color: Colors.orange)),
+      'preapproved' => Text('Runs without asking: ${(d['labels'] as List).join(' · ')}',
+          style: const TextStyle(fontSize: 12, color: Colors.grey)),
       'snapshot' => const Text('Saved the agent\'s changes to its branch', style: TextStyle(fontStyle: FontStyle.italic)),
       'merged' => Text('⇢ Merged into ${d['base']} (${d['files']} file${d['files'] == 1 ? '' : 's'})',
           style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green)),
@@ -367,6 +397,10 @@ class _ApprovalCardState extends State<_ApprovalCard> {
             const Text('The agent wants to:', style: TextStyle(fontWeight: FontWeight.bold)),
             const SizedBox(height: 6),
             Text(a['title'] as String, style: const TextStyle(fontFamily: 'monospace')),
+            if (a['reason'] != null) ...[
+              const SizedBox(height: 6),
+              Text(a['reason'] as String, style: const TextStyle(fontWeight: FontWeight.w600, color: Colors.orange)),
+            ],
             const SizedBox(height: 10),
             Row(children: [
               Expanded(child: OutlinedButton(onPressed: _busy ? null : () => _send('deny'), child: const Text('Deny'))),
@@ -724,6 +758,22 @@ class _TaskActionsState extends State<_TaskActions> {
                 ),
               ),
             ),
+          if (status == 'queued')
+            Row(children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: _busy ? null : () => _do(() => widget.store.finish(id, 'discard')),
+                  child: const Text('Remove'),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: FilledButton(
+                  onPressed: _busy ? null : () => _do(() => widget.store.startQueued(id)),
+                  child: const Text('Start now'),
+                ),
+              ),
+            ]),
           if (canFollowUp)
             Padding(
               padding: const EdgeInsets.only(top: 4),
@@ -786,4 +836,175 @@ Widget _workingLine(List<Json> entries) {
       Text(text, style: const TextStyle(color: Colors.grey, fontStyle: FontStyle.italic)),
     ]),
   );
+}
+
+/// "Before you leave" (ADR 0006 decision 8, ADR 0008): the Mac's state and, for each queued task, what it may do
+/// without asking. One approval starts them all.
+class LeaveScreen extends StatefulWidget {
+  const LeaveScreen({super.key, required this.store});
+  final Store store;
+
+  @override
+  State<LeaveScreen> createState() => _LeaveScreenState();
+}
+
+class _LeaveScreenState extends State<LeaveScreen> {
+  Json? _c;
+  String? _error;
+  bool _busy = false, _away = false;
+  final Map<String, Set<String>> _ticked = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() => _error = null);
+    try {
+      final c = await widget.store.leaveCheck();
+      if (!mounted) return;
+      setState(() {
+        _c = c;
+        for (final t in (c['tasks'] as List).cast<Json>()) {
+          _ticked.putIfAbsent((t['task'] as Json)['id'] as String,
+              () => {for (final a in (t['allow'] as List).cast<Json>()) a['rule'] as String});
+        }
+      });
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = _c;
+    final tasks = c == null ? <Json>[] : (c['tasks'] as List).cast<Json>();
+    final onPower = c != null && (c['checks'] as List).cast<Json>().any((k) => k['id'] == 'power' && k['level'] == 'ok');
+    return Scaffold(
+      appBar: AppBar(title: const Text('Before you leave'), actions: [IconButton(onPressed: _load, icon: const Icon(Icons.refresh))]),
+      body: _error != null
+          ? Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(_error!, textAlign: TextAlign.center)))
+          : c == null
+              ? const Center(child: CircularProgressIndicator())
+              : Column(children: [
+                  Expanded(
+                    child: ListView(padding: const EdgeInsets.all(12), children: [
+                      Text('Your Mac', style: Theme.of(context).textTheme.titleMedium),
+                      for (final k in (c['checks'] as List).cast<Json>()) _CheckRow(k: k),
+                      const Divider(height: 24),
+                      if (tasks.isEmpty) const Text('Nothing is queued. Add tasks with New task → Queue.'),
+                      for (final t in tasks) _taskCard(context, t),
+                      const SizedBox(height: 8),
+                      Text('Anything else asks on your phone. Risky commands (push, amend, reset --hard, rm -rf, sudo…) always ask.',
+                          style: Theme.of(context).textTheme.bodySmall),
+                      const Divider(height: 24),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        value: _away && onPower,
+                        onChanged: onPower ? (v) => setState(() => _away = v) : null,
+                        title: const Text('Away mode'),
+                        subtitle: Text(onPower
+                            ? 'Keeps the Mac awake while you\'re out, even with the lid closed. Don\'t put it in a bag.'
+                            : 'Plug in the charger to use Away mode.'),
+                      ),
+                    ]),
+                  ),
+                  SafeArea(
+                    top: false,
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: FilledButton(
+                        onPressed: _busy || tasks.isEmpty ? null : _go,
+                        child: Text(_busy ? 'Starting…' : 'Start ${tasks.length} task${tasks.length == 1 ? '' : 's'}'),
+                      ),
+                    ),
+                  ),
+                ]),
+    );
+  }
+
+  Widget _taskCard(BuildContext context, Json t) {
+    final task = t['task'] as Json;
+    final id = task['id'] as String;
+    final allow = (t['allow'] as List).cast<Json>();
+    final denied = (t['denied_before'] as List).cast<Json>();
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(task['prompt'] as String, style: const TextStyle(fontWeight: FontWeight.w600)),
+          Text(task['project'] as String, style: Theme.of(context).textTheme.bodySmall),
+          const SizedBox(height: 8),
+          Text(allow.isEmpty ? 'Nothing you approved before applies: every request will ask.' : 'Runs without asking (you approved these before):'),
+          for (final a in allow)
+            CheckboxListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              value: _ticked[id]!.contains(a['rule']),
+              onChanged: (v) => setState(() => v == true ? _ticked[id]!.add(a['rule'] as String) : _ticked[id]!.remove(a['rule'])),
+              title: Text(a['label'] as String, style: const TextStyle(fontFamily: 'monospace', fontSize: 13)),
+            ),
+          if (denied.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            const Text('You said no before, so these will ask:'),
+            for (final d in denied)
+              Padding(
+                padding: const EdgeInsets.only(left: 8, top: 2),
+                child: Text('✗ ${d['label']} (${_day(d['denied_at'] as String)})', style: const TextStyle(fontFamily: 'monospace', fontSize: 13)),
+              ),
+          ],
+        ]),
+      ),
+    );
+  }
+
+  String _day(String iso) {
+    final t = DateTime.parse(iso).toLocal();
+    return '${t.day}/${t.month} ${_hhmm(iso)}';
+  }
+
+  Future<void> _go() async {
+    setState(() => _busy = true);
+    try {
+      await widget.store.approveLeave({for (final e in _ticked.entries) e.key: e.value.toList()}, _away);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Started. Anything new will ask on your phone.')));
+      Navigator.of(context).pop();
+    } catch (e) {
+      if (mounted) {
+        setState(() => _busy = false);
+        _toast(context, e);
+      }
+    }
+  }
+}
+
+class _CheckRow extends StatelessWidget {
+  const _CheckRow({required this.k});
+  final Json k;
+
+  @override
+  Widget build(BuildContext context) {
+    final (IconData icon, Color color) = switch (k['level']) {
+      'ok' => (Icons.check_circle, Colors.green),
+      'warn' => (Icons.warning_amber, Colors.orange),
+      _ => (Icons.error, Colors.red),
+    };
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Icon(k['id'] == 'restart' ? Icons.info_outline : icon, size: 20, color: k['id'] == 'restart' ? null : color),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(k['title'] as String),
+            if (k['detail'] != null) Text(k['detail'] as String, style: Theme.of(context).textTheme.bodySmall),
+          ]),
+        ),
+      ]),
+    );
+  }
 }

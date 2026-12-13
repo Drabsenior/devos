@@ -597,6 +597,7 @@ class _MacBar extends StatelessWidget {
     final notes = <String>[
       if (away) 'Away mode since ${_hhmm(m['away_since'] as String?)}: the Mac stays awake, even with the lid closed. Don\'t put it in a bag.',
       if (!ac) 'Closing the lid pauses work.',
+      if ((m['missing_tools'] as List?)?.isNotEmpty ?? false) 'Missing on the Mac: ${(m['missing_tools'] as List).join(', ')}. Agents can\'t run.',
       if (m['last_sleep'] != null &&
           DateTime.now().difference(DateTime.parse((m['last_sleep'] as Json)['to'] as String)) < const Duration(hours: 12))
         'Mac was asleep ${_hhmm((m['last_sleep'] as Json)['from'] as String)}–${_hhmm((m['last_sleep'] as Json)['to'] as String)}.',

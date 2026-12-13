@@ -7,6 +7,7 @@ import { startPowerMonitor, publish, setOnline } from './power.ts';
 import { canReachApi } from './net.ts';
 
 markInterrupted();
+console.log(`${new Date().toISOString()} DevOS companion starting (pid ${process.pid})`);
 startPowerMonitor();
 startWatchdog();
 void canReachApi().then(ok => { setOnline(ok); publish(); });
@@ -22,7 +23,9 @@ function listen() {
   });
   server.listen(PORT, host, () => {
     console.log(`DevOS companion listening on http://${host}:${PORT}`);
-    console.log(`Pair the phone with:  devos://pair?host=${host}&port=${PORT}&token=${tok}`);
+    // Only show the token on a terminal: under launchd stdout is a log file (`npm run -s pair` prints it).
+    if (process.stdout.isTTY) console.log(`Pair the phone with:  devos://pair?host=${host}&port=${PORT}&token=${tok}`);
+    else console.log('Pairing link: run `npm run -s pair` in companion/');
   });
 }
 listen();

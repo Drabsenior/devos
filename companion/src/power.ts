@@ -4,6 +4,9 @@
 // companion dies. Sleep is noticed from gaps in a 5 s tick (spike 06), since Node gets no IOKit notifications.
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
 import { emit } from './events.ts';
+import { missingTools } from './config.ts';
+
+const missing = missingTools();
 
 let child: ChildProcess | null = null;
 let busy = false;
@@ -54,14 +57,14 @@ export function asleepMsSince(since: number): number {
 }
 
 export type MacStatus = { power: string; battery: number | null; keeping_awake: boolean; away: boolean; away_since: string | null;
-  online: boolean | null; last_sleep: { from: string; to: string } | null };
+  online: boolean | null; last_sleep: { from: string; to: string } | null; missing_tools: string[] };
 let online: boolean | null = null;
 export function setOnline(o: boolean) { if (o !== online) { online = o; publish(); } }
 
 export function status(): MacStatus {
   const s = sleeps[sleeps.length - 1];
   return { power: powerSource(), battery: batteryPercent(), keeping_awake: !!child, away: !!away, away_since: away?.since ?? null,
-    online, last_sleep: s ? { from: new Date(s.from).toISOString(), to: new Date(s.to).toISOString() } : null };
+    online, last_sleep: s ? { from: new Date(s.from).toISOString(), to: new Date(s.to).toISOString() } : null, missing_tools: missing };
 }
 
 let lastPublished = '';

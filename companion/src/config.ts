@@ -2,6 +2,7 @@
 import { mkdirSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, networkInterfaces } from 'node:os';
 import { randomBytes } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 
 export const DATA = process.env.DEVOS_DATA ?? new URL('../data/', import.meta.url).pathname;
 mkdirSync(DATA, { recursive: true, mode: 0o700 }); // prompts and output live here: this user only
@@ -13,6 +14,14 @@ export const MODEL = process.env.DEVOS_MODEL ?? 'haiku';
 /** No SDK event for this long (Mac awake and online) flags a task as possibly stuck (ADR 0009). */
 export const STUCK_MS = Number(process.env.DEVOS_STUCK_MS ?? 5 * 60_000);
 export const CLAUDE_BIN = process.env.DEVOS_CLAUDE ?? `${homedir()}/.local/bin/claude`; // ADR 0001
+
+/** Tools the companion can't work without, checked at each start (ADR 0006): reported to the phone if missing. */
+export function missingTools(): string[] {
+  const missing: string[] = [];
+  try { execFileSync(CLAUDE_BIN, ['--version'], { stdio: 'ignore', timeout: 15000 }); } catch { missing.push('claude'); }
+  try { execFileSync('git', ['--version'], { stdio: 'ignore' }); } catch { missing.push('git'); }
+  return missing;
+}
 
 /** The phone's token: random, created once, readable only by this user. */
 export function token(): string {

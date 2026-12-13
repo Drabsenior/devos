@@ -12,6 +12,7 @@ import { leaveCheck, approveLeave } from './leave.ts';
 import { addToken, notify, pushConfigured } from './push.ts';
 import { startQueued } from './agent.ts';
 import { addVoiceMemo, transcribe, geminiKey } from './voice.ts';
+import { usageStatus, poll as pollUsage } from './usage.ts';
 import { addThought, editThought, act, route, listInbox, routerStats, projectsWithDescriptions, setProjectDescription } from './inbox.ts';
 import { eventsSince, lastEventId, subscribe } from './events.ts';
 
@@ -40,6 +41,8 @@ export function makeServer(token: string) {
       if (req.method === 'GET' && url.pathname === '/api/projects') return send(res, 200, { projects: listProjects(), details: projectsWithDescriptions() });
       const pm = url.pathname.match(/^\/api\/projects\/([\w.-]+)$/);
       if (req.method === 'POST' && pm) { setProjectDescription(pm[1], String((await body(req)).description ?? '')); return send(res, 200, { details: projectsWithDescriptions() }); }
+      if (req.method === 'GET' && url.pathname === '/api/usage') return send(res, 200, usageStatus());
+      if (req.method === 'POST' && url.pathname === '/api/usage/refresh') { await pollUsage(); return send(res, 200, usageStatus()); }
       if (req.method === 'GET' && url.pathname === '/api/inbox') return send(res, 200, { items: listInbox(), stats: routerStats() });
       if (req.method === 'POST' && url.pathname === '/api/inbox') return send(res, 200, { item: addThought(String((await body(req)).text ?? '')) });
       if (req.method === 'POST' && url.pathname === '/api/inbox/voice') return send(res, 200, { item: addVoiceMemo(await raw(req, 12 << 20), String(url.searchParams.get('ext') ?? 'wav')) });

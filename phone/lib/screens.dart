@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'inbox_screen.dart';
+import 'usage_screen.dart';
 import 'store.dart';
 
 class PairScreen extends StatefulWidget {
@@ -101,6 +102,7 @@ class TasksScreen extends StatelessWidget {
       ]),
       body: Column(children: [
         _MacBar(store: store),
+        UsageLine(store: store),
         if (tasks.any((t) => t['status'] == 'queued'))
           Card(
             margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),

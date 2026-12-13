@@ -120,6 +120,17 @@ try {
   await toTaskList();
   }
 
+  if (ONLY === 'usage') {   // the usage line and screen; one usage check (no model call)
+  await toTaskList();
+  await step('the task list shows the plan usage line', async () => { await waitFor(/^Claude plan\n5 h \d+%\nweek \d+%$/, 20_000); shot('16-usage-line'); });
+  await step('the usage screen shows both windows with reset times', async () => {
+    await tap(/^Claude plan\n/); await waitFor(/5-hour window/, 15_000); await waitFor(/This week/);
+    await waitFor(/resets /); await waitFor(/as of \d\d:\d\d/); shot('17-usage-screen');
+  });
+  await step('Check now reads usage again', async () => { await tap(/^Check now$/); await sleep(4000); await waitFor(/as of \d\d:\d\d/); });
+  await toTaskList();
+  }
+
   if (ONLY === 'voice') {   // a short memo from the phone's microphone (whatever the room says), through Gemini; at most one router call
   const { readFileSync } = await import('node:fs'); const { PORT, bindHost } = await import('../src/config.ts');
   const TOKEN = readFileSync(new URL('../data/token', import.meta.url), 'utf8').trim();

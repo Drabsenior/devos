@@ -45,6 +45,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   List<Json> projectDetails = [];
   /// The thought inbox (milestone 3): what you jotted, and where the router suggests it goes.
   final Map<String, Json> inbox = {};
+  /// Claude plan usage and what DevOS spent (milestone 4).
+  Json? usage;
   int lastId = 0;
 
   /// The Mac's power, keep-awake, away mode and network (from `mac` events).
@@ -107,6 +109,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     log.clear();
     stuck.clear();
     inbox.clear();
+    usage = null;
     mac = null;
     lastId = 0;
     lostSince = null;
@@ -155,6 +158,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       notifyListeners();
       refreshProjects();
       _sendPushToken();
+      refreshUsage().catchError((_) {});
     }, onError: lost);
     _sub = ch.stream.listen(_onMessage, onDone: lost, onError: lost);
   }
@@ -186,6 +190,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     final data = e['data'];
     final taskId = e['task_id'] as String?;
     switch (e['kind']) {
+      case 'usage':
+        usage = data as Json;
       case 'mac':
         mac = data as Json;
       case 'away' || 'mac_slept':
@@ -309,6 +315,18 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> setProjectDescription(String name, String description) async {
     final j = await _post('/api/projects/$name', {'description': description});
     projectDetails = List<Json>.from(j['details'] as List);
+    notifyListeners();
+  }
+
+  /// `check`: ask the Mac to read Anthropic's usage now (no model call; at most a few seconds).
+  Future<void> refreshUsage({bool check = false}) async {
+    if (check) {
+      usage = await _post('/api/usage/refresh');
+    } else {
+      final r = await http.get(Uri.parse('${pairing!.base}/api/usage'), headers: _headers).timeout(const Duration(seconds: 15));
+      if (r.statusCode != 200) return;
+      usage = jsonDecode(r.body) as Json;
+    }
     notifyListeners();
   }
 

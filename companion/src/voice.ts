@@ -22,6 +22,7 @@ const MAX_BYTES = 12 << 20;   // about 6 minutes of 16 kHz mono WAV; Gemini's in
 const cols = new Set((db.prepare('pragma table_info(inbox)').all() as any[]).map(c => c.name));
 if (!cols.has('audio')) db.exec('alter table inbox add column audio text');
 if (!cols.has('transcript')) db.exec('alter table inbox add column transcript text');   // Gemini's words, kept when the text is edited
+if (!cols.has('gemini_usd')) db.exec('alter table inbox add column gemini_usd real');   // transcription, kept apart from Claude spend
 if (!cols.has('clean')) db.exec('alter table inbox add column clean text');             // the router's cleaned-up version
 
 /** The key, read from the Keychain each time (so adding or changing it needs no restart). */
@@ -102,7 +103,7 @@ export async function transcribe(id: string, force = false) {
     if (!text || text.includes(NO_SPEECH)) return set(id, { status: 'new', error: "Didn't catch any words in this memo." });
     // Cost estimate from Gemini's token counts at the paid list price (free tier: no charge). An estimate, not a bill.
     const u = j.usageMetadata ?? {}; const est = ((u.promptTokenCount ?? 0) * PRICE.in + (u.candidatesTokenCount ?? 0) * PRICE.out) / 1e6;
-    set(id, { text, transcript: text, status: 'routing', cost_usd: est });
+    set(id, { text, transcript: text, status: 'routing', gemini_usd: est });
     await route(id);
   } catch (e) {
     set(id, { status: 'new', error: `Couldn't transcribe: ${(e as Error).message}`.slice(0, 300) });

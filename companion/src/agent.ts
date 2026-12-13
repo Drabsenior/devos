@@ -13,6 +13,7 @@ import { currentBranch, snapshot } from './review.ts';
 import { canReachApi, looksOffline } from './net.ts';
 import { setBusy, setOnline, asleepMsSince } from './power.ts';
 import { guardHook, remember, suggestedRules, label } from './memory.ts';
+import { onRateLimitEvent, addTaskTokens } from './usage.ts';
 
 const id = () => randomBytes(4).toString('hex');
 const waiting = new Map<string, (r: PermissionResult) => void>();
@@ -105,6 +106,7 @@ async function run(task: Task, prompt: string, resumeId?: string) {
       l.lastEventAt = Date.now();
       if (l.stuck) { l.stuck = false; emit(task.id, 'stuck_cleared', {}); }
       if (m.type === 'system' && m.subtype === 'init') updateTask(task.id, { session_id: m.session_id });
+      if ((m as any).type === 'rate_limit_event') onRateLimitEvent((m as any).rate_limit_info);
       if (m.type === 'system' && (m as any).subtype === 'api_retry') {
         const r = m as any;   // a status, not an alarm (ADR 0009)
         emit(task.id, 'retry', { attempt: r.attempt, max: r.max_retries, delay_ms: r.retry_delay_ms, status: r.error_status });
@@ -122,6 +124,7 @@ async function run(task: Task, prompt: string, resumeId?: string) {
         emit(task.id, 'tool_result', l.stopRequested && b.is_error ? { is_error: false, preview: 'Command stopped.' } : { is_error: !!b.is_error, preview: preview(b.content).split(`${task.worktree}/`).join('') });
       }
       if (m.type === 'result') {
+        addTaskTokens(task.id, (m as any).modelUsage);
         const r = m as any; const text = l.stopRequested ? 'Stopped from the phone' : String(r.result ?? r.errors?.join('; ') ?? r.subtype);
         // Read the outcome from is_error and terminal_reason, never from subtype (spike 07, ADR 0009).
         if (!r.is_error && r.subtype === 'success') outcome = { status: 'done', result: text, cost: r.total_cost_usd ?? null };

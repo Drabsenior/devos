@@ -60,6 +60,13 @@ Progress:
 ## Milestone 4: usage view
 - 5-hour and weekly % from the freshest source, with its age; per-task tokens from `modelUsage`; every projection labelled as an estimate (ADR 0004).
 
+Progress (2026-12-13):
+- Sources checked again on Claude Code 2.1.346 / SDK 0.3.337: every task run gets a `rate_limit_event` whose (untyped) `unifiedWindows` gives the 5-hour and weekly use as 0-1 with reset times; the experimental usage call in a session with no turn takes about 0.6 s, no model call, one decimal, 8 windows; the same call fails once a one-shot query has finished (no "after the task" reading); a resumed run's `modelUsage` covers only that run, so summing per task is right.
+- `companion/src/usage.ts`: readings stored with source and time; polled every 10 minutes and on "Check now"; the newest reading wins, except that a poll can't lower a task reading in the same window (spike 03's lag); a window past its reset shows no value; push warnings at 70% and 90% of the 5-hour and weekly windows, once each (`DEVOS_USAGE_WARN`); per-task tokens summed per model; DevOS's own spend today and over 7 days (tasks, and the router; Gemini kept apart), labelled as estimates at API prices.
+- Phone: a "Claude plan · 5 h 57% · week 52%" line under the Mac line, and a Usage screen (bars, reset times, "as of" and source, old readings greyed, costliest tasks).
+- Checked by `scripts/usage-test.ts` (9/9, no Claude calls). Phone test `ONLY=usage` written, not yet run (phone off wireless debugging).
+- Not done: "tokens per 1%" calibration (ADR 0004 decision 6), the optional statusline source.
+
 ## Milestone 5: terminal fallback
 - Phone terminal with a server-side screen model, one viewer owning the size, and a labelled key bar with Ctrl (ADR 0011).
 

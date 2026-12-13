@@ -8,6 +8,7 @@ import { canReachApi } from './net.ts';
 import { startPush } from './push.ts';
 import { startAudioCleanup } from './voice.ts';
 import { startUsage } from './usage.ts';
+import { startTerminals } from './terminal.ts';
 
 markInterrupted();
 console.log(`${new Date().toISOString()} DevOS companion starting (pid ${process.pid})`);
@@ -16,6 +17,7 @@ startWatchdog();
 startPush();
 startAudioCleanup();
 startUsage();
+startTerminals();
 void canReachApi().then(ok => { setOnline(ok); publish(); });
 const tok = token();
 const server = makeServer(tok);

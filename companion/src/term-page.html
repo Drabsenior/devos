@@ -1,0 +1,102 @@
+<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,interactive-widget=resizes-content,viewport-fit=cover">
+<title>DevOS terminal</title><link rel="stylesheet" href="/term/xterm.css?t=__T__">
+<style>
+html,body{margin:0;height:100%;background:#000;color:#bbb;font:13px system-ui,sans-serif}
+body{display:flex;flex-direction:column}
+#top{display:flex;align-items:center;gap:8px;padding:5px 8px;background:#111;border-bottom:1px solid #333}
+#label{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#ddd}
+#st{white-space:nowrap}
+#st.live{color:#4caf50} #st.bad{color:#ffb300}
+#own{display:none;font:13px system-ui,sans-serif;padding:5px 9px;background:#00796b;color:#fff;border:0;border-radius:4px}
+#note{display:none;padding:6px 8px;background:#332;color:#fc6}
+#wrap{flex:1;min-height:0;overflow:auto;padding-left:2px}
+#t{height:100%}
+#wrap.follow #t{height:auto}
+#top{padding-top:max(5px,env(safe-area-inset-top,0px))}
+#bar{display:flex;gap:4px;padding:4px;flex-wrap:wrap;background:#111;border-top:1px solid #333;padding-bottom:max(4px,env(safe-area-inset-bottom,0px),var(--pb,0px))}
+#bar button{font:14px system-ui,sans-serif;padding:7px 9px;background:#222;color:#eee;border:1px solid #555;border-radius:5px}
+#bar button.on{background:#2a6;border-color:#2a6}
+</style></head><body>
+<div id="top"><span id="label">__LABEL__</span><span id="st">connecting</span><button id="own">Use my screen size</button></div>
+<div id="note"></div>
+<div id="wrap"><div id="t"></div></div><div id="bar"></div>
+<script src="/term/xterm.js?t=__T__"></script><script src="/term/fit.js?t=__T__"></script>
+<script>
+// DevOS terminal fallback (ADR 0011). The Mac keeps the screen; this page shows it and sends keys.
+// Liveness comes from messages (a heartbeat every 5 s), and the page reconnects by itself (ADR 0010).
+const T = '__T__', ID = '__ID__', $ = id => document.getElementById(id);
+// Android draws apps under its navigation bar; the app passes that bar's height (?pb=), unless the keyboard is up.
+const PB = Math.min(120, Number(new URLSearchParams(location.search).get('pb')) || 0);
+const keyboardUp = () => window.visualViewport && visualViewport.height < window.innerHeight - 120;
+// Android draws the app behind the keyboard too, so the page sizes itself to what is visible above it.
+const pad = () => {
+  document.body.style.setProperty('--pb', (keyboardUp() ? 0 : PB) + 'px');
+  if (window.visualViewport) { document.body.style.height = visualViewport.height + 'px'; window.scrollTo(0, 0); }
+};
+pad();
+const term = new Terminal({ fontSize: 13, scrollback: 2000 });
+const fit = new FitAddon.FitAddon(); term.loadAddon(fit); term.open($('t'));
+let ws = null, off = 0, lastMsg = 0, lastTry = 0, owner = true, sess = null, ended = false, lastSent = '';
+const status = (s, good) => { $('st').textContent = s; $('st').className = good ? 'live' : 'bad'; };
+const note = s => { $('note').textContent = s; $('note').style.display = s ? 'block' : 'none'; };
+const open = () => ws && ws.readyState === 1;
+const tx = m => { if (open()) ws.send(JSON.stringify(m)); };
+function mine() { const d = fit.proposeDimensions(); return d && d.cols > 0 && d.rows > 0 ? { cols: Math.max(10, d.cols), rows: Math.max(4, d.rows) } : null; }
+// The active viewer's size is the session's size; another viewer follows at that size (scroll sideways if wider).
+function layout() {
+  const d = mine(); if (!d) return;
+  if (owner || !sess) { $('wrap').classList.remove('follow'); if (term.cols !== d.cols || term.rows !== d.rows) term.resize(d.cols, d.rows); }
+  else { $('wrap').classList.add('follow'); if (term.cols !== sess.cols || term.rows !== sess.rows) term.resize(sess.cols, sess.rows); }
+  const k = d.cols + 'x' + d.rows; if (k !== lastSent && open()) { tx({ t: 'r', cols: d.cols, rows: d.rows }); lastSent = k; }
+}
+function connect() {
+  if (ended) return;
+  if (ws) { ws.onclose = null; ws.close(); }
+  lastTry = Date.now();
+  const d = mine() || { cols: 80, rows: 24 }; lastSent = d.cols + 'x' + d.rows;
+  ws = new WebSocket(`ws://${location.host}/term/ws?t=${T}&id=${ID}&since=${off}&cols=${d.cols}&rows=${d.rows}`);
+  ws.onopen = () => { lastMsg = Date.now(); status('live', true); };
+  ws.onmessage = e => {
+    lastMsg = Date.now(); const m = JSON.parse(e.data);
+    if (m.t === 'snap') { term.reset(); term.write(m.d); off = m.o; }
+    else if (m.t === 'size') { sess = { cols: m.cols, rows: m.rows }; owner = m.owner; $('own').style.display = owner ? 'none' : ''; layout(); }
+    else if (m.t === 'exit') note('The shell has ended. Go back and start a new terminal from the app.');
+    else if (m.t === 'closed') { ended = true; note('This terminal was closed.'); status('closed', false); ws.close(); }
+    else if (m.d !== undefined) { term.write(m.d); if (m.o) off = m.o; }
+  };
+  ws.onclose = () => { if (!ended) status('reconnecting', false); };
+}
+setInterval(() => {
+  if (ended) return;
+  const age = Date.now() - lastMsg;
+  if (open() && age < 12000) status('live', true); else status(open() ? `no reply for ${Math.round(age / 1000)} s` : 'reconnecting', false);
+  if (document.visibilityState === 'visible' && Date.now() - lastTry > 5000 && (!open() || age > 12000)) connect();
+}, 1000);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && (!open() || Date.now() - lastMsg > 6000)) connect();
+});
+window.addEventListener('resize', () => { pad(); layout(); });
+if (window.visualViewport) visualViewport.addEventListener('resize', () => { pad(); layout(); });
+$('own').addEventListener('click', () => { tx({ t: 'own' }); term.focus(); });
+
+// Keys a phone keyboard lacks. "Ctrl + key" is sticky: tap it, then a letter (Ctrl+X leaves nano, Ctrl+R searches).
+let ctrlNext = false;
+const ctrlBtn = document.createElement('button'); ctrlBtn.textContent = 'Ctrl + key';
+const setCtrl = on => { ctrlNext = on; ctrlBtn.classList.toggle('on', on); };
+term.onData(d => {
+  if (ctrlNext && d.length === 1 && /[a-z@\[\\\]^_]/i.test(d)) { d = String.fromCharCode(d.toUpperCase().charCodeAt(0) & 31); setCtrl(false); }
+  tx({ t: 'i', d });
+});
+const arrow = c => (term.modes.applicationCursorKeysMode ? '\x1bO' : '\x1b[') + c;   // vim, less and claude switch modes
+const KEYS = [['Esc', () => '\x1b'], ['Tab', () => '\t'], ['Shift+Tab', () => '\x1b[Z'], ['Ctrl+C', () => '\x03'], ['Ctrl+D', () => '\x04'],
+  ['↑ Up', () => arrow('A')], ['↓ Down', () => arrow('B')], ['← Left', () => arrow('D')], ['→ Right', () => arrow('C')], ['Enter', () => '\r']];
+const keep = b => b.addEventListener('pointerdown', e => e.preventDefault());   // keep the phone keyboard open
+keep(ctrlBtn); ctrlBtn.addEventListener('click', () => { setCtrl(!ctrlNext); term.focus(); }); $('bar').appendChild(ctrlBtn);
+for (const [label, seq] of KEYS) {
+  const b = document.createElement('button'); b.textContent = label; keep(b);
+  b.addEventListener('click', () => { tx({ t: 'i', d: seq() }); term.focus(); });
+  $('bar').appendChild(b);
+}
+layout(); connect(); term.focus();
+</script></body></html>

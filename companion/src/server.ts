@@ -15,6 +15,17 @@ import { addVoiceMemo, transcribe, geminiKey } from './voice.ts';
 import { usageStatus, poll as pollUsage } from './usage.ts';
 import { addThought, editThought, act, route, listInbox, routerStats, projectsWithDescriptions, setProjectDescription } from './inbox.ts';
 import { eventsSince, lastEventId, subscribe } from './events.ts';
+import { openTerminal, listTerminals, closeTerminal, screenText, attachViewer } from './terminal.ts';
+import { readFileSync } from 'node:fs';
+
+// The terminal page and xterm.js files (ADR 0011). The page is re-read per request, so page fixes need only a reload.
+const NM = new URL('../node_modules/', import.meta.url).pathname;
+const TERM_FILES: Record<string, [string, string]> = {
+  '/term/xterm.js': [`${NM}@xterm/xterm/lib/xterm.js`, 'text/javascript'],
+  '/term/xterm.css': [`${NM}@xterm/xterm/css/xterm.css`, 'text/css'],
+  '/term/fit.js': [`${NM}@xterm/addon-fit/lib/addon-fit.js`, 'text/javascript'],
+};
+const esc = (s: string) => s.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 
 const HEARTBEAT_MS = 5000;
 
@@ -43,6 +54,24 @@ export function makeServer(token: string) {
       if (req.method === 'POST' && pm) { setProjectDescription(pm[1], String((await body(req)).description ?? '')); return send(res, 200, { details: projectsWithDescriptions() }); }
       if (req.method === 'GET' && url.pathname === '/api/usage') return send(res, 200, usageStatus());
       if (req.method === 'POST' && url.pathname === '/api/usage/refresh') { await pollUsage(); return send(res, 200, usageStatus()); }
+      if (req.method === 'GET' && url.pathname === '/api/terminals') return send(res, 200, { terminals: listTerminals() });
+      if (req.method === 'POST' && url.pathname === '/api/terminals') {
+        const b = await body(req);
+        return send(res, 200, { terminal: openTerminal({ project: b.project ? String(b.project) : undefined, task_id: b.task_id ? String(b.task_id) : undefined }) });
+      }
+      const xm = url.pathname.match(/^\/api\/terminals\/([0-9a-f]{8})\/(close|screen)$/);
+      if (xm && req.method === 'POST' && xm[2] === 'close') return send(res, 200, { closed: closeTerminal(xm[1]) });
+      if (xm && req.method === 'GET' && xm[2] === 'screen') { const s = screenText(xm[1]); return s ? send(res, 200, s) : send(res, 404, { error: 'no such terminal' }); }
+      if (req.method === 'GET' && url.pathname === '/term') {
+        const id = String(url.searchParams.get('id') ?? ''), t = listTerminals().find(x => x.id === id);
+        if (!t) return send(res, 404, { error: 'no such terminal' });
+        const page = readFileSync(new URL('./term-page.html', import.meta.url), 'utf8')
+          .replaceAll('__T__', String(tokenOf(req, url))).replaceAll('__ID__', id).replaceAll('__LABEL__', esc(t.label));
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' }).end(page);
+        return;
+      }
+      const tf = req.method === 'GET' ? TERM_FILES[url.pathname] : undefined;
+      if (tf) { res.writeHead(200, { 'content-type': tf[1], 'cache-control': 'no-store' }).end(readFileSync(tf[0])); return; }
       if (req.method === 'GET' && url.pathname === '/api/inbox') return send(res, 200, { items: listInbox(), stats: routerStats() });
       if (req.method === 'POST' && url.pathname === '/api/inbox') return send(res, 200, { item: addThought(String((await body(req)).text ?? '')) });
       if (req.method === 'POST' && url.pathname === '/api/inbox/voice') return send(res, 200, { item: addVoiceMemo(await raw(req, 12 << 20), String(url.searchParams.get('ext') ?? 'wav')) });
@@ -83,7 +112,12 @@ export function makeServer(token: string) {
   const wss = new WebSocketServer({ noServer: true });
   server.on('upgrade', (req, sock, head) => {
     const url = new URL(req.url ?? '/', 'http://x');
-    if (url.pathname !== '/ws' || !ok(tokenOf(req, url))) { sock.end('HTTP/1.1 403 Forbidden\r\n\r\n'); return; }
+    if (!['/ws', '/term/ws'].includes(url.pathname) || !ok(tokenOf(req, url))) { sock.end('HTTP/1.1 403 Forbidden\r\n\r\n'); return; }
+    if (url.pathname === '/term/ws') {
+      const n = (k: string) => Number(url.searchParams.get(k) ?? 0) || 0;
+      wss.handleUpgrade(req, sock, head, ws => attachViewer(ws, String(url.searchParams.get('id') ?? ''), n('since'), n('cols'), n('rows')));
+      return;
+    }
     wss.handleUpgrade(req, sock, head, ws => {
       const since = Number(url.searchParams.get('since') ?? 0);
       // Subscribe first, then replay, so nothing falls between the two; the phone ignores ids it has already seen.

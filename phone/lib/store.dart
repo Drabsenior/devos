@@ -279,6 +279,18 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
 
   static Json decode(String s) => jsonDecode(s) as Json;
 
+  // Terminal fallback (ADR 0011): shells on the Mac, shown in an in-app web view served by the companion.
+  Future<List<Json>> terminals() async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/terminals'), headers: _headers).timeout(const Duration(seconds: 10));
+    if (r.statusCode != 200) throw Exception('HTTP ${r.statusCode}');
+    return List<Json>.from((jsonDecode(r.body) as Json)['terminals'] as List);
+  }
+  Future<Json> openTerminal({String? project, String? taskId}) async =>
+      (await _post('/api/terminals', {'project': ?project, 'task_id': ?taskId}))['terminal'] as Json;
+  Future<void> closeTerminal(String id) => _post('/api/terminals/$id/close');
+  /// `pb`: the navigation bar's height, which the page keeps its key bar above (Android draws under that bar).
+  Uri terminalUrl(String id, {int pb = 0}) => Uri.parse('${pairing!.base}/term?id=$id&t=${pairing!.token}&pb=$pb');
+
   List<Json> get inboxItems => inbox.values.toList()..sort((a, b) => (b['created_at'] as String).compareTo(a['created_at'] as String));
   int get inboxWaiting => inbox.values.where((i) => i['status'] == 'new' || i['status'] == 'routing').length;
 

@@ -70,6 +70,15 @@ Progress (2026-12-13):
 ## Milestone 5: terminal fallback
 - Phone terminal with a server-side screen model, one viewer owning the size, and a labelled key bar with Ctrl (ADR 0011).
 
+**Status: done 2026-12-13.**
+- `companion/src/terminal.ts`: a PTY (node-pty) plus a headless xterm per session. A viewer slightly behind gets the output it missed; a new or far-behind one gets the serialized screen, then the stream. The newest or typing viewer owns the size; others follow at it ("Use my screen size" takes over); terminal-query answers from a follower are dropped. The shell starts when the first viewer connects, at its size (starting at 80x24 and resizing made zsh print the prompt twice). Shells start in a sandbox project, a task's worktree or the sandbox folder, without CLAUDE* variables; they end when the companion restarts, and after a day unused.
+- The page (`companion/src/term-page.html`, xterm.js) is served by the companion with the token on the page, its files and its WebSocket. The phone opens it in url_launcher's in-app web view, so the token stays out of Chrome's history.
+- Found on the phone: Android 16 draws apps under the navigation bar and the keyboard. The key bar's second row was hidden under the navigation bar (the app now passes the bar's height, `?pb=`), and the keyboard covered the whole key bar (the page now sizes itself to `visualViewport`: 42 rows without the keyboard, 23 with it, key bar just above it).
+- Also found: closing a terminal crashed the companion (a viewer's close tried to resize the ended shell). Fixed and covered by the test.
+- Phone: menu → Terminals (start in a project or the sandbox folder, list, reopen, close) and a terminal button on each task.
+- Checked by `scripts/term-test.ts` (21/21, no Claude calls) and `scripts/phone-test.ts` `ONLY=terminal` on the phone (7/7).
+- Not done: a read-only "watch" mode, and the Mac browser as a second viewer was only tested by script.
+
 ## Rules that carry over from the spikes
 - Network servers bind to the Tailscale address (or 127.0.0.1), never `0.0.0.0`; anything that can run commands needs a token.
 - Shells and agents started by the companion get no `CLAUDE*` variables from its own environment.

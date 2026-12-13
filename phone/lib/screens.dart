@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'inbox_screen.dart';
+import 'terminal_screen.dart';
 import 'usage_screen.dart';
 import 'store.dart';
 
@@ -96,8 +97,13 @@ class TasksScreen extends StatelessWidget {
         ),
         ConnectionChip(store: store),
         PopupMenuButton<String>(
-          onSelected: (_) => store.unpair(),
-          itemBuilder: (_) => const [PopupMenuItem(value: 'unpair', child: Text('Unpair this phone'))],
+          onSelected: (v) => v == 'terminals'
+              ? Navigator.push(context, MaterialPageRoute(builder: (_) => TerminalsScreen(store: store)))
+              : store.unpair(),
+          itemBuilder: (_) => const [
+            PopupMenuItem(value: 'terminals', child: Text('Terminals')),
+            PopupMenuItem(value: 'unpair', child: Text('Unpair this phone')),
+          ],
         ),
       ]),
       body: Column(children: [
@@ -305,7 +311,15 @@ class _TaskScreenState extends State<TaskScreen> {
               Text(t?['project'] as String? ?? 'Task'),
               Text(_statusLabels[t?['status']] ?? (t?['status'] as String? ?? ''), style: Theme.of(context).textTheme.bodySmall),
             ]),
-            actions: [ConnectionChip(store: store)],
+            actions: [
+              if (t != null && t['worktree'] != null && !const ['merged', 'discarded', 'queued'].contains(t['status']))
+                IconButton(
+                  tooltip: "Terminal in this task's copy",
+                  icon: const Icon(Icons.terminal),
+                  onPressed: () => openTaskTerminal(context, store, taskId),
+                ),
+              ConnectionChip(store: store),
+            ],
           ),
           body: Column(children: [
             if (t != null)

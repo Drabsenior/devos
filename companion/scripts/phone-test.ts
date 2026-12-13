@@ -15,7 +15,7 @@ const t0 = Date.now(); const say = (s: string) => console.log(`[${((Date.now() -
 
 type Node = { text: string; cls: string; clickable: boolean; x: number; y: number };
 function screen(): Node[] {
-  adb('shell', 'uiautomator', 'dump', '/sdcard/devos-ui.xml');
+  for (let i = 0; ; i++) { try { adb('shell', 'uiautomator', 'dump', '/sdcard/devos-ui.xml'); break; } catch (e) { if (i >= 3) throw e; execFileSync('sleep', ['1']); } }
   const xml = adb('exec-out', 'cat', '/sdcard/devos-ui.xml').toString();
   const unesc = (s: string) => s.replace(/&#10;/g, '\n').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'");
   return [...xml.matchAll(/<node ([^>]*)>|<node ([^>]*)\/>/g)].map(m => {
@@ -117,6 +117,59 @@ try {
     await waitFor(/Finished/, 5_000); shot('10-leave-task-finished'); say(`approvals needed: ${asked}`);
   });
   await step('discard the queued task\'s work', async () => { await tap(/^Review changes$/); await tap(/^Discard$/, 20_000); await tap(/^Discard$/); await waitFor(/Discarded/, 20_000); });
+  await toTaskList();
+  }
+
+  if (ONLY === 'terminal') {   // the terminal fallback: open one from the menu, type a command, check the Mac's screen, close it
+  const { readFileSync } = await import('node:fs'); const { PORT, bindHost } = await import('../src/config.ts');
+  const TOKEN = readFileSync(new URL('../data/token', import.meta.url), 'utf8').trim();
+  const api = async (path: string, body?: unknown) => (await fetch(`http://${bindHost()}:${PORT}${path}`, { method: body ? 'POST' : 'GET',
+    headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })).json() as any;
+  for (const t of (await api('/api/terminals')).terminals) await api(`/api/terminals/${t.id}/close`, {});
+  await toTaskList();
+  let id = '';
+  await step('Terminals opens from the menu and starts a shell in project-a', async () => {
+    await tap(/^Show menu$/); await tap(/^Terminals$/); await waitFor(/^New terminal$/);
+    await tap(/^Start in/); await tap(/^project-a$/); await tap(/^New terminal$/);
+    await waitFor(/^Ctrl \+ key$/, 20_000);
+    for (let i = 0; i < 20 && !id; i++) { id = (await api('/api/terminals')).terminals[0]?.id ?? ''; await sleep(300); }
+    if (!id) throw new Error('no terminal on the Mac');
+    shot('18-terminal-open');
+  });
+  await step('the page shows the labelled key bar and goes live', async () => {
+    for (const k of [/^Esc$/, /^Tab$/, /^Shift\+Tab$/, /^Ctrl\+C$/, /^↑ Up$/, /^Enter$/]) await waitFor(k, 5000);
+    await waitFor(/^live$/, 15_000);
+  });
+  await step('typing on the phone runs a command in project-a', async () => {
+    await sleep(1500);
+    typeText('echo PHONE_$((6*7)); pwd'); await sleep(500);
+    await tap(/^Enter$/);
+    let txt = '';
+    for (let i = 0; i < 20 && !/PHONE_42/.test(txt); i++) { txt = (await api(`/api/terminals/${id}/screen`)).text ?? ''; await sleep(500); }
+    if (!/PHONE_42/.test(txt) || !/devos-spike-sandbox\/project-a/.test(txt.replace(/\n/g, ''))) throw new Error(`screen: ${JSON.stringify(txt.slice(-300))}`);
+    shot('19-terminal-typed');
+  });
+  await step('the session takes the phone\'s screen size', async () => {
+    const s = await api(`/api/terminals/${id}/screen`);
+    if (!(s.cols >= 30 && s.cols <= 80)) throw new Error(`${s.cols}x${s.rows}`);
+    say(`phone terminal size ${s.cols}x${s.rows}`);
+  });
+  await step('the sticky Ctrl key works (Ctrl + key, then c, cancels a running command)', async () => {
+    typeText('sleep 30'); await tap(/^Enter$/); await sleep(800);
+    await tap(/^Ctrl \+ key$/); typeText('c'); await sleep(1200);
+    typeText('echo AFTER_CTRL'); await tap(/^Enter$/);
+    let txt = '';
+    for (let i = 0; i < 12 && !/^AFTER_CTRL/m.test(txt); i++) { txt = (await api(`/api/terminals/${id}/screen`)).text ?? ''; await sleep(500); }
+    if (!/\^C/.test(txt) || !/^AFTER_CTRL/m.test(txt)) throw new Error(`screen: ${JSON.stringify(txt.slice(-300))}`);
+  });
+  await step('back to the app; the terminal is listed and closes', async () => {
+    back(); await sleep(800); back(); await sleep(800);
+    if (!texts().some(t => /^Terminals$/.test(t) || /^New terminal$/.test(t))) await toTaskList();
+    if (!texts().some(t => /^New terminal$/.test(t))) { await tap(/^Show menu$/); await tap(/^Terminals$/); }
+    await waitFor(/^project-a/, 10_000); shot('20-terminals-list');
+    await tap(/^Close$/); await sleep(1000);
+    if ((await api('/api/terminals')).terminals.length) throw new Error('still open on the Mac');
+  });
   await toTaskList();
   }
 

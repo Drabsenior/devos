@@ -1,0 +1,71 @@
+// Push notifications through Firebase Cloud Messaging (HTTP v1), so approvals reach a locked phone (milestone 2).
+// Only a minimal text goes through Google: the project and what kind of attention is needed, never commands or code.
+// The service-account key lives in data/fcm-service-account.json (this user only, not in git).
+import { createSign } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { DATA } from './config.ts';
+import { db, now, getTask } from './db.ts';
+import { subscribe } from './events.ts';
+
+const KEY_FILE = `${DATA}fcm-service-account.json`;
+db.exec('create table if not exists push_tokens (token text primary key, created_at text not null, last_ok text, last_error text)');
+
+type Account = { project_id: string; client_email: string; private_key: string; token_uri?: string };
+const account = (): Account | null => (existsSync(KEY_FILE) ? JSON.parse(readFileSync(KEY_FILE, 'utf8')) : null);
+export const pushConfigured = () => existsSync(KEY_FILE);
+
+export function addToken(token: string) {
+  if (!/^[\w:-]{20,4096}$/.test(token)) throw new Error('not a push token');
+  db.prepare('insert into push_tokens (token, created_at) values (?, ?) on conflict(token) do nothing').run(token, now());
+}
+
+let cached: { token: string; exp: number } | null = null;
+/** An OAuth access token for FCM, from a JWT signed with the service account's key. */
+async function accessToken(sa: Account): Promise<string> {
+  if (cached && cached.exp > Date.now() + 60_000) return cached.token;
+  const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const iat = Math.floor(Date.now() / 1000); const aud = sa.token_uri ?? 'https://oauth2.googleapis.com/token';
+  const unsigned = `${b64({ alg: 'RS256', typ: 'JWT' })}.${b64({ iss: sa.client_email, scope: 'https://www.googleapis.com/auth/firebase.messaging', aud, iat, exp: iat + 3600 })}`;
+  const jwt = `${unsigned}.${createSign('RSA-SHA256').update(unsigned).sign(sa.private_key, 'base64url')}`;
+  const r = await fetch(aud, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: jwt }) });
+  const j = await r.json() as any;
+  if (!r.ok) throw new Error(`token: ${r.status} ${j.error_description ?? j.error ?? ''}`);
+  cached = { token: j.access_token, exp: Date.now() + j.expires_in * 1000 };
+  return cached.token;
+}
+
+/** Send to every registered phone. `tag` collapses notifications for the same task into one. Returns sends that worked. */
+export async function notify(title: string, body: string, data: Record<string, string> = {}, tag?: string): Promise<number> {
+  const sa = account(); if (!sa) return 0;
+  const tokens = db.prepare('select token from push_tokens').all() as { token: string }[];
+  if (!tokens.length) return 0;
+  const at = await accessToken(sa); let ok = 0;
+  for (const { token } of tokens) {
+    const r = await fetch(`https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`, {
+      method: 'POST', headers: { authorization: `Bearer ${at}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ message: { token, notification: { title, body }, data,
+        android: { priority: 'HIGH', notification: { tag: tag ?? 'devos' } } } }) });
+    if (r.ok) { ok++; db.prepare('update push_tokens set last_ok = ? where token = ?').run(now(), token); continue; }
+    const err = await r.text();
+    // A phone that uninstalled the app or reset its token: forget it.
+    if (r.status === 404 || /UNREGISTERED|registration-token-not-registered/.test(err)) db.prepare('delete from push_tokens where token = ?').run(token);
+    else db.prepare('update push_tokens set last_error = ? where token = ?').run(`${r.status} ${err.slice(0, 300)}`, token);
+  }
+  return ok;
+}
+
+/** What deserves a notification: things that need you, and things you are waiting for. */
+export function startPush() {
+  subscribe(e => {
+    const d = e.data as any; const project = e.task_id ? getTask(e.task_id)?.project ?? 'DevOS' : 'DevOS';
+    let text: string | null = null;
+    if (e.kind === 'approval' && d.status === 'pending') text = `${project}: a task is waiting for your approval`;
+    else if (e.kind === 'task' && d.status === 'done') text = `${project}: a task finished`;
+    else if (e.kind === 'task' && d.status === 'failed') text = `${project}: a task failed`;
+    else if (e.kind === 'task' && d.status === 'needs_you') text = `${project}: a task couldn't resume after a network drop`;
+    else if (e.kind === 'stuck') text = `${project}: a task may be stuck`;
+    if (!text || !e.task_id) return;
+    notify('DevOS', text, { task_id: e.task_id }, e.task_id).catch(err => console.error(`push: ${(err as Error).message}`));
+  });
+}

@@ -1,5 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Approvals reach the phone while it's locked (Firebase Cloud Messaging). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <!-- The companion is reached over Tailscale (WireGuard-encrypted), at http://100.x.y.z (ADR 0010). -->
     <application
         android:label="DevOS"

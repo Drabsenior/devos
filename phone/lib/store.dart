@@ -46,6 +46,22 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   /// The Mac's power, keep-awake, away mode and network (from `mac` events).
   Json? mac;
 
+  /// This phone's push token (Firebase), sent to the Mac on every connect.
+  String? _pushToken;
+
+  void setPushToken(String token) {
+    _pushToken = token;
+    _sendPushToken();
+  }
+
+  Future<void> _sendPushToken() async {
+    final t = _pushToken;
+    if (t == null || pairing == null || !live) return;
+    try {
+      await _post('/api/push-token', {'token': t});
+    } catch (_) {}
+  }
+
   /// Tasks flagged as possibly stuck (no activity for minutes while the Mac was awake and online).
   final Map<String, int> stuck = {};
 
@@ -133,6 +149,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       lostSince = null;
       notifyListeners();
       refreshProjects();
+      _sendPushToken();
     }, onError: lost);
     _sub = ch.stream.listen(_onMessage, onDone: lost, onError: lost);
   }

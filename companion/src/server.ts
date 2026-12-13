@@ -9,6 +9,7 @@ import { status as macStatus, setAway } from './power.ts';
 import { listTasks, pendingApprovals } from './db.ts';
 import { changes, merge, discard } from './review.ts';
 import { leaveCheck, approveLeave } from './leave.ts';
+import { addToken, notify, pushConfigured } from './push.ts';
 import { startQueued } from './agent.ts';
 import { eventsSince, lastEventId, subscribe } from './events.ts';
 
@@ -27,6 +28,12 @@ export function makeServer(token: string) {
       if (req.method === 'POST' && url.pathname === '/api/away') {
         const b = await body(req); setAway(b.on === true, b.on === true ? 'turned on from the phone' : 'turned off from the phone');
         return send(res, 200, macStatus());
+      }
+      if (req.method === 'POST' && url.pathname === '/api/push-token') { addToken(String((await body(req)).token ?? '')); return send(res, 200, { ok: true, configured: pushConfigured() }); }
+      if (req.method === 'POST' && url.pathname === '/api/push-test') {
+        if (!pushConfigured()) return send(res, 400, { error: 'push is not set up on the Mac (no Firebase key)' });
+        const tid = String((await body(req)).task_id ?? '');   // optional: a task the notification opens when tapped
+        return send(res, 200, { sent: await notify('DevOS', 'Test notification: push works.', /^[0-9a-f]{8}$/.test(tid) ? { task_id: tid } : {}, 'test') });
       }
       if (req.method === 'GET' && url.pathname === '/api/projects') return send(res, 200, { projects: listProjects() });
       if (req.method === 'GET' && url.pathname === '/api/tasks') return send(res, 200, { tasks: listTasks(), approvals: pendingApprovals(), last_event_id: lastEventId() });

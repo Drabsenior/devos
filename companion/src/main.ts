@@ -1,8 +1,24 @@
-// DevOS companion entry point. Milestone 1 (docs/BUILD_PLAN.md) fills this in.
-// For now it only checks that the installed Claude Code is found (ADR 0001); it makes no model call.
-import { execFileSync } from 'node:child_process';
-import { homedir } from 'node:os';
+// DevOS companion. Starts the phone server on the Tailscale address once the interface has it, retrying until then.
+import { PORT, bindHost, token } from './config.ts';
+import { markInterrupted } from './db.ts';
+import { makeServer } from './server.ts';
 
-const claude = `${homedir()}/.local/bin/claude`;
-const version = execFileSync(claude, ['--version'], { encoding: 'utf8' }).trim();
-console.log(`DevOS companion: found Claude Code ${version} at ${claude}`);
+markInterrupted();
+const tok = token();
+const server = makeServer(tok);
+
+function listen() {
+  const host = bindHost();
+  if (!host) { console.log('waiting for Tailscale (no 100.x address yet); retrying in 5 s'); setTimeout(listen, 5000); return; }
+  server.once('error', (e: NodeJS.ErrnoException) => {
+    if (e.code === 'EADDRNOTAVAIL') { console.log(`${host} not ready yet; retrying in 5 s`); setTimeout(listen, 5000); return; }
+    throw e;
+  });
+  server.listen(PORT, host, () => {
+    console.log(`DevOS companion listening on http://${host}:${PORT}`);
+    console.log(`Pair the phone with:  devos://pair?host=${host}&port=${PORT}&token=${tok}`);
+  });
+}
+listen();
+const stop = () => { console.log('stopping'); server.close(); process.exit(0); };
+process.on('SIGINT', stop); process.on('SIGTERM', stop);

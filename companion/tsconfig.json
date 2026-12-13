@@ -5,8 +5,13 @@
     "moduleResolution": "nodenext",
     "strict": true,
     "skipLibCheck": true,
-    "types": ["node"],
-    "outDir": "dist"
+    "types": [
+      "node"
+    ],
+    "allowImportingTsExtensions": true,
+    "noEmit": true
   },
-  "include": ["src"]
+  "include": [
+    "src"
+  ]
 }

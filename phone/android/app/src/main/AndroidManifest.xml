@@ -1,6 +1,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- The companion is reached over Tailscale (WireGuard-encrypted), at http://100.x.y.z (ADR 0010). -->
     <application
-        android:label="devos_phone"
+        android:label="DevOS"
+        android:usesCleartextTraffic="true"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity

@@ -1,0 +1,204 @@
+// App state, rebuilt from the companion's events. Liveness comes from heartbeats, and the app reconnects by
+// itself (on resume and when heartbeats stop), catching up from the last event id it saw (ADR 0010, spike 08).
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/widgets.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
+
+class Pairing {
+  Pairing(this.host, this.port, this.token);
+  final String host;
+  final int port;
+  final String token;
+
+  String get base => 'http://$host:$port';
+  String toLink() => 'devos://pair?host=$host&port=$port&token=$token';
+
+  /// Parses `devos://pair?host=100.x.y.z&port=8790&token=...`, as printed by the companion.
+  static Pairing? parse(String text) {
+    final u = Uri.tryParse(text.trim());
+    if (u == null || u.scheme != 'devos' || u.host != 'pair') return null;
+    final host = u.queryParameters['host'];
+    final port = int.tryParse(u.queryParameters['port'] ?? '');
+    final token = u.queryParameters['token'];
+    if (host == null || host.isEmpty || port == null || token == null || token.length < 16) return null;
+    return Pairing(host, port, token);
+  }
+}
+
+typedef Json = Map<String, dynamic>;
+
+class Store extends ChangeNotifier with WidgetsBindingObserver {
+  static const _staleAfter = Duration(seconds: 12); // heartbeats come every 5 s
+  static const prefill = String.fromEnvironment('DEVOS_PAIR'); // dev shortcut: flutter run --dart-define=DEVOS_PAIR=...
+
+  bool loaded = false;
+  Pairing? pairing;
+  final Map<String, Json> tasks = {};
+  final Map<String, Json> approvals = {};
+  final Map<String, List<Json>> log = {};
+  List<String> projects = [];
+  int lastId = 0;
+
+  WebSocketChannel? _ch;
+  StreamSubscription<dynamic>? _sub;
+  bool _open = false;
+  DateTime? _lastMsg, _lastTry, lostSince;
+  Timer? _timer;
+
+  Future<void> load() async {
+    final prefs = await SharedPreferences.getInstance();
+    pairing = Pairing.parse(prefs.getString('pairing') ?? '');
+    loaded = true;
+    notifyListeners();
+    if (pairing != null) _start();
+  }
+
+  Future<void> pair(Pairing p) async {
+    (await SharedPreferences.getInstance()).setString('pairing', p.toLink());
+    pairing = p;
+    _reset();
+    _start();
+  }
+
+  Future<void> unpair() async {
+    (await SharedPreferences.getInstance()).remove('pairing');
+    pairing = null;
+    _reset();
+    notifyListeners();
+  }
+
+  void _reset() {
+    _sub?.cancel();
+    _ch?.sink.close();
+    _ch = null;
+    _open = false;
+    tasks.clear();
+    approvals.clear();
+    log.clear();
+    lastId = 0;
+    lostSince = null;
+  }
+
+  void _start() {
+    WidgetsBinding.instance.removeObserver(this);
+    WidgetsBinding.instance.addObserver(this);
+    _timer ??= Timer.periodic(const Duration(seconds: 1), (_) => _tick());
+    _connect();
+  }
+
+  Duration get _age => _lastMsg == null ? const Duration(days: 1) : DateTime.now().difference(_lastMsg!);
+  bool get live => _open && _age < _staleAfter;
+
+  /// What the status chip says. Never a stale "live" (spike 08).
+  String get status {
+    if (live) return 'live';
+    if (lostSince != null) {
+      final t = lostSince!.toLocal();
+      return 'Mac not responding since ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+    }
+    return 'connecting';
+  }
+
+  void _connect() {
+    final p = pairing;
+    if (p == null) return;
+    _lastTry = DateTime.now();
+    _sub?.cancel();
+    _ch?.sink.close();
+    final ch = WebSocketChannel.connect(Uri.parse('ws://${p.host}:${p.port}/ws?t=${p.token}&since=$lastId'));
+    _ch = ch;
+    void lost([Object? _]) {
+      if (_ch != ch) return;
+      _open = false;
+      lostSince ??= _lastMsg ?? DateTime.now();
+      notifyListeners();
+    }
+
+    ch.ready.then((_) {
+      if (_ch != ch) return;
+      _open = true;
+      _lastMsg = DateTime.now();
+      lostSince = null;
+      notifyListeners();
+      refreshProjects();
+    }, onError: lost);
+    _sub = ch.stream.listen(_onMessage, onDone: lost, onError: lost);
+  }
+
+  void _tick() {
+    if (pairing == null) return;
+    final stale = !_open || _age > _staleAfter;
+    if (stale && _open) lostSince ??= _lastMsg;
+    if (stale && DateTime.now().difference(_lastTry ?? DateTime(2000)) > const Duration(seconds: 5)) _connect();
+    notifyListeners(); // keeps "since HH:MM" and statuses fresh
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && (!_open || _age > const Duration(seconds: 6))) _connect();
+  }
+
+  void _onMessage(dynamic raw) {
+    _lastMsg = DateTime.now();
+    final m = jsonDecode(raw as String) as Json;
+    if (m['type'] == 'event') _apply(m['event'] as Json);
+    notifyListeners();
+  }
+
+  void _apply(Json e) {
+    final id = e['id'] as int;
+    if (id <= lastId) return; // already seen (replay overlaps live events)
+    lastId = id;
+    final data = e['data'];
+    final taskId = e['task_id'] as String?;
+    switch (e['kind']) {
+      case 'task':
+        tasks[(data as Json)['id'] as String] = data;
+      case 'approval':
+        approvals[(data as Json)['id'] as String] = data;
+        if (taskId != null) log.putIfAbsent(taskId, () => []).add(e);
+      default:
+        if (taskId != null) log.putIfAbsent(taskId, () => []).add(e);
+    }
+  }
+
+  List<Json> get sortedTasks => tasks.values.toList()..sort((a, b) => (b['created_at'] as String).compareTo(a['created_at'] as String));
+  List<Json> pending([String? taskId]) =>
+      approvals.values.where((a) => a['status'] == 'pending' && (taskId == null || a['task_id'] == taskId)).toList();
+
+  Map<String, String> get _headers => {'authorization': 'Bearer ${pairing!.token}', 'content-type': 'application/json'};
+
+  Future<void> refreshProjects() async {
+    try {
+      final r = await http.get(Uri.parse('${pairing!.base}/api/projects'), headers: _headers).timeout(const Duration(seconds: 10));
+      if (r.statusCode == 200) {
+        projects = List<String>.from((jsonDecode(r.body) as Json)['projects'] as List);
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  /// Returns the new task's id, or throws with the companion's error message.
+  Future<String> startTask(String project, String prompt) async {
+    final r = await http
+        .post(Uri.parse('${pairing!.base}/api/tasks'), headers: _headers, body: jsonEncode({'project': project, 'prompt': prompt}))
+        .timeout(const Duration(seconds: 20));
+    final j = jsonDecode(r.body) as Json;
+    if (r.statusCode != 201) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
+    final task = j['task'] as Json;
+    tasks[task['id'] as String] = task;
+    notifyListeners();
+    return task['id'] as String;
+  }
+
+  Future<void> answer(String approvalId, String decision) async {
+    final r = await http
+        .post(Uri.parse('${pairing!.base}/api/approvals/$approvalId'), headers: _headers, body: jsonEncode({'decision': decision}))
+        .timeout(const Duration(seconds: 20));
+    if (r.statusCode != 200) throw Exception((jsonDecode(r.body) as Json)['error'] ?? 'HTTP ${r.statusCode}');
+  }
+}

@@ -1,0 +1,44 @@
+// Companion settings. Everything has a default that works on the developer's Mac during development.
+import { mkdirSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir, networkInterfaces } from 'node:os';
+import { randomBytes } from 'node:crypto';
+
+export const DATA = process.env.DEVOS_DATA ?? new URL('../data/', import.meta.url).pathname;
+mkdirSync(DATA, { recursive: true, mode: 0o700 }); // prompts and output live here: this user only
+/** During development, agents only work in the sandbox (CLAUDE.md). */
+export const PROJECTS_DIR = process.env.DEVOS_PROJECTS ?? `${homedir()}/devos-spike-sandbox`;
+export const WORKTREES_DIR = `${PROJECTS_DIR}/.devos-worktrees`;
+export const PORT = Number(process.env.DEVOS_PORT ?? 8790);
+export const MODEL = process.env.DEVOS_MODEL ?? 'haiku';
+export const CLAUDE_BIN = process.env.DEVOS_CLAUDE ?? `${homedir()}/.local/bin/claude`; // ADR 0001
+
+/** The phone's token: random, created once, readable only by this user. */
+export function token(): string {
+  const f = `${DATA}token`;
+  if (!existsSync(f)) writeFileSync(f, randomBytes(16).toString('hex') + '\n', { mode: 0o600 });
+  return readFileSync(f, 'utf8').trim();
+}
+
+/** The Mac's Tailscale address, only once the interface really has it (spike 09: `tailscale ip` answers while stopped). */
+export function tailscaleAddress(): string | null {
+  for (const addrs of Object.values(networkInterfaces())) for (const a of addrs ?? []) {
+    if (a.family !== 'IPv4') continue;
+    const [p, q] = a.address.split('.').map(Number);
+    if (p === 100 && q >= 64 && q <= 127) return a.address; // 100.64.0.0/10, the Tailscale range
+  }
+  return null;
+}
+
+/** Host to bind: DEVOS_HOST (127.0.0.1 or a 100.x address) or the Tailscale address. Never 0.0.0.0 (ADR 0010). */
+export function bindHost(): string | null {
+  const h = process.env.DEVOS_HOST ?? tailscaleAddress();
+  if (h && !/^(127\.0\.0\.1|100\.\d+\.\d+\.\d+)$/.test(h)) throw new Error(`refusing to bind ${h}: use 127.0.0.1 or the Tailscale address`);
+  return h;
+}
+
+/** Environment for agents: none of the companion's own CLAUDE* variables (one can be a session token). */
+export function agentEnv(): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !/^CLAUDE/i.test(k)) env[k] = v;
+  return env;
+}

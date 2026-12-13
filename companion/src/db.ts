@@ -1,0 +1,45 @@
+// Storage: one SQLite file. Tasks (our own session record, ADR 0003), the approval queue (ADR 0002), and every
+// event the phone sees, with increasing ids so the phone can catch up from its last id (ADR 0010).
+import { DatabaseSync } from 'node:sqlite';
+import { chmodSync, readdirSync } from 'node:fs';
+import { DATA } from './config.ts';
+
+export const db = new DatabaseSync(`${DATA}devos.sqlite`);
+db.exec(`
+  pragma journal_mode = wal;
+  create table if not exists tasks (
+    id text primary key, project text not null, prompt text not null, status text not null,
+    branch text, worktree text, session_id text, result text, cost_usd real,
+    created_at text not null, updated_at text not null);
+  create table if not exists approvals (
+    id text primary key, task_id text not null, tool text not null, input text not null, title text not null,
+    status text not null, message text, created_at text not null, answered_at text);
+  create table if not exists events (
+    id integer primary key autoincrement, task_id text, kind text not null, data text not null, at text not null);
+`);
+for (const f of readdirSync(DATA)) if (f.startsWith('devos.sqlite')) chmodSync(`${DATA}${f}`, 0o600);
+
+export type Task = { id: string; project: string; prompt: string; status: string; branch: string | null; worktree: string | null;
+  session_id: string | null; result: string | null; cost_usd: number | null; created_at: string; updated_at: string };
+export type Approval = { id: string; task_id: string; tool: string; input: string; title: string; status: string;
+  message: string | null; created_at: string; answered_at: string | null };
+export type Event = { id: number; task_id: string | null; kind: string; data: unknown; at: string };
+
+export const now = () => new Date().toISOString();
+export const getTask = (id: string) => db.prepare('select * from tasks where id = ?').get(id) as Task | undefined;
+export const listTasks = () => db.prepare('select * from tasks order by created_at desc limit 50').all() as Task[];
+export const getApproval = (id: string) => db.prepare('select * from approvals where id = ?').get(id) as Approval | undefined;
+export const pendingApprovals = () => db.prepare("select * from approvals where status = 'pending' order by created_at").all() as Approval[];
+
+export function updateTask(id: string, fields: Partial<Task>) {
+  const keys = Object.keys(fields);
+  db.prepare(`update tasks set ${keys.map(k => `${k} = ?`).join(', ')}, updated_at = ? where id = ?`)
+    .run(...keys.map(k => (fields as any)[k]), now(), id);
+  return getTask(id)!;
+}
+
+/** After a companion restart, nothing is running any more: mark it, so the phone doesn't wait forever. */
+export function markInterrupted() {
+  db.prepare("update tasks set status = 'interrupted', updated_at = ? where status in ('running', 'waiting_approval')").run(now());
+  db.prepare("update approvals set status = 'expired', answered_at = ? where status = 'pending'").run(now());
+}

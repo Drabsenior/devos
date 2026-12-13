@@ -1,0 +1,66 @@
+// The phone's way in: a small HTTP API plus one WebSocket for live events. Bound only to the Tailscale address
+// (or 127.0.0.1), and every request needs the token (ADR 0010). Liveness comes from heartbeats, and the phone
+// catches up from its last event id after any reconnect.
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { timingSafeEqual } from 'node:crypto';
+import { WebSocketServer, WebSocket } from 'ws';
+import { listProjects, startTask, answer } from './agent.ts';
+import { listTasks, pendingApprovals } from './db.ts';
+import { eventsSince, lastEventId, subscribe } from './events.ts';
+
+const HEARTBEAT_MS = 5000;
+
+export function makeServer(token: string) {
+  const ok = (given: string | null) => !!given && given.length === token.length && timingSafeEqual(Buffer.from(given), Buffer.from(token));
+  const tokenOf = (req: IncomingMessage, url: URL) => (req.headers.authorization ?? '').replace(/^Bearer /, '') || url.searchParams.get('t');
+
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://x');
+    if (!ok(tokenOf(req, url))) return send(res, 403, { error: 'forbidden' });
+    try {
+      if (req.method === 'GET' && url.pathname === '/api/health') return send(res, 200, { ok: true, last_event_id: lastEventId() });
+      if (req.method === 'GET' && url.pathname === '/api/projects') return send(res, 200, { projects: listProjects() });
+      if (req.method === 'GET' && url.pathname === '/api/tasks') return send(res, 200, { tasks: listTasks(), approvals: pendingApprovals(), last_event_id: lastEventId() });
+      if (req.method === 'POST' && url.pathname === '/api/tasks') {
+        const b = await body(req); return send(res, 201, { task: startTask(String(b.project ?? ''), String(b.prompt ?? '')) });
+      }
+      const m = url.pathname.match(/^\/api\/approvals\/([0-9a-f]+)$/);
+      if (req.method === 'POST' && m) {
+        const b = await body(req);
+        if (b.decision !== 'allow' && b.decision !== 'deny') return send(res, 400, { error: 'decision must be allow or deny' });
+        return send(res, 200, { approval: answer(m[1], b.decision, b.message ? String(b.message) : undefined) });
+      }
+      return send(res, 404, { error: 'not found' });
+    } catch (e) { return send(res, 400, { error: (e as Error).message }); }
+  });
+
+  const wss = new WebSocketServer({ noServer: true });
+  server.on('upgrade', (req, sock, head) => {
+    const url = new URL(req.url ?? '/', 'http://x');
+    if (url.pathname !== '/ws' || !ok(tokenOf(req, url))) { sock.end('HTTP/1.1 403 Forbidden\r\n\r\n'); return; }
+    wss.handleUpgrade(req, sock, head, ws => {
+      const since = Number(url.searchParams.get('since') ?? 0);
+      // Subscribe first, then replay, so nothing falls between the two; the phone ignores ids it has already seen.
+      const unsub = subscribe(e => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: 'event', event: e })));
+      for (const e of eventsSince(since)) ws.send(JSON.stringify({ type: 'event', event: e }));
+      ws.send(JSON.stringify({ type: 'caught_up', last_event_id: lastEventId() }));
+      let missed = 0; ws.on('pong', () => { missed = 0; });
+      const hb = setInterval(() => {
+        if (++missed > 3) { ws.terminate(); return; }   // spike 08: don't wait minutes for TCP to notice a dead phone
+        ws.ping(); ws.send(JSON.stringify({ type: 'hb', at: Date.now() }));
+      }, HEARTBEAT_MS);
+      ws.on('close', () => { clearInterval(hb); unsub(); });
+      ws.on('error', () => {});
+    });
+  });
+  return server;
+}
+
+function send(res: ServerResponse, status: number, data: unknown) {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(JSON.stringify(data));
+}
+
+async function body(req: IncomingMessage): Promise<any> {
+  let s = ''; for await (const c of req) { s += c; if (s.length > 100_000) throw new Error('body too large'); }
+  return s ? JSON.parse(s) : {};
+}

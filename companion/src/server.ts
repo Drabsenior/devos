@@ -4,7 +4,8 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
-import { listProjects, startTask, answer } from './agent.ts';
+import { listProjects, startTask, answer, resume, stop, keepWaiting } from './agent.ts';
+import { status as macStatus, setAway } from './power.ts';
 import { listTasks, pendingApprovals } from './db.ts';
 import { changes, merge, discard } from './review.ts';
 import { eventsSince, lastEventId, subscribe } from './events.ts';
@@ -20,15 +21,23 @@ export function makeServer(token: string) {
     if (!ok(tokenOf(req, url))) return send(res, 403, { error: 'forbidden' });
     try {
       if (req.method === 'GET' && url.pathname === '/api/health') return send(res, 200, { ok: true, last_event_id: lastEventId() });
+      if (req.method === 'GET' && url.pathname === '/api/status') return send(res, 200, macStatus());
+      if (req.method === 'POST' && url.pathname === '/api/away') {
+        const b = await body(req); setAway(b.on === true, b.on === true ? 'turned on from the phone' : 'turned off from the phone');
+        return send(res, 200, macStatus());
+      }
       if (req.method === 'GET' && url.pathname === '/api/projects') return send(res, 200, { projects: listProjects() });
       if (req.method === 'GET' && url.pathname === '/api/tasks') return send(res, 200, { tasks: listTasks(), approvals: pendingApprovals(), last_event_id: lastEventId() });
       if (req.method === 'POST' && url.pathname === '/api/tasks') {
         const b = await body(req); return send(res, 201, { task: startTask(String(b.project ?? ''), String(b.prompt ?? '')) });
       }
-      const tm = url.pathname.match(/^\/api\/tasks\/([0-9a-f]+)\/(changes|merge|discard)$/);
+      const tm = url.pathname.match(/^\/api\/tasks\/([0-9a-f]+)\/(changes|merge|discard|resume|stop|keep-waiting)$/);
       if (tm && req.method === 'GET' && tm[2] === 'changes') return send(res, 200, changes(tm[1]));
       if (tm && req.method === 'POST' && tm[2] === 'merge') return send(res, 200, { task: await merge(tm[1]) });
       if (tm && req.method === 'POST' && tm[2] === 'discard') return send(res, 200, { task: await discard(tm[1]) });
+      if (tm && req.method === 'POST' && tm[2] === 'resume') { const b = await body(req); return send(res, 200, { task: resume(tm[1], b.message ? String(b.message) : 'continue') }); }
+      if (tm && req.method === 'POST' && tm[2] === 'stop') { stop(tm[1]); return send(res, 200, { ok: true }); }
+      if (tm && req.method === 'POST' && tm[2] === 'keep-waiting') { keepWaiting(tm[1]); return send(res, 200, { ok: true }); }
       const m = url.pathname.match(/^\/api\/approvals\/([0-9a-f]+)$/);
       if (req.method === 'POST' && m) {
         const b = await body(req);

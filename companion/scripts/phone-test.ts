@@ -1,0 +1,96 @@
+// End-to-end test on the real phone, driven over adb (wireless debugging): the same steps the developer did by hand.
+// Reads the screen with uiautomator (Flutter exposes its text to it) and taps with `input tap`.
+// Needs: the phone unlocked with the DevOS app installed and paired, the companion running. Two tiny Haiku tasks.
+// Usage: npx tsx scripts/phone-test.ts [screenshot dir]
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+
+const SHOTS = process.argv[2] ?? '/tmp/devos-phone-test'; mkdirSync(SHOTS, { recursive: true });
+const ADB = `${process.env.HOME}/Library/Android/sdk/platform-tools/adb`;
+const DEVICE = execFileSync(ADB, ['devices']).toString().split('\n').slice(1).map(l => l.split('\t')).find(p => p[1] === 'device')?.[0];
+if (!DEVICE) throw new Error('no phone connected over adb');
+const adb = (...a: string[]) => execFileSync(ADB, ['-s', DEVICE, ...a], { maxBuffer: 32 << 20 });
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+const t0 = Date.now(); const say = (s: string) => console.log(`[${((Date.now() - t0) / 1000).toFixed(0).padStart(4)}s] ${s}`);
+
+type Node = { text: string; cls: string; clickable: boolean; x: number; y: number };
+function screen(): Node[] {
+  adb('shell', 'uiautomator', 'dump', '/sdcard/devos-ui.xml');
+  const xml = adb('exec-out', 'cat', '/sdcard/devos-ui.xml').toString();
+  const unesc = (s: string) => s.replace(/&#10;/g, '\n').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'");
+  return [...xml.matchAll(/<node ([^>]*)>|<node ([^>]*)\/>/g)].map(m => {
+    const a = m[1] ?? m[2]; const get = (k: string) => a.match(new RegExp(`${k}="([^"]*)"`))?.[1] ?? '';
+    const [x1, y1, x2, y2] = get('bounds').match(/\d+/g)!.map(Number);
+    return { text: unesc(get('text') || get('content-desc')), cls: get('class'), clickable: get('clickable') === 'true', x: (x1 + x2) >> 1, y: (y1 + y2) >> 1 };
+  });
+}
+const texts = () => screen().map(n => n.text).filter(Boolean);
+async function waitFor(re: RegExp, timeoutMs = 30_000, what = re.source): Promise<Node> {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) { const n = screen().filter(n => re.test(n.text)); if (n.length) return n[n.length - 1]; await sleep(800); }
+  shot(`timeout-${what.replace(/\W+/g, '_').slice(0, 30)}`);
+  throw new Error(`timed out waiting for /${re.source}/ — on screen: ${JSON.stringify(texts().slice(0, 15))}`);
+}
+const tapAt = (n: Node) => adb('shell', 'input', 'tap', String(n.x), String(n.y));
+async function tap(re: RegExp, timeoutMs = 15_000) { const n = await waitFor(re, timeoutMs); tapAt(n); await sleep(500); return n; }
+/** Type into the focused field. `input text` needs spaces as %s and shell specials quoted. */
+function typeText(s: string) { adb('shell', `input text '${s.replace(/'/g, '').replace(/ /g, '%s')}'`); }
+const back = () => adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
+function shot(name: string) { writeFileSync(`${SHOTS}/${name}.png`, adb('exec-out', 'screencap', '-p')); }
+
+const results: string[] = [];
+async function step(name: string, f: () => Promise<unknown>) {
+  try { await f(); results.push(`PASS  ${name}`); say(`PASS ${name}`); }
+  catch (e) { results.push(`FAIL  ${name}: ${(e as Error).message.slice(0, 300)}`); say(`FAIL ${name}: ${(e as Error).message.slice(0, 300)}`); shot(`fail-${results.length}`); throw e; }
+}
+
+async function toTaskList() {
+  adb('shell', 'am', 'start', '-n', 'dev.devos.devos_phone/.MainActivity'); await sleep(800);
+  for (let i = 0; i < 5 && !texts().some(t => /^New task$/.test(t)); i++) { back(); await sleep(700); }
+  await waitFor(/^New task$/, 10_000);
+}
+async function newTask(prompt: string) {
+  await tap(/^New task$/);
+  await tap(/^Project$/);
+  await tap(/^project-a$/);
+  const field = screen().find(n => n.cls === 'android.widget.EditText')!; tapAt(field); await sleep(400);
+  typeText(prompt); await sleep(400);
+  back(); await sleep(400);              // close the keyboard
+  await tap(/^Start$/);
+}
+
+try {
+  if (/isKeyguardShowing=true/.test(adb('shell', 'dumpsys', 'window').toString())) throw new Error('the phone is locked: unlock it and run again');
+  adb('shell', 'input', 'keyevent', 'KEYCODE_WAKEUP');
+  await step('app open on the task list, connected', async () => { await toTaskList(); await waitFor(/^live$/, 20_000); });
+  await step('Mac line shows power state', async () => { await waitFor(/On (power|battery)/); shot('1-task-list'); });
+
+  await step('start a task from the phone', () => newTask('Create a file PHONE_TEST.md containing the word ok. Then reply done.'));
+  await step('approval card appears; Allow', async () => { await waitFor(/The agent wants to/, 60_000); shot('2-approval'); await tap(/^Allow$/); });
+  await step('task finishes', async () => { await waitFor(/Finished/, 90_000); shot('3-finished'); });
+  await step('review shows the file and a clean merge', async () => {
+    await tap(/^Review changes$/); await waitFor(/PHONE_TEST\.md/, 20_000); await waitFor(/Merges cleanly/); shot('4-review');
+  });
+  await step('discard cleans up', async () => { await tap(/^Discard$/); await tap(/^Discard$/); await waitFor(/^Discarded$|Discarded/, 20_000); });
+
+  await toTaskList();
+  await step('start a long task', () => newTask('Run sleep 20 and then echo hi as one Bash command. Then reply done.'));
+  await step('live "Running for" line while the command runs', async () => { await waitFor(/Running for \d+ s/, 60_000); shot('5-running'); });
+  await step('Stop shows Stopped and no internal error', async () => {
+    await tap(/^Stop$/); await tap(/^Stop$/);           // the button, then the dialog's button
+    await waitFor(/Stopped/, 30_000);
+    if (texts().some(t => /ede_diagnostic|Claude Code returned an error/.test(t))) throw new Error('internal error text is shown');
+    shot('6-stopped');
+  });
+  await step('Resume continues and finishes', async () => {
+    const field = screen().find(n => n.cls === 'android.widget.EditText')!; tapAt(field); await sleep(300);
+    typeText('continue'); await sleep(300);
+    await tap(/^Resume$/);
+    await waitFor(/Resumed|You: continue/, 20_000);
+    await waitFor(/Finished/, 120_000); shot('7-resumed-finished');
+  });
+  await step('discard the long task', async () => { await tap(/^Review changes$/); await tap(/^Discard$/, 20_000); await tap(/^Discard$/); await waitFor(/Discarded/, 20_000); });
+  await toTaskList();
+} catch { /* the failing step is already recorded */ }
+console.log('\n' + results.join('\n'));
+console.log(`${results.filter(r => r.startsWith('PASS')).length}/${results.length} passed · screenshots in ${SHOTS}`);

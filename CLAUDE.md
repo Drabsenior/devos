@@ -6,6 +6,12 @@ The real DevOS code. Plan: `docs/BUILD_PLAN.md`. Decisions: `docs/adr/` (follow 
 - `companion/`: TypeScript/Node, run with `tsx`. Agent SDK driving the installed `claude` (`~/.local/bin/claude`, ADR 0001).
 - `phone/`: Flutter app (`dev.devos.devos_phone`).
 
+## Testing
+- Companion: `cd companion && npx tsc --noEmit`; merge logic `npx tsx scripts/review-test.ts <scratch dir>` (no Claude calls); network drops `npx tsx scripts/outage-test.ts <scratch dir>` (local proxy, a few Haiku turns; never turns Wi-Fi off).
+- Phone: `cd phone && flutter analyze && flutter test`.
+- **On the real phone, run the tests yourself** over wireless adb (`companion/scripts/phone-test.ts`: reads the screen with uiautomator, taps with `adb input`, saves screenshots). Look at the screenshots, not just the pass list. Ask me only for physical steps: unlocking the phone, the charger, locking the Mac. If adb lost the phone, ask me to re-pair (Developer options → Wireless debugging → Pair device with pairing code).
+- Install on the phone: `flutter build apk --release --dart-define=DEVOS_PAIR="devos://pair?host=<tailscale ip>&port=8790&token=$(cat ../companion/data/token)"`, then `adb install -r`.
+
 ## Rules
 - **Agents started by the companion work only in `~/devos-spike-sandbox/`** during development. Never point them at my real projects without asking.
 - **Commit or push only when I ask.**

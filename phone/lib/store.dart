@@ -43,6 +43,12 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   List<String> projects = [];
   int lastId = 0;
 
+  /// The Mac's power, keep-awake, away mode and network (from `mac` events).
+  Json? mac;
+
+  /// Tasks flagged as possibly stuck (no activity for minutes while the Mac was awake and online).
+  final Map<String, int> stuck = {};
+
   WebSocketChannel? _ch;
   StreamSubscription<dynamic>? _sub;
   bool _open = false;
@@ -79,6 +85,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     tasks.clear();
     approvals.clear();
     log.clear();
+    stuck.clear();
+    mac = null;
     lastId = 0;
     lostSince = null;
   }
@@ -156,8 +164,18 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     final data = e['data'];
     final taskId = e['task_id'] as String?;
     switch (e['kind']) {
+      case 'mac':
+        mac = data as Json;
+      case 'away' || 'mac_slept':
+        break;
+      case 'stuck':
+        stuck[taskId!] = ((data as Json)['idle_s'] as num).toInt();
+        log.putIfAbsent(taskId, () => []).add(e);
+      case 'stuck_cleared':
+        stuck.remove(taskId);
       case 'task':
         tasks[(data as Json)['id'] as String] = data;
+        if (data['status'] != 'running' && data['status'] != 'waiting_approval') stuck.remove(data['id']);
       case 'approval':
         approvals[(data as Json)['id'] as String] = data;
         if (taskId != null) log.putIfAbsent(taskId, () => []).add(e);
@@ -211,6 +229,24 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     tasks[task['id'] as String] = task;
     notifyListeners();
   }
+
+  Future<Json> _post(String path, [Json? body]) async {
+    final r = await http
+        .post(Uri.parse('${pairing!.base}$path'), headers: _headers, body: jsonEncode(body ?? {}))
+        .timeout(const Duration(seconds: 30));
+    final j = jsonDecode(r.body) as Json;
+    if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
+    return j;
+  }
+
+  Future<void> setAway(bool on) async {
+    mac = await _post('/api/away', {'on': on});
+    notifyListeners();
+  }
+
+  Future<void> resume(String taskId, [String message = 'continue']) => _post('/api/tasks/$taskId/resume', {'message': message});
+  Future<void> stop(String taskId) => _post('/api/tasks/$taskId/stop');
+  Future<void> keepWaiting(String taskId) => _post('/api/tasks/$taskId/keep-waiting');
 
   Future<void> answer(String approvalId, String decision) async {
     final r = await http

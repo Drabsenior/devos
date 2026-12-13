@@ -10,6 +10,8 @@ export const PROJECTS_DIR = process.env.DEVOS_PROJECTS ?? `${homedir()}/devos-sp
 export const WORKTREES_DIR = `${PROJECTS_DIR}/.devos-worktrees`;
 export const PORT = Number(process.env.DEVOS_PORT ?? 8790);
 export const MODEL = process.env.DEVOS_MODEL ?? 'haiku';
+/** No SDK event for this long (Mac awake and online) flags a task as possibly stuck (ADR 0009). */
+export const STUCK_MS = Number(process.env.DEVOS_STUCK_MS ?? 5 * 60_000);
 export const CLAUDE_BIN = process.env.DEVOS_CLAUDE ?? `${homedir()}/.local/bin/claude`; // ADR 0001
 
 /** The phone's token: random, created once, readable only by this user. */
@@ -40,5 +42,7 @@ export function bindHost(): string | null {
 export function agentEnv(): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !/^CLAUDE/i.test(k)) env[k] = v;
+  // Tests only: fewer API retries, so a simulated outage ends in minutes, not ~3.5 (spike 07).
+  if (process.env.DEVOS_AGENT_MAX_RETRIES) env.CLAUDE_CODE_MAX_RETRIES = process.env.DEVOS_AGENT_MAX_RETRIES;
   return env;
 }

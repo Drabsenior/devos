@@ -1,16 +1,23 @@
 // Runs agent tasks: one git worktree and branch per task (ADR 0005), one Agent SDK session driving the installed
 // `claude` (ADRs 0001, 0003), and every permission request parked in the approval queue until the phone answers (ADR 0002).
-import { query, type PermissionResult } from '@anthropic-ai/claude-agent-sdk';
+// Network give-ups pause a task and it resumes by itself when the API is reachable again (ADR 0009); the Mac is kept
+// awake while tasks work (ADR 0007).
+import { query, type PermissionResult, type Query } from '@anthropic-ai/claude-agent-sdk';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, statSync, mkdirSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { CLAUDE_BIN, MODEL, PROJECTS_DIR, WORKTREES_DIR, agentEnv } from './config.ts';
+import { CLAUDE_BIN, MODEL, PROJECTS_DIR, WORKTREES_DIR, STUCK_MS, agentEnv } from './config.ts';
 import { db, now, getTask, getApproval, updateTask, type Task, type Approval } from './db.ts';
 import { emit } from './events.ts';
 import { currentBranch, snapshot } from './review.ts';
+import { canReachApi, looksOffline } from './net.ts';
+import { setBusy, setOnline, asleepMsSince } from './power.ts';
 
 const id = () => randomBytes(4).toString('hex');
 const waiting = new Map<string, (r: PermissionResult) => void>();
+type Live = { q: Query; lastEventAt: number; stuck: boolean; stopRequested: boolean };
+const live = new Map<string, Live>();
+const MAX_RESUME_FAILURES = 3;
 
 /** Projects are the git repos directly inside the projects folder. */
 export function listProjects(): string[] {
@@ -29,37 +36,145 @@ export function startTask(project: string, prompt: string): Task {
     .run(tid, project, prompt, 'running', branch, worktree, base.branch, base.commit, t, t);
   const task = getTask(tid)!;
   emit(tid, 'task', task);
-  void run(task);
+  void run(task, task.prompt);
   return task;
 }
 
-async function run(task: Task) {
+const RESUMABLE = ['paused_offline', 'needs_you', 'interrupted', 'failed', 'done'];
+
+/** Continue a task's own session in its worktree: "continue" after a pause, or a follow-up from the phone. */
+export function resume(taskId: string, message = 'continue', auto = false): Task {
+  const t = getTask(taskId);
+  if (!t) throw new Error('unknown task');
+  if (!RESUMABLE.includes(t.status)) throw new Error(`task is ${t.status}`);
+  if (!t.session_id) throw new Error('task has no session to resume');
+  if (!t.worktree || !existsSync(t.worktree)) throw new Error("the task's copy of the project is gone");
+  if (!message.trim()) throw new Error('empty message');
+  const task = updateTask(taskId, { status: 'running' });
+  emit(taskId, 'resumed', { message, auto });
+  emit(taskId, 'task', task);
+  void run(task, message, t.session_id);
+  return task;
+}
+
+export function stop(taskId: string) {
+  const l = live.get(taskId);
+  if (!l) throw new Error('task is not running');
+  l.stopRequested = true;
+  for (const [aid, resolve] of waiting) if (getApproval(aid)?.task_id === taskId) {
+    waiting.delete(aid); settle(aid, 'expired', null); resolve({ behavior: 'deny', message: 'The task was stopped.', interrupt: true });
+  }
+  void l.q.interrupt().catch(() => {});
+}
+
+export function keepWaiting(taskId: string) {
+  const l = live.get(taskId);
+  if (!l) throw new Error('task is not running');
+  l.lastEventAt = Date.now(); l.stuck = false;
+  emit(taskId, 'stuck_cleared', {});
+}
+
+function refreshBusy() {
+  const paused = (db.prepare("select count(*) n from tasks where status = 'paused_offline'").get() as any).n;
+  setBusy(live.size > 0 || paused > 0);
+}
+
+async function run(task: Task, prompt: string, resumeId?: string) {
+  let progressed = false, resultShown = false; let outcome: { status: string; result: string; cost: number | null } | null = null;
+  const q = query({ prompt, options: {
+    cwd: task.worktree!, pathToClaudeCodeExecutable: CLAUDE_BIN, model: MODEL, env: agentEnv(),
+    settingSources: [], permissionMode: 'default', ...(resumeId ? { resume: resumeId } : {}),
+    canUseTool: (tool, input, { signal }) => askPhone(task.id, tool, input, signal) } });
+  const l: Live = { q, lastEventAt: Date.now(), stuck: false, stopRequested: false };
+  live.set(task.id, l); refreshBusy();
   try {
-    const q = query({ prompt: task.prompt, options: {
-      cwd: task.worktree!, pathToClaudeCodeExecutable: CLAUDE_BIN, model: MODEL, env: agentEnv(),
-      settingSources: [], permissionMode: 'default',
-      canUseTool: (tool, input, { signal }) => askPhone(task.id, tool, input, signal) } });
     for await (const m of q) {
+      l.lastEventAt = Date.now();
+      if (l.stuck) { l.stuck = false; emit(task.id, 'stuck_cleared', {}); }
       if (m.type === 'system' && m.subtype === 'init') updateTask(task.id, { session_id: m.session_id });
-      if (m.type === 'assistant') for (const b of m.message.content as any[]) {
-        if (b.type === 'text' && b.text.trim()) emit(task.id, 'text', { text: b.text });
-        if (b.type === 'tool_use') emit(task.id, 'tool', { tool: b.name, title: describe(b.name, b.input) });
+      if (m.type === 'system' && (m as any).subtype === 'api_retry') {
+        const r = m as any;   // a status, not an alarm (ADR 0009)
+        emit(task.id, 'retry', { attempt: r.attempt, max: r.max_retries, delay_ms: r.retry_delay_ms, status: r.error_status });
+      }
+      if (m.type === 'assistant') {
+        progressed = true;
+        for (const b of m.message.content as any[]) {
+          if (b.type === 'text' && b.text.trim()) emit(task.id, 'text', { text: b.text });
+          if (b.type === 'tool_use') emit(task.id, 'tool', { tool: b.name, title: describe(b.name, b.input) });
+        }
       }
       if (m.type === 'user' && Array.isArray(m.message.content)) for (const b of m.message.content as any[]) {
-        if (b.type === 'tool_result') emit(task.id, 'tool_result', { is_error: !!b.is_error, preview: preview(b.content) });
+        if (b.type !== 'tool_result') continue;
+        // After a Stop, Claude Code's rejection text ("The user doesn't want to proceed…") is noise: say what happened.
+        emit(task.id, 'tool_result', l.stopRequested && b.is_error ? { is_error: false, preview: 'Command stopped.' } : { is_error: !!b.is_error, preview: preview(b.content) });
       }
       if (m.type === 'result') {
-        const r = m as any; const ok = r.subtype === 'success' && !r.is_error;
-        emit(task.id, 'result', { ok, text: r.result ?? '', turns: r.num_turns, cost_usd_estimate: r.total_cost_usd });
-        emit(task.id, 'task', updateTask(task.id, { status: ok ? 'done' : 'failed', result: r.result ?? r.subtype, cost_usd: r.total_cost_usd ?? null }));
+        const r = m as any; const text = l.stopRequested ? 'Stopped from the phone' : String(r.result ?? r.errors?.join('; ') ?? r.subtype);
+        // Read the outcome from is_error and terminal_reason, never from subtype (spike 07, ADR 0009).
+        if (!r.is_error && r.subtype === 'success') outcome = { status: 'done', result: text, cost: r.total_cost_usd ?? null };
+        else outcome = { status: await failureStatus(l, r.terminal_reason, text), result: text, cost: r.total_cost_usd ?? null };
+        emit(task.id, 'result', { ok: outcome.status === 'done', status: outcome.status, text, turns: r.num_turns, cost_usd_estimate: r.total_cost_usd });
+        resultShown = true;
       }
     }
   } catch (e) {
-    emit(task.id, 'error', { message: (e as Error).message.slice(0, 500) });
-    emit(task.id, 'task', updateTask(task.id, { status: 'failed', result: (e as Error).message.slice(0, 500) }));
+    // After a result (or a Stop) the SDK can still throw about it: that is the same ending, not a new error.
+    if (!outcome && !l.stopRequested) {
+      const text = (e as Error).message.slice(0, 500);
+      outcome = { status: await failureStatus(l, undefined, text), result: text, cost: null };
+      emit(task.id, 'error', { message: text });
+    }
+  } finally {
+    live.delete(task.id);
   }
-  try { if (snapshot(getTask(task.id)!)) emit(task.id, 'snapshot', { branch: task.branch }); }
-  catch (e) { emit(task.id, 'error', { message: `couldn't commit the task's changes: ${(e as Error).message.slice(0, 300)}` }); }
+  outcome ??= l.stopRequested ? { status: 'interrupted', result: 'Stopped from the phone', cost: null }
+    : { status: 'failed', result: 'the session ended without a result', cost: null };
+  if (l.stopRequested && !resultShown) emit(task.id, 'result', { ok: false, status: 'interrupted', text: outcome.result });
+  const before = getTask(task.id)!;
+  const failures = outcome.status === 'paused_offline' && !progressed ? (before.resume_failures ?? 0) + 1 : 0;
+  let status = outcome.status;
+  if (status === 'paused_offline' && failures >= MAX_RESUME_FAILURES) status = 'needs_you';
+  const cost = outcome.cost === null ? before.cost_usd : (before.cost_usd ?? 0) + outcome.cost;
+  if (status === 'paused_offline') emit(task.id, 'paused', { reason: 'offline', since: now() });
+  if (status === 'needs_you') emit(task.id, 'paused', { reason: 'resume_failed', failures });
+  emit(task.id, 'task', updateTask(task.id, { status, result: outcome.result, cost_usd: cost, resume_failures: failures }));
+  refreshBusy();
+  if (['done', 'failed', 'interrupted'].includes(status)) {
+    try { if (snapshot(getTask(task.id)!)) emit(task.id, 'snapshot', { branch: task.branch }); }
+    catch (e) { emit(task.id, 'error', { message: `couldn't commit the task's changes: ${(e as Error).message.slice(0, 300)}` }); }
+  }
+}
+
+/** A failed run is "paused: offline" when it looks like the network, not the task (ADR 0009). */
+async function failureStatus(l: Live, terminalReason: string | undefined, text: string): Promise<string> {
+  if (l.stopRequested) return 'interrupted';
+  if (looksOffline(text)) { setOnline(await canReachApi()); return 'paused_offline'; }
+  if (terminalReason === 'api_error') { const ok = await canReachApi(); setOnline(ok); if (!ok) return 'paused_offline'; }
+  return 'failed';
+}
+
+/** Every 15 s: while tasks are paused for the network, check the API and resume them one per check. Also flag
+ *  tasks with no events for STUCK_MS while the Mac was awake and online (never stopped automatically). */
+export function startWatchdog() {
+  let checking = false;
+  setInterval(async () => {
+    if (checking) return; checking = true;
+    try {
+      const paused = db.prepare("select id from tasks where status = 'paused_offline' order by updated_at").all() as { id: string }[];
+      if (paused.length) {
+        const ok = await canReachApi(); setOnline(ok);
+        if (ok) { try { resume(paused[0].id, 'continue', true); } catch (e) { emit(paused[0].id, 'error', { message: (e as Error).message }); } }
+      }
+      for (const [taskId, l] of live) {
+        if (l.stuck || getTask(taskId)?.status !== 'running') continue;
+        const idle = Date.now() - l.lastEventAt - asleepMsSince(l.lastEventAt);
+        if (idle > STUCK_MS) {
+          const ok = await canReachApi(); setOnline(ok);
+          if (ok) { l.stuck = true; emit(taskId, 'stuck', { idle_s: Math.round(idle / 1000) }); }
+        }
+      }
+    } finally { checking = false; }
+  }, 15_000).unref();
 }
 
 /** Park the request in the approval queue and wait, as long as it takes, for the phone (spike 02: waits of 10+ min work). */
@@ -84,6 +199,7 @@ export function answer(approvalId: string, decision: 'allow' | 'deny', message?:
   waiting.delete(approvalId);
   const updated = settle(approvalId, decision === 'allow' ? 'allowed' : 'denied', message ?? null);
   emit(a.task_id, 'task', updateTask(a.task_id, { status: 'running' }));
+  const l = live.get(a.task_id); if (l) l.lastEventAt = Date.now();   // waiting for the user is not being stuck
   resolve(decision === 'allow' ? { behavior: 'allow' } : { behavior: 'deny', message: message || 'The developer denied this from the phone.' });
   return updated;
 }

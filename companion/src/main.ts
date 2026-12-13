@@ -2,8 +2,14 @@
 import { PORT, bindHost, token } from './config.ts';
 import { markInterrupted } from './db.ts';
 import { makeServer } from './server.ts';
+import { startWatchdog } from './agent.ts';
+import { startPowerMonitor, publish, setOnline } from './power.ts';
+import { canReachApi } from './net.ts';
 
 markInterrupted();
+startPowerMonitor();
+startWatchdog();
+void canReachApi().then(ok => { setOnline(ok); publish(); });
 const tok = token();
 const server = makeServer(tok);
 

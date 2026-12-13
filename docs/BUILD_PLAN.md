@@ -26,6 +26,11 @@ Decisions come from the spike phase: `docs/adr/` (all 13 accepted 2026-12-13) an
 **Not built yet:** resolving conflicts (ADR 0005's merge agent), dependency install in new worktrees, and the overlap warning before parallel tasks.
 
 ## Milestone 2: working while you're away
+**Progress 2026-12-13:**
+- Done: keep-awake while tasks work or are paused (`caffeinate -s -i -w`, ADR 0007's fallback); away mode from the phone (AC only; ends when unplugged or at the first unlock after a lock, the latter untested); sleep noticed from gaps in a 5 s tick; offline pause and automatic resume, retries shown as status (ADR 0009); "may be stuck" after 5 min without events, with Stop / Keep waiting (not yet seen for real); Stop, Resume and follow-ups from the phone.
+- Checked by `scripts/outage-test.ts` (5/5, outage simulated with a local proxy) and `scripts/phone-test.ts` on the Galaxy A16 (12/12). The phone test found the New task sheet's Start button half under Android's navigation bar (fixed).
+- Left: LaunchAgent, the "before you leave" check, the permission memory with its guard, push notifications.
+
 - Companion as a LaunchAgent at login, with a full PATH and no projects in protected folders (ADR 0006).
 - "Before you leave" check: today's queued tasks, what each needs, pre-approval from the user-wide permission memory behind the guard hook (ADR 0008), at-the-Mac warnings (restart password, Docker, updates).
 - Keep-awake while agents run, and away mode on power (ADR 0007).

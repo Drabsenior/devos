@@ -66,6 +66,8 @@ const _statusLabels = {
   'interrupted': 'Interrupted',
   'merged': 'Merged',
   'discarded': 'Discarded',
+  'paused_offline': 'Paused: Mac offline',
+  'needs_you': "Couldn't resume",
 };
 
 const _reviewable = {'done', 'failed', 'interrupted'};
@@ -87,6 +89,7 @@ class TasksScreen extends StatelessWidget {
         ),
       ]),
       body: Column(children: [
+        _MacBar(store: store),
         if (waiting.isNotEmpty)
           Card(
             margin: const EdgeInsets.all(12),
@@ -140,6 +143,8 @@ Widget _statusIcon(String status) => switch (status) {
       'done' => const Icon(Icons.check_circle, color: Colors.green),
       'failed' => const Icon(Icons.error, color: Colors.red),
       'merged' => const Icon(Icons.merge, color: Colors.green),
+      'paused_offline' => const Icon(Icons.cloud_off, color: Colors.orange),
+      'needs_you' => const Icon(Icons.report, color: Colors.orange),
       'discarded' => const Icon(Icons.delete_outline, color: Colors.grey),
       _ => const Icon(Icons.pause_circle),
     };
@@ -164,7 +169,11 @@ class _NewTaskSheetState extends State<NewTaskSheet> {
       builder: (context, _) {
         final projects = widget.store.projects;
         return Padding(
-          padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + MediaQuery.of(context).viewInsets.bottom),
+          // Stay above both the keyboard and Android's navigation bar (the Start button was half under it).
+          padding: EdgeInsets.fromLTRB(16, 16, 16,
+              16 + (MediaQuery.of(context).viewInsets.bottom > MediaQuery.of(context).viewPadding.bottom
+                  ? MediaQuery.of(context).viewInsets.bottom
+                  : MediaQuery.of(context).viewPadding.bottom)),
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             Text('New task', style: Theme.of(context).textTheme.titleLarge),
             const SizedBox(height: 12),
@@ -206,10 +215,41 @@ class _NewTaskSheetState extends State<NewTaskSheet> {
   }
 }
 
-class TaskScreen extends StatelessWidget {
+class TaskScreen extends StatefulWidget {
   const TaskScreen({super.key, required this.store, required this.taskId});
   final Store store;
   final String taskId;
+
+  @override
+  State<TaskScreen> createState() => _TaskScreenState();
+}
+
+class _TaskScreenState extends State<TaskScreen> {
+  final _scroll = ScrollController();
+  int _shown = -1;
+
+  Store get store => widget.store;
+  String get taskId => widget.taskId;
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  /// New lines arrive at the bottom: follow them, unless the user has scrolled up to read.
+  void _follow(int count) {
+    if (count == _shown) return;
+    final first = _shown < 0;
+    _shown = count;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scroll.hasClients) return;
+      final p = _scroll.position;
+      if (first || p.maxScrollExtent - p.pixels < 400) {
+        _scroll.animateTo(p.maxScrollExtent, duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -234,25 +274,20 @@ class TaskScreen extends StatelessWidget {
                 child: Text(t['prompt'] as String, style: Theme.of(context).textTheme.titleMedium),
               ),
             Expanded(
-              child: ListView.builder(
-                padding: const EdgeInsets.all(12),
-                itemCount: entries.length,
-                itemBuilder: (context, i) => _Entry(e: entries[i]),
-              ),
+              child: Builder(builder: (context) {
+                final working = t?['status'] == 'running' ? _workingLine(entries) : null;
+                final count = entries.length + (working == null ? 0 : 1);
+                _follow(count);
+                return ListView.builder(
+                  controller: _scroll,
+                  padding: const EdgeInsets.all(12),
+                  itemCount: count,
+                  itemBuilder: (context, i) => i < entries.length ? _Entry(e: entries[i]) : working!,
+                );
+              }),
             ),
             for (final a in waiting) _ApprovalCard(store: store, approval: a),
-            if (t != null && _reviewable.contains(t['status']))
-              SafeArea(
-                top: false,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-                  child: FilledButton.icon(
-                    icon: const Icon(Icons.difference),
-                    label: const Text('Review changes'),
-                    onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => ChangesScreen(store: store, taskId: taskId))),
-                  ),
-                ),
-              ),
+            if (t != null) _TaskActions(store: store, task: t),
           ]),
         );
       },
@@ -279,9 +314,23 @@ class _Entry extends StatelessWidget {
           'denied' => '✗ Denied from the phone',
           _ => '… Request ${d['status']}',
         }, style: const TextStyle(fontStyle: FontStyle.italic)),
-      'result' => Text(d['ok'] == true ? '✔ Finished: ${d['text']}' : '✘ Failed: ${d['text']}',
-          style: TextStyle(fontWeight: FontWeight.bold, color: d['ok'] == true ? Colors.green : Colors.red)),
+      'result' => switch (d['status']) {
+          'paused_offline' => Text('Connection lost: ${d['text']}', style: const TextStyle(color: Colors.orange)),
+          'interrupted' => const Text('■ Stopped', style: TextStyle(fontWeight: FontWeight.bold)),
+          _ => Text(d['ok'] == true ? '✔ Finished: ${d['text']}' : '✘ Failed: ${d['text']}',
+              style: TextStyle(fontWeight: FontWeight.bold, color: d['ok'] == true ? Colors.green : Colors.red)),
+        },
       'error' => Text('Error: ${d['message']}', style: const TextStyle(color: Colors.red)),
+      'retry' => Text('Retrying… (attempt ${d['attempt']} of ${d['max']})',
+          style: const TextStyle(fontSize: 12, color: Colors.grey, fontStyle: FontStyle.italic)),
+      'paused' => Text(
+          d['reason'] == 'offline'
+              ? '⏸ Paused: the Mac lost its internet connection. It resumes by itself.'
+              : "⏸ Couldn't resume after ${d['failures']} tries. Tap Resume once the Mac is online.",
+          style: const TextStyle(color: Colors.orange, fontWeight: FontWeight.w600)),
+      'resumed' => Text(d['auto'] == true ? '↻ Resumed automatically' : '↻ You: ${d['message']}',
+          style: const TextStyle(fontWeight: FontWeight.w600)),
+      'stuck' => Text('⚠ No activity for ${((d['idle_s'] as num) / 60).round()} min', style: const TextStyle(color: Colors.orange)),
       'snapshot' => const Text('Saved the agent\'s changes to its branch', style: TextStyle(fontStyle: FontStyle.italic)),
       'merged' => Text('⇢ Merged into ${d['base']} (${d['files']} file${d['files'] == 1 ? '' : 's'})',
           style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green)),
@@ -518,4 +567,222 @@ class _FileDiff extends StatelessWidget {
       ],
     );
   }
+}
+
+String _hhmm(String? iso) {
+  if (iso == null) return '';
+  final t = DateTime.parse(iso).toLocal();
+  return '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+}
+
+void _toast(BuildContext context, Object e) =>
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))));
+
+/// The Mac's state: power, keep-awake, internet, last sleep, and the Away mode switch (ADR 0007).
+class _MacBar extends StatelessWidget {
+  const _MacBar({required this.store});
+  final Store store;
+
+  @override
+  Widget build(BuildContext context) {
+    final m = store.mac;
+    if (m == null || !store.live) return const SizedBox.shrink();
+    final ac = m['power'] == 'ac';
+    final away = m['away'] == true;
+    final parts = <String>[
+      ac ? 'On power' : 'On battery${m['battery'] != null ? ' ${m['battery']}%' : ''}',
+      if (m['keeping_awake'] == true) 'keeping awake',
+      if (m['online'] == false) 'no internet',
+    ];
+    final notes = <String>[
+      if (away) 'Away mode since ${_hhmm(m['away_since'] as String?)}: the Mac stays awake, even with the lid closed. Don\'t put it in a bag.',
+      if (!ac) 'Closing the lid pauses work.',
+      if (m['last_sleep'] != null &&
+          DateTime.now().difference(DateTime.parse((m['last_sleep'] as Json)['to'] as String)) < const Duration(hours: 12))
+        'Mac was asleep ${_hhmm((m['last_sleep'] as Json)['from'] as String)}–${_hhmm((m['last_sleep'] as Json)['to'] as String)}.',
+    ];
+    return Card(
+      margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+        child: Row(children: [
+          Icon(ac ? Icons.power : Icons.battery_std, size: 20, color: m['online'] == false ? Colors.orange : null),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(parts.join(' · '), style: const TextStyle(fontWeight: FontWeight.w600)),
+              for (final n in notes) Text(n, style: Theme.of(context).textTheme.bodySmall),
+            ]),
+          ),
+          Column(mainAxisSize: MainAxisSize.min, children: [
+            Switch(
+              value: away,
+              onChanged: (v) async {
+                try {
+                  await store.setAway(v);
+                } catch (e) {
+                  if (context.mounted) _toast(context, e);
+                }
+              },
+            ),
+            const Text('Away mode', style: TextStyle(fontSize: 11)),
+          ]),
+        ]),
+      ),
+    );
+  }
+}
+
+/// Stop, stuck, paused and follow-up controls for one task, plus Review changes.
+class _TaskActions extends StatefulWidget {
+  const _TaskActions({required this.store, required this.task});
+  final Store store;
+  final Json task;
+
+  @override
+  State<_TaskActions> createState() => _TaskActionsState();
+}
+
+class _TaskActionsState extends State<_TaskActions> {
+  final _msg = TextEditingController();
+  bool _busy = false;
+
+  Future<void> _do(Future<void> Function() f) async {
+    setState(() => _busy = true);
+    try {
+      await f();
+    } catch (e) {
+      if (mounted) _toast(context, e);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _stop() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Stop this task?'),
+        content: const Text('The agent stops where it is. Its changes so far are kept, and you can resume it later.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Stop')),
+        ],
+      ),
+    );
+    if (ok == true) await _do(() => widget.store.stop(widget.task['id'] as String));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = widget.task;
+    final id = t['id'] as String;
+    final status = t['status'] as String;
+    final stuckFor = widget.store.stuck[id];
+    final working = status == 'running' || status == 'waiting_approval';
+    final canFollowUp = const {'done', 'failed', 'interrupted', 'needs_you'}.contains(status);
+    final banner = Theme.of(context).colorScheme.tertiaryContainer;
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          if (stuckFor != null)
+            Card(
+              color: banner,
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  Text('No activity for ${(stuckFor / 60).round()} min while the Mac was awake and online. The agent may be stuck.'),
+                  const SizedBox(height: 8),
+                  Row(children: [
+                    Expanded(child: OutlinedButton(onPressed: _busy ? null : _stop, child: const Text('Stop'))),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: FilledButton(
+                        onPressed: _busy ? null : () => _do(() => widget.store.keepWaiting(id)),
+                        child: const Text('Keep waiting'),
+                      ),
+                    ),
+                  ]),
+                ]),
+              ),
+            )
+          else if (working)
+            OutlinedButton.icon(onPressed: _busy ? null : _stop, icon: const Icon(Icons.stop), label: const Text('Stop')),
+          if (status == 'paused_offline')
+            Card(
+              color: banner,
+              child: ListTile(
+                leading: const Icon(Icons.cloud_off),
+                title: const Text('Paused: the Mac is offline'),
+                subtitle: const Text('It resumes by itself when the internet is back.'),
+                trailing: TextButton(
+                  onPressed: _busy ? null : () => _do(() => widget.store.resume(id)),
+                  child: const Text('Resume now'),
+                ),
+              ),
+            ),
+          if (canFollowUp)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Row(children: [
+                Expanded(
+                  child: TextField(
+                    controller: _msg,
+                    minLines: 1,
+                    maxLines: 4,
+                    decoration: InputDecoration(
+                      isDense: true,
+                      border: const OutlineInputBorder(),
+                      hintText: status == 'done' ? 'Ask for a follow-up…' : 'Resume (sends "continue")',
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton.filled(
+                  onPressed: _busy
+                      ? null
+                      : () => _do(() async {
+                            final text = _msg.text.trim();
+                            if (text.isEmpty && status == 'done') throw Exception('Type a follow-up first.');
+                            await widget.store.resume(id, text.isEmpty ? 'continue' : text);
+                            _msg.clear();
+                            FocusManager.instance.primaryFocus?.unfocus(); // close the keyboard so the log has room
+                          }),
+                  tooltip: status == 'done' ? 'Send follow-up' : 'Resume',
+                  icon: Icon(status == 'done' ? Icons.send : Icons.play_arrow),
+                ),
+              ]),
+            ),
+          if (_reviewable.contains(status))
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: FilledButton.icon(
+                icon: const Icon(Icons.difference),
+                label: const Text('Review changes'),
+                onPressed: () => Navigator.of(context)
+                    .push(MaterialPageRoute(builder: (_) => ChangesScreen(store: widget.store, taskId: id))),
+              ),
+            ),
+        ]),
+      ),
+    );
+  }
+}
+
+/// While a task runs, a live line under the log, so a long command doesn't look stuck.
+Widget _workingLine(List<Json> entries) {
+  final last = entries.isEmpty ? null : entries.last;
+  final since = last == null ? null : DateTime.tryParse(last['at'] as String? ?? '');
+  final secs = since == null ? 0 : DateTime.now().difference(since).inSeconds.clamp(0, 1 << 30);
+  final text = last?['kind'] == 'tool' ? 'Running for $secs s…' : (secs < 3 ? 'Working…' : 'Thinking… $secs s');
+  return Padding(
+    padding: const EdgeInsets.symmetric(vertical: 6),
+    child: Row(children: [
+      const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+      const SizedBox(width: 10),
+      Text(text, style: const TextStyle(color: Colors.grey, fontStyle: FontStyle.italic)),
+    ]),
+  );
 }

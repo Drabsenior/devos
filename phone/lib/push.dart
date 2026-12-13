@@ -4,6 +4,7 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 
+import 'ideas_screen.dart';
 import 'screens.dart';
 import 'store.dart';
 
@@ -35,6 +36,10 @@ class Push {
   }
 
   void _open(RemoteMessage msg) {
+    if (msg.data['screen'] == 'ideas' && store.pairing != null) {
+      navigator.currentState?.push(MaterialPageRoute(builder: (_) => NotesScreen(store: store)));
+      return;
+    }
     final id = msg.data['task_id'] as String?;
     if (id == null || store.pairing == null) return;
     navigator.currentState?.push(MaterialPageRoute(builder: (_) => TaskScreen(store: store, taskId: id)));

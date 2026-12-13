@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
-import 'inbox_screen.dart';
+import 'autorun_screen.dart';
+import 'ideas_screen.dart';
 import 'terminal_screen.dart';
 import 'usage_screen.dart';
 import 'store.dart';
@@ -76,6 +77,14 @@ const _statusLabels = {
 
 const _reviewable = {'done', 'failed', 'interrupted'};
 
+/// A task's state in words; an automatic run says so (its work still waits for your review).
+String statusLabel(Json t) {
+  final s = t['status'] as String? ?? '';
+  if (s == 'queued' && t['auto_run'] == 1) return 'Waits for an automatic run';
+  final label = _statusLabels[s] ?? s;
+  return t['auto_started_at'] != null && s != 'merged' && s != 'discarded' ? '$label · ran automatically' : label;
+}
+
 class TasksScreen extends StatelessWidget {
   const TasksScreen({super.key, required this.store});
   final Store store;
@@ -87,20 +96,23 @@ class TasksScreen extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(title: const Text('DevOS'), actions: [
         IconButton(
-          tooltip: 'Inbox',
-          onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => InboxScreen(store: store))),
+          tooltip: 'Notes',
+          onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => NotesScreen(store: store))),
           icon: Badge(
-            isLabelVisible: store.inboxWaiting > 0,
-            label: Text('${store.inboxWaiting}'),
-            child: const Icon(Icons.inbox_outlined),
+            isLabelVisible: store.ideasDue + store.inboxWaiting > 0,
+            label: ExcludeSemantics(child: Text('${store.ideasDue + store.inboxWaiting}')),   // the button still reads "Notes"
+            child: const Icon(Icons.notes),
           ),
         ),
         ConnectionChip(store: store),
         PopupMenuButton<String>(
-          onSelected: (v) => v == 'terminals'
-              ? Navigator.push(context, MaterialPageRoute(builder: (_) => TerminalsScreen(store: store)))
-              : store.unpair(),
+          onSelected: (v) => switch (v) {
+            'terminals' => Navigator.push(context, MaterialPageRoute(builder: (_) => TerminalsScreen(store: store))),
+            'autorun' => Navigator.push(context, MaterialPageRoute(builder: (_) => AutoRunScreen(store: store))),
+            _ => store.unpair(),
+          },
           itemBuilder: (_) => const [
+            PopupMenuItem(value: 'autorun', child: Text('Automatic runs')),
             PopupMenuItem(value: 'terminals', child: Text('Terminals')),
             PopupMenuItem(value: 'unpair', child: Text('Unpair this phone')),
           ],
@@ -142,7 +154,7 @@ class TasksScreen extends StatelessWidget {
                     final t = tasks[i];
                     return ListTile(
                       title: Text(t['prompt'] as String, maxLines: 2, overflow: TextOverflow.ellipsis),
-                      subtitle: Text('${t['project']} · ${_statusLabels[t['status']] ?? t['status']}'),
+                      subtitle: Text('${t['project']} · ${statusLabel(t)}'),
                       trailing: _statusIcon(t['status'] as String),
                       onTap: () => _open(context, t['id'] as String),
                     );
@@ -309,7 +321,7 @@ class _TaskScreenState extends State<TaskScreen> {
           appBar: AppBar(
             title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(t?['project'] as String? ?? 'Task'),
-              Text(_statusLabels[t?['status']] ?? (t?['status'] as String? ?? ''), style: Theme.of(context).textTheme.bodySmall),
+              Text(t == null ? '' : statusLabel(t), style: Theme.of(context).textTheme.bodySmall),
             ]),
             actions: [
               if (t != null && t['worktree'] != null && !const ['merged', 'discarded', 'queued'].contains(t['status']))
@@ -783,6 +795,14 @@ class _TaskActionsState extends State<_TaskActions> {
                   child: const Text('Resume now'),
                 ),
               ),
+            ),
+          if (status == 'queued')
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Run before usage resets'),
+              subtitle: const Text('Starts by itself when your plan has allowance left. Never pushes or deploys.'),
+              value: t['auto_run'] == 1,
+              onChanged: _busy ? null : (v) => _do(() => widget.store.setTaskAutoRun(id, v)),
             ),
           if (status == 'queued')
             Row(children: [

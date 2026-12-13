@@ -43,10 +43,13 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   List<String> projects = [];
   /// Projects with the one-line descriptions the router uses (ADR 0012 decision 4).
   List<Json> projectDetails = [];
+  /// Ideas by id (milestone 6): every project's ideas, with urgency, status and reminders.
+  final Map<String, Json> ideas = {};
   /// The thought inbox (milestone 3): what you jotted, and where the router suggests it goes.
   final Map<String, Json> inbox = {};
   /// Claude plan usage and what DevOS spent (milestone 4).
   Json? usage;
+  Json? autorun;   // automatic runs: settings, the list, and whether one may start now
   int lastId = 0;
 
   /// The Mac's power, keep-awake, away mode and network (from `mac` events).
@@ -159,6 +162,9 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       refreshProjects();
       _sendPushToken();
       refreshUsage().catchError((_) {});
+      refreshIdeas().catchError((_) {});
+      refreshInbox().catchError((_) {});
+      refreshAutorun().catchError((_) {});
     }, onError: lost);
     _sub = ch.stream.listen(_onMessage, onDone: lost, onError: lost);
   }
@@ -192,6 +198,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     switch (e['kind']) {
       case 'usage':
         usage = data as Json;
+      case 'autorun':
+        autorun = data as Json;
       case 'mac':
         mac = data as Json;
       case 'away' || 'mac_slept':
@@ -204,6 +212,12 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       case 'task':
         tasks[(data as Json)['id'] as String] = data;
         if (data['status'] != 'running' && data['status'] != 'waiting_approval') stuck.remove(data['id']);
+      case 'idea':
+        ideas[(data as Json)['id'] as String] = data;
+      case 'idea_removed':
+        ideas.remove((data as Json)['id']);
+      case 'projects':
+        refreshProjects();
       case 'inbox':
         final item = data as Json;
         if (item['status'] == 'dismissed') {
@@ -294,6 +308,16 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   List<Json> get inboxItems => inbox.values.toList()..sort((a, b) => (b['created_at'] as String).compareTo(a['created_at'] as String));
   int get inboxWaiting => inbox.values.where((i) => i['status'] == 'new' || i['status'] == 'routing').length;
 
+  /// Notes on their way, shown at the top of Notes: being transcribed or sorted, waiting for a tap, or just filed or sent.
+  List<Json> get capturing {
+    final recent = DateTime.now().subtract(const Duration(minutes: 10));
+    return inboxItems
+        .where((i) =>
+            ['transcribing', 'routing', 'new', 'note'].contains(i['status']) ||
+            (['filed', 'sent'].contains(i['status']) && (DateTime.tryParse(i['updated_at'] as String? ?? '')?.isAfter(recent) ?? false)))
+        .toList();
+  }
+
   void _upsertInbox(Json j) {
     final item = j['item'] as Json?;
     if (item == null) return;
@@ -322,6 +346,84 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     final j = jsonDecode(r.body) as Json;
     if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
     _upsertInbox(j);
+  }
+
+  /// The inbox as the Mac lists it now (filed thoughts drop off after an hour; live events only add and change).
+  Future<void> refreshInbox() async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/inbox'), headers: _headers).timeout(const Duration(seconds: 15));
+    if (r.statusCode != 200) return;
+    final items = (jsonDecode(r.body) as Json)['items'] as List;
+    inbox
+      ..clear()
+      ..addEntries(items.map((i) => MapEntry((i as Json)['id'] as String, i)));
+    notifyListeners();
+  }
+
+  // ---- Ideas (milestone 6) ----
+  /// Every project name, ideas-only ones included (tasks can only start in `projects`, the ones with code).
+  List<String> get allProjects => projectDetails.map((p) => p['name'] as String).toList();
+  int get ideasDue => ideas.values.where((i) => i['due'] == true).length;
+
+  Future<void> refreshIdeas() async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/ideas'), headers: _headers).timeout(const Duration(seconds: 15));
+    if (r.statusCode != 200) return;
+    final j = jsonDecode(r.body) as Json;
+    ideas
+      ..clear()
+      ..addEntries((j['ideas'] as List).map((i) => MapEntry((i as Json)['id'] as String, i)));
+    projectDetails = List<Json>.from(j['projects'] as List);
+    notifyListeners();
+  }
+
+  Json _upsertIdea(Json j) {
+    final i = j['idea'] as Json;
+    ideas[i['id'] as String] = i;
+    notifyListeners();
+    return i;
+  }
+
+  Future<Json> addIdea(String project, String text, String urgency) async =>
+      _upsertIdea(await _post('/api/ideas', {'project': project, 'text': text, 'urgency': urgency}));
+  /// `changes`: any of urgency, status, project, title, text, snooze_days.
+  Future<Json> updateIdea(String id, Json changes) async => _upsertIdea(await _post('/api/ideas/$id', changes));
+  Future<void> mergeIdea(String id, String into) async {
+    _upsertIdea(await _post('/api/ideas/$id/merge', {'into': into}));
+    ideas.remove(id);
+    notifyListeners();
+  }
+  Future<void> refreshAutorun() async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/autorun'), headers: _headers).timeout(const Duration(seconds: 15));
+    if (r.statusCode != 200) return;
+    autorun = jsonDecode(r.body) as Json;
+    notifyListeners();
+  }
+
+  Future<void> setAutorunSettings(Json s) async {
+    autorun = await _post('/api/autorun', s);
+    notifyListeners();
+  }
+
+  /// Put a queued task in the "run before usage resets" list, or take it out.
+  Future<void> setTaskAutoRun(String taskId, bool on) async {
+    final t = (await _post('/api/tasks/$taskId/autorun', {'on': on}))['task'] as Json;
+    tasks[t['id'] as String] = t;
+    await refreshAutorun();
+  }
+
+  Future<String> ideaToTask(String id, {bool queue = false, bool auto = false}) async {
+    final j = await _post('/api/ideas/$id/task', {'queue': queue, 'auto': auto});
+    _upsertIdea(j);
+    final t = j['task'] as Json;
+    tasks[t['id'] as String] = t;
+    notifyListeners();
+    return t['id'] as String;
+  }
+
+  Future<void> addProject(String name, String description) async {
+    final j = await _post('/api/projects', {'name': name, 'description': description});
+    projectDetails = List<Json>.from(j['details'] as List);
+    projects = List<String>.from(j['projects'] as List);
+    notifyListeners();
   }
 
   Future<void> setProjectDescription(String name, String description) async {

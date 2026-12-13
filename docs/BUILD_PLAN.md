@@ -79,6 +79,28 @@ Progress (2026-12-13):
 - Checked by `scripts/term-test.ts` (21/21, no Claude calls) and `scripts/phone-test.ts` `ONLY=terminal` on the phone (7/7).
 - Not done: a read-only "watch" mode, and the Mac browser as a second viewer was only tested by script.
 
+## Milestone 6: notes (the developer's priority, 2026-12-13)
+The developer works on many projects at once and mostly jots down ideas, not work to start now. First version asked "How urgent?" after each one; the developer didn't want to pick anything while talking, and found "ideas" an odd name. So:
+
+**Status: done 2026-12-14.**
+- One **Notes** screen (the task list's notes button; badge = notes due + ones waiting for a tap). Type or tap the microphone at the bottom and keep going: nothing to pick. A memo is transcribed and cleaned up (milestone 3).
+- DevOS files every note itself: the project (a known one, a new notes-only one, or "general" for notes about no project) and the urgency (today / this week / this month / someday), both shown as "(guessed)" until the developer changes them. Checked: "project-b: the greeting should say good morning before noon, kind of urgent this week" → project-b, This week, both guessed.
+- Only a clear request for work now ("start now: …") waits for a tap (Start / Queue / follow-up / new project), with "Just keep it as a note".
+- A note that repeats an open one is filed on its own and linked: "Looks like your note …" with Merge into it / Keep both.
+- Notes grouped by project with counts; states not built / building / built, not deployed / deployed / dropped ("general" notes: open / done / dropped). Reminders by urgency (first after 2 h / 1 d / 4 d / 14 d, then every 1 / 2 / 7 / 30 days, never 22:00-08:00), one grouped push; a tap opens Notes. "Remind me tomorrow" snoozes. A note in a project with code can be built now, queued, or put in the automatic-run list (milestone 7); when its task is merged it becomes "built, not deployed".
+- Notes-only projects: a name and a line, no folder; DevOS never touches their code.
+- Code: `companion/src/ideas.ts` (notes are "ideas" in code and API), router changes in `inbox.ts`, `phone/lib/ideas_screen.dart` (Notes), `inbox_screen.dart` (capture bar and note cards).
+- Checked by `scripts/ideas-test.ts` (28/28: 20 rules plus 8 notes through the sorter, about $0.007) and `phone-test.ts` `ONLY=notes` on the phone (6/6: typed note filed with guesses, changed, reminder push opens Notes with it under "Due now", which is now at the top).
+
+## Milestone 7: automatic runs before usage resets (asked 2026-12-13)
+**Status: done 2026-12-14.**
+- Only tasks the developer puts in the "run before usage resets" list run by themselves: a queued task's switch, a note's "Run before usage resets", or Automatic runs → Add. Notes never run by themselves.
+- When: by default in the last 24 h before the weekly window resets, if the week is under 90% used and the 5-hour window under 85%; optionally (off by default) in the last hour of each 5-hour window, if under 80%. Needs a fresh usage reading, the Mac online, and no other automatic run going: one at a time, oldest first. Checked every 5 minutes and when usage or a run changes. A push says what started.
+- Safety: an automatic run is told it is unattended (finish properly with tests, or say plainly what is not done). The guard refuses pushing, deploying, releasing, publishing and running on other machines (`git push`, `vercel`, `firebase deploy`, `npm publish`, `docker push`, `gh pr create`, `ssh`, `rsync` to a host, …) instead of asking; other risky commands still ask the phone. A follow-up from the developer is attended again. The work is never merged automatically; tasks show "ran automatically".
+- Pre-approved permissions come from the permission memory, as in "before you leave" (ADR 0008).
+- Phone: menu → Automatic runs (switches, next chance, the list, other queued tasks to add, the rules).
+- Code: `companion/src/autorun.ts`, guard in `memory.ts`, unattended system prompt in `agent.ts`, `phone/lib/autorun_screen.dart`. Checked by `scripts/autorun-test.ts` (36/36, no model calls: the agent is `/usr/bin/false`) and `phone-test.ts` `ONLY=autorun` (3/3).
+
 ## Rules that carry over from the spikes
 - Network servers bind to the Tailscale address (or 127.0.0.1), never `0.0.0.0`; anything that can run commands needs a token.
 - Shells and agents started by the companion get no `CLAUDE*` variables from its own environment.

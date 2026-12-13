@@ -36,6 +36,7 @@ async function tap(re: RegExp, timeoutMs = 15_000) { const n = await waitFor(re,
 /** Type into the focused field. `input text` needs spaces as %s and shell specials quoted. */
 function typeText(s: string) { adb('shell', `input text '${s.replace(/'/g, '').replace(/ /g, '%s')}'`); }
 const back = () => adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
+const keyboardUp = () => /mInputShown=true/.test(adb('shell', 'dumpsys', 'input_method').toString());
 function shot(name: string) { writeFileSync(`${SHOTS}/${name}.png`, adb('exec-out', 'screencap', '-p')); }
 
 const results: string[] = [];
@@ -192,7 +193,7 @@ try {
   adb('shell', 'pm', 'grant', 'dev.devos.devos_phone', 'android.permission.RECORD_AUDIO');
   const before = new Set((await api('/api/inbox')).items.map((i: any) => i.id));
   await toTaskList();
-  await step('open the inbox', async () => { await tap(/^Inbox$/); await waitFor(/^Add to inbox$/); });
+  await step('open Notes', async () => { await tap(/^Notes$/); await waitFor(/^Add note$/); });
   await step('record a few seconds, stop and send', async () => {
     await tap(/^Record a voice memo$/); await waitFor(/^Recording \d/, 10_000); shot('14-recording'); await sleep(4000);
     await tap(/^Stop and send$/);
@@ -207,6 +208,86 @@ try {
   await toTaskList();
   }
 
+  if (ONLY === 'notes') {   // notes: typed with nothing to pick, filed with guesses, changed later, a reminder push and its tap. One Haiku call.
+  const { readFileSync } = await import('node:fs'); const { PORT, bindHost } = await import('../src/config.ts');
+  const { DatabaseSync } = await import('node:sqlite');
+  const TOKEN = readFileSync(new URL('../data/token', import.meta.url), 'utf8').trim();
+  const api = async (path: string, body?: unknown) => (await fetch(`http://${bindHost()}:${PORT}${path}`, { method: body ? 'POST' : 'GET',
+    headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })).json() as any;
+  const sql = (q: string, ...a: any[]) => { const d = new DatabaseSync(new URL('../data/devos.sqlite', import.meta.url).pathname); try { d.prepare(q).run(...a); } finally { d.close(); } };
+  const P = 'devos-test-notes';   // a test project; everything it leaves is removed at the end
+  const cleanup = async () => {   // dismiss through the API first, so the phone hears about it, then remove the rows
+    for (const i of (await api('/api/inbox')).items) if (i.text.includes(P) && ['new', 'note'].includes(i.status)) await api(`/api/inbox/${i.id}/act`, { action: 'dismiss' });
+    sql('delete from ideas where project = ?', P); sql("delete from inbox where text like ?", `%${P}%`); sql('delete from projects where name = ?', P);
+  };
+  const jot = async (text: string) => {
+    const field = screen().find(n => n.cls === 'android.widget.EditText')!; tapAt(field); await sleep(400);
+    typeText(text); await sleep(600); if (keyboardUp()) { back(); await sleep(400); } await tap(/^Add note$/);
+  };
+  const testNote = async () => (await api('/api/ideas')).ideas.find((i: any) => i.project === P);
+  await cleanup();
+  await api('/api/projects', { name: P, description: 'A test project for DevOS notes: a workout tracker' });
+  try {
+    await toTaskList();
+    await step('open Notes', async () => { await tap(/^Notes$/); await waitFor(/^Add note$/); });
+    await step('a typed note files itself, with a guessed project and urgency', async () => {
+      await jot(`${P}: a streak counter for workouts would be nice`);
+      await waitFor(/Filed in devos-test-notes/, 60_000); shot('21-note-filed');
+      const n = await testNote();
+      if (!n || n.urgency_by !== 'ai' || n.status !== 'idea') throw new Error(`note: ${JSON.stringify(n)}`);
+      console.log(`  guessed urgency: ${n.urgency}`);
+    });
+    await step('the board shows it under its project', async () => {
+      await waitFor(new RegExp(`^${P}`), 15_000); await waitFor(/streak counter/i); shot('22-notes-board');
+    });
+    await step('change its urgency and mark it "Built, not deployed"', async () => {
+      await tap(/^Change$/); await sleep(800);   // the just-filed card's button opens the note
+      await waitFor(/^How urgent\? \(DevOS guessed\)$/, 10_000);
+      await tap(/^This week$/); await sleep(1200);
+      await tap(/^Built, not deployed$/); await sleep(1200);
+      const n = await testNote(); if (n?.status !== 'built' || n?.urgency !== 'week' || n?.urgency_by !== 'you') throw new Error(`note: ${JSON.stringify(n)}`);
+      shot('23-note-sheet'); back(); await sleep(500);
+    });
+    await step('a reminder arrives as a push, and tapping it opens Notes with the note due', async () => {
+      adb('shell', 'input', 'keyevent', 'KEYCODE_HOME'); await sleep(1000);
+      sql('update ideas set remind_at = ? where project = ?', new Date(Date.now() - 60_000).toISOString(), P);
+      const r = await api('/api/ideas/check', {}); if (!r.due?.length) throw new Error('nothing came due');
+      await sleep(4000);
+      adb('shell', 'cmd', 'statusbar', 'expand-notifications'); await sleep(1500);
+      const n = await waitFor(/note to look at|Notes to look at|streak counter/i, 20_000);   // no screenshot: the shade shows other apps
+      tapAt(n); await sleep(2500);
+      await waitFor(/^Due now$/, 15_000); shot('25-notes-due');
+    });
+  } finally {
+    await cleanup();
+  }
+  await toTaskList();
+  }
+
+  if (ONLY === 'autorun') {   // the Automatic runs screen: the defaults, the 5-hour switch (restored), the next chance. No model calls.
+  const { readFileSync } = await import('node:fs'); const { PORT, bindHost } = await import('../src/config.ts');
+  const TOKEN = readFileSync(new URL('../data/token', import.meta.url), 'utf8').trim();
+  const api = async (path: string, body?: unknown) => (await fetch(`http://${bindHost()}:${PORT}${path}`, { method: body ? 'POST' : 'GET',
+    headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })).json() as any;
+  const before = (await api('/api/autorun')).settings;
+  try {
+    await toTaskList();
+    await step('menu → Automatic runs', async () => {
+      await tap(/^Show menu$/); await sleep(600); await tap(/^Automatic runs$/);
+      await waitFor(/^Before the weekly usage resets/, 10_000); await waitFor(/^(Next chance|Can run now|Running now|Not now)/); shot('31-autorun');
+    });
+    await step('the 5-hour switch turns that option on and off', async () => {
+      await tap(/^Before each 5-hour window resets/); await sleep(1500);
+      if ((await api('/api/autorun')).settings.five_hour !== !before.five_hour) throw new Error('did not change');
+      await tap(/^Before each 5-hour window resets/); await sleep(1500);
+      if ((await api('/api/autorun')).settings.five_hour !== before.five_hour) throw new Error('did not change back');
+    });
+  } finally {
+    await api('/api/autorun', before);
+  }
+  await toTaskList();
+  }
+
   if (!ONLY || ONLY === 'inbox') {   // the thought inbox: two Haiku router calls, no agent runs
   const { readFileSync } = await import('node:fs'); const { PORT, bindHost } = await import('../src/config.ts');
   const TOKEN = readFileSync(new URL('../data/token', import.meta.url), 'utf8').trim();
@@ -214,24 +295,24 @@ try {
     headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })).json() as any;
   const jot = async (text: string) => {
     const field = screen().find(n => n.cls === 'android.widget.EditText')!; tapAt(field); await sleep(400);
-    typeText(text); await sleep(400); back(); await sleep(400); await tap(/^Add to inbox$/);
+    typeText(text); await sleep(600); if (keyboardUp()) { back(); await sleep(400); } await tap(/^Add note$/);
   };
   for (const i of (await api('/api/inbox')).items) if (/cube function|renew the domain/.test(i.text) && ['new', 'note'].includes(i.status)) await api(`/api/inbox/${i.id}/act`, { action: 'dismiss' });
   await toTaskList();
-  await step('open the inbox', async () => { await tap(/^Inbox$/); await waitFor(/^Add to inbox$/); });
-  await step('a task-like thought is suggested for project-a', async () => {
-    await jot('add a cube function to the math utils');
+  await step('open Notes', async () => { await tap(/^Notes$/); await waitFor(/^Add note$/); });
+  await step('a request for work now is suggested as a task for project-a', async () => {
+    await jot('start a task now: add a cube function to the math utils');
     await waitFor(/^Queue$/, 60_000); const it = (await api('/api/inbox')).items.find((i: any) => /cube function/.test(i.text) && i.status === 'new'); const sg = JSON.parse(it?.suggestion ?? '{}'); if (sg.decision !== 'new_task' || sg.project !== 'project-a') throw new Error(`suggested ${sg.decision} ${sg.project}`); shot('11-inbox-suggestion');
   });
   await step('queue it from the suggestion', async () => { await tap(/^Queue$/); await waitFor(/^Open task$/, 15_000); });
-  await step('a reminder is suggested as a note; keep it, then dismiss it', async () => {
+  await step('a personal reminder files itself under "general"', async () => {
     await jot('remember to renew the domain next week');
-    await waitFor(/^Keep as note$/, 60_000); const it = (await api('/api/inbox')).items.find((i: any) => /renew the domain/.test(i.text) && i.status === 'new'); if (JSON.parse(it?.suggestion ?? '{}').decision !== 'note') throw new Error(`suggested ${it?.suggestion}`); shot('12-inbox-note');
-    await tap(/^Keep as note$/); await waitFor(/^Make it a task…$/, 15_000);
-    await tap(/^Dismiss$/); await sleep(1500);
-    if (texts().some(t => /renew the domain/.test(t))) throw new Error('the dismissed thought is still shown');
+    await waitFor(/Filed in general/, 60_000); shot('12-general-note');
+    const n = (await api('/api/ideas')).ideas.find((i: any) => /renew the domain/i.test(i.text));
+    if (n?.project !== 'general') throw new Error(`filed in ${n?.project}`);
+    await api(`/api/ideas/${n.id}`, { status: 'dropped' });
   });
-  await step('project descriptions screen', async () => { await tap(/^Project descriptions$/); await waitFor(/Small JavaScript math utility/); shot('13-projects'); back(); });
+  await step('projects screen', async () => { await tap(/^Projects$/); await waitFor(/Small JavaScript math utility/); shot('13-projects'); back(); });
   const queued = (await api('/api/tasks')).tasks.filter((t: any) => t.status === 'queued' && /cube function/.test(t.prompt));
   for (const t of queued) await api(`/api/tasks/${t.id}/discard`, {});
   await toTaskList();

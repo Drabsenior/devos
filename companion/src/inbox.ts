@@ -11,6 +11,7 @@ import { db, now, getTask, listTasks } from './db.ts';
 import { emit } from './events.ts';
 import { listProjects, startTask, resume } from './agent.ts';
 import { identityEnv } from './review.ts';
+import { allProjects, hasCode, projectName, createIdea, appendToIdea, listIdeas, GENERAL } from './ideas.ts';
 
 db.exec(`
   create table if not exists projects (name text primary key, description text not null, updated_at text not null);
@@ -19,13 +20,16 @@ db.exec(`
     suggestion text, error text, chosen text, agreed integer, task_id text, cost_usd real,
     created_at text not null, updated_at text not null);
 `);
+if (!new Set((db.prepare('pragma table_info(inbox)').all() as { name: string }[]).map(c => c.name)).has('idea_id')) db.exec('alter table inbox add column idea_id text');
 
 export type InboxItem = { id: string; text: string; transcript?: string | null; clean?: string | null; source: string; status: string; suggestion: string | null; error: string | null;
-  chosen: string | null; agreed: number | null; task_id: string | null; cost_usd: number | null; created_at: string; updated_at: string };
-type Suggestion = { decision: 'new_task' | 'follow_up' | 'new_project' | 'note'; project: string; task_id: string; title: string; confidence: number; reason: string };
+  chosen: string | null; agreed: number | null; task_id: string | null; idea_id?: string | null; cost_usd: number | null; created_at: string; updated_at: string };
+type Suggestion = { decision: 'idea' | 'new_task' | 'follow_up' | 'new_project' | 'note'; project: string; task_id: string; title: string; confidence: number; reason: string; duplicate_of: string;
+  urgency?: string };
 
 const get = (id: string) => db.prepare('select * from inbox where id = ?').get(id) as InboxItem | undefined;
-export const listInbox = () => db.prepare("select * from inbox where status not in ('dismissed') order by created_at desc limit 100").all() as InboxItem[];
+export const listInbox = () => db.prepare("select * from inbox where status != 'dismissed' and not (status = 'filed' and updated_at < ?) order by created_at desc limit 100")
+  .all(new Date(Date.now() - 3_600_000).toISOString()) as InboxItem[];
 function update(id: string, f: Partial<InboxItem>) {
   const k = Object.keys(f);
   db.prepare(`update inbox set ${k.map(x => `${x} = ?`).join(', ')}, updated_at = ? where id = ?`).run(...k.map(x => (f as any)[x]), now(), id);
@@ -37,7 +41,8 @@ function update(id: string, f: Partial<InboxItem>) {
 /** The developer's own description, else the README's first line, else package.json, else the tracked file names. */
 export function describeProject(name: string): string {
   const saved = db.prepare('select description from projects where name = ?').get(name) as { description: string } | undefined;
-  if (saved) return saved.description;
+  if (saved?.description) return saved.description;
+  if (!hasCode(name)) return '(ideas only, no description yet)';
   const dir = `${PROJECTS_DIR}/${name}`;
   try {
     const line = readFileSync(`${dir}/README.md`, 'utf8').split('\n').map(l => l.trim()).find(l => l && !l.startsWith('#') && !l.startsWith('!['));
@@ -50,21 +55,29 @@ export function describeProject(name: string): string {
   } catch { return '(no description)'; }
 }
 export function setProjectDescription(name: string, description: string) {
-  if (!listProjects().includes(name)) throw new Error(`unknown project: ${name}`);
+  if (!allProjects().includes(name)) throw new Error(`unknown project: ${name}`);
   db.prepare('insert into projects (name, description, updated_at) values (?, ?, ?) on conflict(name) do update set description = excluded.description, updated_at = excluded.updated_at')
     .run(name, description.trim().slice(0, 300), now());
 }
-export const projectsWithDescriptions = () => listProjects().map(name => ({ name, description: describeProject(name),
-  own: !!db.prepare('select 1 from projects where name = ?').get(name) }));
+export const projectsWithDescriptions = () => allProjects().map(name => ({ name, description: describeProject(name), has_code: hasCode(name),
+  own: !!(db.prepare('select description from projects where name = ?').get(name) as { description: string } | undefined)?.description }));
 
 // ---- The router: one Haiku call, no tools, structured output (spike 11: 20/20, median 3 s). ----
 
 const SYSTEM = `You sort a developer's quick thought, jotted on their phone, before it reaches a coding agent.
+The developer works on many projects at once and mostly jots down ideas to keep, not work to start now.
 Choose one decision:
-- new_task: work for one of the known projects (set project to its exact name).
-- follow_up: it continues one of the recent tasks (set task_id, and project to that task's project).
-- new_project: code work that fits none of the known projects (set project to a short kebab-case folder name).
-- note: not a request for a coding agent (an idea, a reminder, a question for later).
+- idea: an idea, plan, feature, fix or question about a project, to keep for later. Choose this unless they clearly ask
+  for work to start now. Set project to the project it is about: a known name, or a short kebab-case name if it is about
+  a project that isn't listed.
+- new_task: they clearly want a coding agent to do it now, in a known project marked "code here" (set project to its exact name).
+- follow_up: they want to continue one of the recent tasks now (set task_id, and project to that task's project).
+- new_project: they want a coding agent to start a brand-new codebase now (set project to a short kebab-case folder name).
+- note: about no project at all (a personal reminder, a general question).
+If the thought repeats or adds to one of the open ideas listed, set duplicate_of to that idea's id; otherwise "".
+Set urgency to how soon they should be reminded: "today" (a deadline today, something broken for users, "urgent", "asap"),
+"week" (soon, this week, a bug or fix that matters), "month" (a normal feature or plan), "someday" ("would be nice", "maybe",
+"one day"). When unsure, "month".
 Set title to a short title (at most 8 words). Give confidence from 0 to 1 and a one-sentence reason.
 Use only what the thought says; don't invent details.
 
@@ -75,14 +88,19 @@ misheard words). Rewrite it as what they meant, in their voice, ready for a codi
 - if they make several points, list them as short "- " lines;
 - if a part stays unclear, keep your best reading and put "(?)" right after it.
 Otherwise set clean_text to an empty string.`;
-const schema = { type: 'object', additionalProperties: false, required: ['decision', 'project', 'task_id', 'title', 'confidence', 'reason', 'clean_text'], properties: {
-  decision: { type: 'string', enum: ['new_task', 'follow_up', 'new_project', 'note'] }, project: { type: 'string' }, task_id: { type: 'string' },
-  title: { type: 'string' }, confidence: { type: 'number' }, reason: { type: 'string' }, clean_text: { type: 'string' } } };
+const schema = { type: 'object', additionalProperties: false, required: ['decision', 'project', 'task_id', 'title', 'confidence', 'reason', 'duplicate_of', 'urgency', 'clean_text'], properties: {
+  urgency: { type: 'string', enum: ['today', 'week', 'month', 'someday'] },
+  decision: { type: 'string', enum: ['idea', 'new_task', 'follow_up', 'new_project', 'note'] }, project: { type: 'string' }, task_id: { type: 'string' },
+  title: { type: 'string' }, confidence: { type: 'number' }, reason: { type: 'string' }, duplicate_of: { type: 'string' }, clean_text: { type: 'string' } } };
 
 function context(text: string, clean: boolean): string {
   const recent = listTasks().filter(t => !['discarded'].includes(t.status)).slice(0, 8);
+  const open = listIdeas().filter(i => ['idea', 'building', 'built'].includes(i.status)).slice(0, 60);
   return `Known projects:
-${projectsWithDescriptions().map(p => `- ${p.name}: ${p.description}`).join('\n') || '(none)'}
+${projectsWithDescriptions().map(p => `- ${p.name} (${p.has_code ? 'code here' : 'ideas only'}): ${p.description}`).join('\n') || '(none)'}
+
+Open ideas (newest first):
+${open.map(i => `- ${i.id} [${i.project}]: ${i.title}`).join('\n') || '(none)'}
 
 Recent tasks (newest first):
 ${recent.map(t => `- ${t.id} [${t.project}, ${t.status}]: ${t.prompt.replace(/\s+/g, ' ').slice(0, 140)}`).join('\n') || '(none)'}
@@ -93,6 +111,15 @@ The thought${clean ? ' (a spoken memo: also give clean_text)' : ''}: "${text}"`;
 /** Keep the router honest: a project or task it names must exist. */
 function check(s: Suggestion): Suggestion {
   const projects = listProjects();
+  const dup = s.duplicate_of && listIdeas().find(i => i.id === s.duplicate_of && ['idea', 'building', 'built'].includes(i.status));
+  if (s.decision === 'idea' || s.decision === 'note') {   // both are filed as notes; a note about no project goes under "general"
+    const known = allProjects();
+    const project = dup ? dup.project : s.decision === 'note' ? (known.includes(s.project) ? s.project : GENERAL)
+      : known.includes(s.project) ? s.project : projectName(s.project) || GENERAL;
+    return { ...s, decision: 'idea', project, task_id: '', duplicate_of: dup ? dup.id : '' };
+  }
+  s = { ...s, duplicate_of: '' };
+  if (s.decision === 'new_task' && allProjects().includes(s.project) && !projects.includes(s.project)) return { ...s, decision: 'idea' };   // ideas only
   if (s.decision === 'follow_up') {
     const t = getTask(s.task_id);
     if (!t) return { ...s, decision: projects.includes(s.project) ? 'new_task' : 'note', task_id: '', confidence: Math.min(s.confidence, 0.4), reason: `${s.reason} (the task it named doesn't exist)` };
@@ -119,7 +146,17 @@ export async function route(id: string) {
     if (!out) throw new Error(res?.is_error ? String(res.result ?? 'router error').slice(0, 200) : 'the router gave no answer');
     const { clean_text, ...suggestion } = out as Suggestion & { clean_text?: string };
     const text = clean && clean_text?.trim() ? clean_text.trim() : item.text;
-    update(id, { status: 'new', text, ...(clean && clean_text?.trim() ? { clean: text } : {}), suggestion: JSON.stringify(check(suggestion as Suggestion)), cost_usd: (item.cost_usd ?? 0) + (res.total_cost_usd ?? 0) });   // adds to transcription
+    const s = check(suggestion as Suggestion);
+    update(id, { status: 'new', text, ...(clean && clean_text?.trim() ? { clean: text } : {}), suggestion: JSON.stringify(s), cost_usd: (item.cost_usd ?? 0) + (res.total_cost_usd ?? 0) });   // adds to transcription
+    // A note is filed straight away, with DevOS's guess of project and urgency (marked as guessed; the developer can change
+    // both later). A repeat of an open note is filed on its own and linked, so the developer can merge it or keep both.
+    if (s.decision === 'idea') {
+      const it = get(id)!;
+      const note = createIdea({ project: s.project, text: it.text, title: s.title, transcript: it.transcript && it.transcript !== it.text ? it.transcript : null,
+        urgency: ['today', 'week', 'month', 'someday'].includes(String(s.urgency)) ? s.urgency : 'month', inbox_id: id,
+        by: { project: 'ai', urgency: 'ai' }, similar_to: s.duplicate_of || null });
+      update(id, { status: 'filed', idea_id: note.id });
+    }
   } catch (e) {
     update(id, { status: 'new', error: `Couldn't sort this automatically: ${(e as Error).message}`.slice(0, 300) });
   }
@@ -136,7 +173,8 @@ export function addThought(text: string, source: 'typed' | 'voice' = 'typed'): I
 
 // ---- Acting on a thought: always the developer's choice. ----
 
-type Choice = { action: 'start' | 'queue' | 'follow_up' | 'new_project' | 'note' | 'dismiss'; project?: string; task_id?: string; queue?: boolean };
+type Choice = { action: 'idea' | 'start' | 'queue' | 'follow_up' | 'new_project' | 'note' | 'dismiss'; project?: string; task_id?: string; queue?: boolean;
+  urgency?: string; merge_into?: string };
 
 /** A new, empty git repo in the projects folder, so a new idea gets its own place (spike 11's "new folder"). */
 function createProject(name: string, title: string) {
@@ -166,6 +204,16 @@ export function act(id: string, c: Choice): InboxItem {
   const agreed = s ? Number(s.decision === decided && (decided === 'note' || (s.project === c.project && (decided !== 'follow_up' || s.task_id === c.task_id)))) : null;
   const record = { chosen: JSON.stringify(c), agreed };
   if (c.action === 'dismiss') return update(id, { status: 'dismissed', ...record });
+  if (c.action === 'idea') {
+    const transcript = item.transcript && item.transcript !== item.text ? item.transcript : null;
+    const guess = ['today', 'week', 'month', 'someday'].includes(String(s?.urgency)) ? s!.urgency! : 'month';
+    const project = c.project ? String(c.project) : s?.decision === 'idea' ? s.project : GENERAL;
+    const idea = c.merge_into
+      ? appendToIdea(c.merge_into, item.text, c.urgency ?? guess)
+      : createIdea({ project, text: item.text, title: s?.title, transcript, urgency: c.urgency ?? guess, inbox_id: id,
+          by: { project: c.project ? 'you' : 'ai', urgency: c.urgency ? 'you' : 'ai' } });
+    return update(id, { status: 'filed', idea_id: idea.id, ...record });
+  }
   if (c.action === 'note') return update(id, { status: 'note', ...record });
   if (c.action === 'follow_up') {
     const t = resume(String(c.task_id ?? ''), promptOf(item));

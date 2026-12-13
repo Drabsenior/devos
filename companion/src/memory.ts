@@ -22,6 +22,17 @@ export function remember(e: { project: string; task_id: string | null; tool: str
 // --- the guard (ADR 0008 decision 4)
 // `git <options> <subcommand>`: match the subcommand itself, not words in a commit message (`-m "push it"`).
 const GIT = String.raw`\bgit(?:\s+(?:-C|-c)\s+\S+|\s+--?[\w-]+(?:=\S+)?)*\s+`;
+// Anything that reaches beyond this Mac: pushing, deploying, releasing, publishing, copying or running on another machine.
+const DEPLOY = new RegExp([
+  String.raw`\bvercel\b(?!\s+(dev|env|login|logout|link|pull|whoami|ls|list|logs|inspect|build)\b)`, String.raw`\bsurge\b`,
+  String.raw`\b(netlify|wrangler|serverless|sls)\b[^|;&]*(\b(deploy|publish)\b|--prod\b)`, String.raw`\b(firebase|fly|flyctl|railway|render|amplify|eb|cap)\s+deploy\b`,
+  String.raw`\bgcloud\b[^|;&]*\b(deploy|submit)\b`, String.raw`\baws\b[^|;&]*\b(deploy|s3\s+(cp|sync)|update-function-code)\b`, String.raw`\bheroku\b`,
+  String.raw`\bkubectl\s+(apply|create|delete|rollout|set|scale)\b`, String.raw`\bhelm\s+(install|upgrade|uninstall)\b`, String.raw`\bterraform\s+(apply|destroy)\b`,
+  String.raw`\bdocker\s+(push|compose\s+push)\b`, String.raw`\beas\s+(submit|update|build)\b`, String.raw`\bfastlane\b`, String.raw`\bflutter\s+pub\s+publish\b`,
+  String.raw`\bgh\s+(pr|release|repo)\s+(create|merge|edit|delete)\b`, String.raw`\b(ssh|scp|sftp)\s`, String.raw`\brsync\b[^|;&]*\S+:`,
+].join('|'));
+const OUTWARD = new Set(['pushes to a remote', 'publishes a package', 'deploys or releases something']);
+
 const DANGER: [RegExp, string][] = [
   [/--amend\b/, 'rewrites a commit'],
   [new RegExp(`${GIT}push\\b`), 'pushes to a remote'],
@@ -31,6 +42,7 @@ const DANGER: [RegExp, string][] = [
   [/\bconfig\s+--global\b/, 'changes your global git settings'],
   [/\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|-r\s+-f|-f\s+-r|--recursive\s+--force|--force\s+--recursive)\b/, 'deletes files recursively'],
   [/\bnpm\s+publish\b|\byarn\s+publish\b|\bpnpm\s+publish\b/, 'publishes a package'],
+  [DEPLOY, 'deploys or releases something'],
   [/\bsudo\b/, 'runs as administrator'],
   [/\b(curl|wget)\b[^|]*\|\s*(ba|z)?sh\b/, 'runs a downloaded script'],
 ];
@@ -41,13 +53,17 @@ export function danger(command: string): string | null {
   return null;
 }
 
-/** PreToolUse hook: risky Bash commands always go to the phone, even when an allow rule matches. */
-export const guardHook = async (input: any) => {
+/** PreToolUse hook: risky Bash commands always go to the phone, even when an allow rule matches. In an automatic run
+ *  (`unattended`), pushing, deploying and publishing are refused outright: nobody asked for them (milestone 7). */
+export const guardFor = (unattended: boolean) => async (input: any) => {
   const why = input?.tool_name === 'Bash' ? danger(String(input?.tool_input?.command ?? '')) : null;
   if (!why) return {};
+  if (unattended && OUTWARD.has(why)) return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const,
+    permissionDecisionReason: `DevOS guard: this ${why}. Automatic runs never push, deploy or publish: leave it for the developer and say so in your summary.` } };
   return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'ask' as const,
     permissionDecisionReason: `DevOS guard: this ${why}, so it always asks you.` } };
 };
+export const guardHook = guardFor(false);
 
 // --- the pre-approval list for a task (ADR 0008 decision 2)
 export type Proposed = { rule: string; label: string; last_used: string };

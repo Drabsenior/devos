@@ -1,0 +1,176 @@
+// Notes (milestone 6; "ideas" in the code). The developer talks or types a note and keeps going: DevOS files it under a
+// project and guesses its urgency (both marked as guessed until the developer changes them). Notes come back as push
+// reminders paced by urgency (never at night, several due at once in one notification), and show where they stand:
+// not built, building, built but not deployed, deployed, or dropped. Notes about no project go under "general".
+// A project can be "notes only": a name and a line, no code on this Mac, so real projects can be tracked here
+// without DevOS touching their repositories.
+import { randomBytes } from 'node:crypto';
+import { db, now } from './db.ts';
+import { emit, subscribe } from './events.ts';
+import { listProjects, startTask } from './agent.ts';
+import { setAutoRun } from './autorun.ts';
+import { notify, pushConfigured } from './push.ts';
+
+db.exec(`
+  create table if not exists projects (name text primary key, description text not null, updated_at text not null);
+  create table if not exists ideas (
+    id text primary key, project text not null, title text not null, text text not null, transcript text,
+    urgency text, status text not null, inbox_id text, task_id text,
+    remind_at text, reminded_at text, reminders integer not null default 0, touched_at text,
+    created_at text not null, updated_at text not null);
+`);
+const pcols = new Set((db.prepare('pragma table_info(projects)').all() as { name: string }[]).map(c => c.name));
+if (!pcols.has('kind')) db.exec("alter table projects add column kind text not null default 'repo'");
+const icols = new Set((db.prepare('pragma table_info(ideas)').all() as { name: string }[]).map(c => c.name));
+for (const c of ['urgency_by', 'project_by', 'similar_to']) if (!icols.has(c)) db.exec(`alter table ideas add column ${c} text`);
+export const GENERAL = 'general';   // notes about no particular project
+
+// ---- Projects: the code projects DevOS can run agents in, plus ideas-only ones. ----
+
+export const ideaProjects = () => (db.prepare("select name from projects where kind = 'ideas' order by name").all() as { name: string }[]).map(r => r.name);
+export const allProjects = () => [...new Set([...listProjects(), ...ideaProjects()])].sort();
+export const hasCode = (name: string) => listProjects().includes(name);
+export const projectName = (s: string) => s.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+
+/** An ideas-only project (no folder, no git): just somewhere to file ideas. Returns its name. */
+export function addIdeaProject(name: string, description = ''): string {
+  const n = projectName(name);
+  if (n.length < 2) throw new Error('project names are lowercase letters, digits and dashes');
+  if (allProjects().includes(n)) return n;
+  db.prepare("insert into projects (name, description, updated_at, kind) values (?, ?, ?, 'ideas')").run(n, description.trim().slice(0, 300), now());
+  emit(null, 'projects', { added: n });
+  return n;
+}
+
+// ---- Ideas ----
+
+export const URGENCY = ['today', 'week', 'month', 'someday'] as const;
+export const STATUS = ['idea', 'building', 'built', 'deployed', 'dropped'] as const;
+type Urgency = typeof URGENCY[number]; type Status = typeof STATUS[number];
+const OPEN: string[] = ['idea', 'building', 'built'];
+export type Idea = { id: string; project: string; title: string; text: string; transcript: string | null; urgency: Urgency | null;
+  status: Status; inbox_id: string | null; task_id: string | null; remind_at: string | null; reminded_at: string | null;
+  reminders: number; touched_at: string | null; created_at: string; updated_at: string;
+  urgency_by: 'ai' | 'you' | null; project_by: 'ai' | 'you' | null; similar_to: string | null };
+
+// How soon an idea comes back, by urgency: the first reminder, then every so often until it's deployed or dropped.
+const H = 3_600_000, D = 24 * H;
+const FIRST: Record<Urgency, number> = { today: 2 * H, week: D, month: 4 * D, someday: 14 * D };
+const EVERY: Record<Urgency, number> = { today: D, week: 2 * D, month: 7 * D, someday: 30 * D };
+const [QUIET_FROM, QUIET_TO] = (process.env.DEVOS_QUIET ?? '22-8').split('-').map(Number);   // local hours, no reminders
+
+/** Move a time out of the quiet hours to the next morning (8:30 by default). */
+export function outOfQuiet(ms: number): number {
+  const t = new Date(ms), h = t.getHours();
+  if (h >= QUIET_FROM) { t.setDate(t.getDate() + 1); t.setHours(QUIET_TO, 30, 0, 0); }
+  else if (h < QUIET_TO) t.setHours(QUIET_TO, 30, 0, 0);
+  return t.getTime();
+}
+export const nextReminder = (u: Urgency, from: number, first: boolean) => outOfQuiet(from + (first ? FIRST : EVERY)[u]);
+
+const getRow = (id: string) => db.prepare('select * from ideas where id = ?').get(id) as Idea | undefined;
+/** What the phone gets: the row, plus whether it has come due since the developer last touched it. */
+export function view(i: Idea) {
+  return { ...i, has_code: hasCode(i.project),
+    due: OPEN.includes(i.status) && !!i.reminded_at && (!i.touched_at || i.touched_at <= i.reminded_at) };
+}
+export const listIdeas = () => (db.prepare('select * from ideas order by created_at desc limit 1000').all() as Idea[]).map(view);
+export const getIdea = (id: string) => { const i = getRow(id); return i ? view(i) : undefined; };
+
+function save(id: string, f: Partial<Idea>, touch = true) {
+  const k = Object.keys(f);
+  db.prepare(`update ideas set ${k.map(x => `${x} = ?`).join(', ')}, updated_at = ?${touch ? ', touched_at = ?' : ''} where id = ?`)
+    .run(...k.map(x => (f as any)[x]), now(), ...(touch ? [now()] : []), id);
+  const v = view(getRow(id)!); emit(null, 'idea', v); return v;
+}
+const checkUrgency = (u: unknown): Urgency => { if (!URGENCY.includes(u as Urgency)) throw new Error('urgency is today, week, month or someday'); return u as Urgency; };
+const at = (ms: number) => new Date(ms).toISOString();
+const titleOf = (text: string) => { const l = text.trim().split('\n')[0].replace(/^[-*]\s*/, ''); return l.length > 80 ? `${l.slice(0, 79)}…` : l; };
+
+/** `by`: who chose the project and urgency: DevOS ('ai', shown as guessed) or the developer ('you'). */
+export function createIdea(o: { project: string; text: string; title?: string; transcript?: string | null; urgency: unknown; inbox_id?: string;
+  by?: { project: 'ai' | 'you'; urgency: 'ai' | 'you' }; similar_to?: string | null }) {
+  const urgency = checkUrgency(o.urgency);
+  const text = o.text.trim(); if (!text) throw new Error('empty note'); if (text.length > 4000) throw new Error('note too long');
+  const project = allProjects().includes(o.project) ? o.project
+    : addIdeaProject(o.project, o.project === GENERAL ? 'Notes about no particular project' : '');
+  const id = randomBytes(4).toString('hex'), t = now();
+  const similar = o.similar_to && getRow(o.similar_to) ? o.similar_to : null;
+  db.prepare(`insert into ideas (id, project, title, text, transcript, urgency, status, inbox_id, remind_at, touched_at, created_at, updated_at,
+    urgency_by, project_by, similar_to) values (?, ?, ?, ?, ?, ?, 'idea', ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(id, project, (o.title?.trim() || titleOf(text)).slice(0, 120), text, o.transcript ?? null, urgency, o.inbox_id ?? null,
+      at(nextReminder(urgency, Date.now(), true)), t, t, t, o.by?.urgency ?? 'you', o.by?.project ?? 'you', similar);
+  const v = view(getRow(id)!); emit(null, 'idea', v); return v;
+}
+
+/** The same idea told again: add the new words to it and keep the more urgent of the two. */
+export function appendToIdea(id: string, text: string, urgency: unknown) {
+  const i = getRow(id); if (!i) throw new Error('no such note');
+  const u = checkUrgency(urgency);
+  const keep = i.urgency && URGENCY.indexOf(i.urgency) <= URGENCY.indexOf(u) ? i.urgency : u;
+  const day = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  return save(id, { text: `${i.text}\n\n(${day}) ${text.trim()}`.slice(0, 8000), urgency: keep,
+    remind_at: OPEN.includes(i.status) ? at(nextReminder(keep, Date.now(), true)) : i.remind_at });
+}
+
+export function updateIdea(id: string, b: { urgency?: unknown; status?: unknown; project?: unknown; title?: unknown; text?: unknown; snooze_days?: unknown; keep_separate?: unknown }) {
+  const i = getRow(id); if (!i) throw new Error('no such note');
+  const f: Partial<Idea> = {};
+  if (b.keep_separate) f.similar_to = null;
+  if (b.urgency !== undefined) { f.urgency = checkUrgency(b.urgency); f.urgency_by = 'you'; }
+  if (b.status !== undefined) { if (!STATUS.includes(b.status as Status)) throw new Error('unknown status'); f.status = b.status as Status; }
+  if (b.project !== undefined) { const p = String(b.project); f.project = allProjects().includes(p) ? p : addIdeaProject(p); f.project_by = 'you'; }
+  if (b.title !== undefined) { const t = String(b.title).trim(); if (!t) throw new Error('empty title'); f.title = t.slice(0, 120); }
+  if (b.text !== undefined) { const t = String(b.text).trim(); if (!t) throw new Error('empty note'); f.text = t.slice(0, 8000); }
+  const status = f.status ?? i.status, urgency = f.urgency ?? i.urgency;
+  if (!OPEN.includes(status)) f.remind_at = null;                                    // deployed or dropped: no more reminders
+  else if (b.snooze_days !== undefined) f.remind_at = at(outOfQuiet(Date.now() + Math.max(1, Math.min(90, Number(b.snooze_days) || 1)) * D));
+  else if (urgency && (f.urgency || !OPEN.includes(i.status) || !i.remind_at)) f.remind_at = at(nextReminder(urgency, Date.now(), true));
+  return save(id, f);
+}
+
+/** Two notes about the same thing: add this one's words to the other, keep the more urgent, and remove this one. */
+export function mergeIdea(id: string, into: string) {
+  const a = getRow(id), b = getRow(into); if (!a || !b) throw new Error('no such note'); if (id === into) throw new Error('same note');
+  const merged = appendToIdea(into, a.text, a.urgency ?? b.urgency ?? 'month');
+  db.prepare('delete from ideas where id = ?').run(id);
+  db.prepare('update ideas set similar_to = null where similar_to = ?').run(id);
+  emit(null, 'idea_removed', { id });
+  return merged;
+}
+
+/** Start building an idea now (projects with code only): it becomes a task, and the idea shows "building". */
+/** `auto`: queue it in the "run before usage resets" list (the developer's explicit choice; notes never run by themselves). */
+export function ideaToTask(id: string, queue = false, auto = false) {
+  const i = getRow(id); if (!i) throw new Error('no such note');
+  if (!hasCode(i.project)) throw new Error(`${i.project} is notes only: DevOS has no code for it on this Mac`);
+  const prompt = i.transcript && i.transcript !== i.text ? `${i.text}\n\n(From a voice memo. Exact words: "${i.transcript}")` : i.text;
+  let t = startTask(i.project, prompt, queue || auto);
+  if (auto) t = setAutoRun(t.id, true);
+  return { idea: save(id, { status: 'building', task_id: t.id }), task: t };
+}
+
+/** Send what has come due as one push, and schedule each idea's next reminder. Returns the ideas that came due. */
+export async function checkReminders(nowMs = Date.now()) {
+  const due = (db.prepare(`select * from ideas where status in ('idea', 'building', 'built') and remind_at is not null and remind_at <= ?
+    order by case urgency when 'today' then 0 when 'week' then 1 when 'month' then 2 else 3 end, created_at`).all(at(nowMs)) as Idea[]);
+  if (!due.length) return [];
+  for (const i of due) save(i.id, { reminded_at: at(nowMs), reminders: i.reminders + 1,
+    remind_at: i.urgency ? at(nextReminder(i.urgency, nowMs, false)) : null }, false);
+  const line = (i: Idea) => `${i.project === GENERAL ? '' : `${i.project}: `}${i.title}${i.status === 'built' ? ' (built, not deployed)' : ''}`;
+  const body = due.length === 1 ? line(due[0]) : `${due.length} ideas: ${due.map(line).join('; ')}`;
+  if (pushConfigured()) await notify(due.length === 1 ? 'A note to look at' : 'Notes to look at', body.slice(0, 230), { screen: 'ideas' }, 'ideas').catch(() => 0);
+  return due.map(i => i.id);
+}
+
+export function startIdeas() {
+  // An idea's task merged: it's built (not deployed yet), and keeps reminding until it's marked deployed.
+  subscribe(e => {
+    const d = e.data as any;
+    if (e.kind !== 'task' || d?.status !== 'merged') return;
+    const i = db.prepare("select * from ideas where task_id = ? and status = 'building'").get(d.id) as Idea | undefined;
+    if (i) save(i.id, { status: 'built' }, false);
+  });
+  setTimeout(() => void checkReminders(), 30_000).unref();
+  setInterval(() => void checkReminders(), 5 * 60_000).unref();
+}

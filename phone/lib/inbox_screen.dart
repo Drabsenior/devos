@@ -1,25 +1,29 @@
-// The thought inbox (milestone 3, ADR 0012): jot anything; DevOS suggests where it goes; nothing starts until you pick.
+// Capturing notes (milestones 3 and 6): type or talk; DevOS cleans a memo up, files it under a project with a guessed
+// urgency, and only asks when it sounds like work to start now (nothing starts until you tap).
 import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:record/record.dart';
 
+import 'ideas_screen.dart';
 import 'screens.dart';
 import 'store.dart';
 
 /// Tasks a thought can be sent to as a follow-up (the companion's resumable statuses).
 const _followable = {'done', 'failed', 'interrupted', 'needs_you', 'paused_offline'};
 
-class InboxScreen extends StatefulWidget {
-  const InboxScreen({super.key, required this.store});
+/// Type or talk a note at the bottom of the Notes screen. DevOS files it by itself: nothing to pick first.
+class CaptureBar extends StatefulWidget {
+  const CaptureBar({super.key, required this.store, this.onSent});
   final Store store;
+  final VoidCallback? onSent;
 
   @override
-  State<InboxScreen> createState() => _InboxScreenState();
+  State<CaptureBar> createState() => _CaptureBarState();
 }
 
-class _InboxScreenState extends State<InboxScreen> {
+class _CaptureBarState extends State<CaptureBar> {
   final _text = TextEditingController();
   bool _sending = false;
   final _rec = AudioRecorder();
@@ -35,8 +39,9 @@ class _InboxScreenState extends State<InboxScreen> {
     final path = '${Directory.systemTemp.path}/devos-memo.wav';
     // 16 kHz mono WAV: plain speech quality, about 2 MB a minute, and every speech service reads it.
     await _rec.start(
-        const RecordConfig(encoder: AudioEncoder.wav, sampleRate: 16000, numChannels: 1, autoGain: true, noiseSuppress: true),
-        path: path);
+      const RecordConfig(encoder: AudioEncoder.wav, sampleRate: 16000, numChannels: 1, autoGain: true, noiseSuppress: true),
+      path: path,
+    );
     setState(() => _recStart = DateTime.now());
     _recTick = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
@@ -56,6 +61,7 @@ class _InboxScreenState extends State<InboxScreen> {
     setState(() => _sending = true);
     try {
       await widget.store.addVoiceMemo(await File(path).readAsBytes(), 'wav');
+      widget.onSent?.call();
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
@@ -66,10 +72,19 @@ class _InboxScreenState extends State<InboxScreen> {
     }
   }
 
-  @override
-  void initState() {
-    super.initState();
-    widget.store.refreshProjects();
+  Future<void> _add() async {
+    final t = _text.text.trim();
+    if (t.isEmpty || _sending) return;
+    setState(() => _sending = true);
+    try {
+      await widget.store.addThought(t);
+      _text.clear();
+      widget.onSent?.call();
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
   }
 
   @override
@@ -80,91 +95,51 @@ class _InboxScreenState extends State<InboxScreen> {
     super.dispose();
   }
 
-  Future<void> _add() async {
-    final t = _text.text.trim();
-    if (t.isEmpty || _sending) return;
-    setState(() => _sending = true);
-    try {
-      await widget.store.addThought(t);
-      _text.clear();
-    } catch (e) {
-      if (mounted) showError(context, e);
-    } finally {
-      if (mounted) setState(() => _sending = false);
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
-    final store = widget.store;
-    return AnimatedBuilder(
-      animation: store,
-      builder: (context, _) {
-        final items = store.inboxItems;
-        return Scaffold(
-          appBar: AppBar(title: const Text('Inbox'), actions: [
-            IconButton(
-              tooltip: 'Project descriptions',
-              icon: const Icon(Icons.folder_outlined),
-              onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ProjectsScreen(store: store))),
-            ),
-            ConnectionChip(store: store),
-          ]),
-          body: Column(children: [
-            Expanded(
-              child: items.isEmpty
-                  ? const Center(
-                      child: Padding(
-                        padding: EdgeInsets.all(32),
-                        child: Text(
-                          'Jot down anything: a fix, an idea, a question.\n\nDevOS suggests where it goes. Nothing starts until you choose.',
-                          textAlign: TextAlign.center,
-                        ),
-                      ),
-                    )
-                  : ListView(
-                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-                      children: [for (final i in items) _ThoughtCard(store: store, item: i)],
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+        child: _recStart != null
+            ? Row(
+                children: [
+                  Icon(Icons.fiber_manual_record, color: Colors.red.shade400),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Recording ${_clock(DateTime.now().difference(_recStart!))}',
+                      style: Theme.of(context).textTheme.titleMedium,
                     ),
-            ),
-            SafeArea(
-              top: false,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-                child: _recStart != null
-                    ? Row(children: [
-                        Icon(Icons.fiber_manual_record, color: Colors.red.shade400),
-                        const SizedBox(width: 8),
-                        Expanded(child: Text('Recording ${_clock(DateTime.now().difference(_recStart!))}', style: Theme.of(context).textTheme.titleMedium)),
-                        TextButton(onPressed: () => _stop(send: false), child: const Text('Cancel')),
-                        const SizedBox(width: 4),
-                        FilledButton.icon(onPressed: () => _stop(send: true), icon: const Icon(Icons.stop), label: const Text('Stop and send')),
-                      ])
-                    : Row(children: [
+                  ),
+                  TextButton(onPressed: () => _stop(send: false), child: const Text('Cancel')),
+                  const SizedBox(width: 4),
+                  FilledButton.icon(onPressed: () => _stop(send: true), icon: const Icon(Icons.stop), label: const Text('Stop and send')),
+                ],
+              )
+            : Row(
+                children: [
                   Expanded(
                     child: TextField(
                       controller: _text,
                       minLines: 1,
                       maxLines: 4,
                       textCapitalization: TextCapitalization.sentences,
-                      decoration: const InputDecoration(hintText: 'Jot a thought…', border: OutlineInputBorder()),
+                      decoration: const InputDecoration(hintText: 'Jot a note…', border: OutlineInputBorder()),
                     ),
                   ),
                   const SizedBox(width: 4),
                   IconButton(tooltip: 'Record a voice memo', onPressed: _sending ? null : _record, icon: const Icon(Icons.mic_none)),
                   IconButton.filled(
-                    tooltip: 'Add to inbox',
+                    tooltip: 'Add note',
                     onPressed: _sending ? null : _add,
                     icon: _sending
                         ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
                         : const Icon(Icons.send),
                   ),
-                ]),
+                ],
               ),
-            ),
-          ]),
-        );
-      },
+      ),
     );
   }
 }
@@ -184,16 +159,17 @@ String _ago(String iso) {
   return '${t.day}/${t.month}';
 }
 
-class _ThoughtCard extends StatefulWidget {
-  const _ThoughtCard({required this.store, required this.item});
+/// A note on its way: being transcribed or sorted, just filed, or a request for work that waits for a tap.
+class ThoughtCard extends StatefulWidget {
+  const ThoughtCard({super.key, required this.store, required this.item});
   final Store store;
   final Json item;
 
   @override
-  State<_ThoughtCard> createState() => _ThoughtCardState();
+  State<ThoughtCard> createState() => _ThoughtCardState();
 }
 
-class _ThoughtCardState extends State<_ThoughtCard> {
+class _ThoughtCardState extends State<ThoughtCard> {
   bool _busy = false;
 
   Future<void> _act(Json choice, {bool open = false}) async {
@@ -202,7 +178,12 @@ class _ThoughtCardState extends State<_ThoughtCard> {
       await widget.store.actOnThought(widget.item['id'] as String, choice);
       final taskId = widget.store.inbox[widget.item['id']]?['task_id'] as String?;
       if (open && taskId != null && mounted) {
-        Navigator.push(context, MaterialPageRoute(builder: (_) => TaskScreen(store: widget.store, taskId: taskId)));
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => TaskScreen(store: widget.store, taskId: taskId),
+          ),
+        );
       }
     } catch (e) {
       if (mounted) showError(context, e);
@@ -218,13 +199,17 @@ class _ThoughtCardState extends State<_ThoughtCard> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Edit'),
-        content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          TextField(controller: c, autofocus: true, minLines: 2, maxLines: 6, textCapitalization: TextCapitalization.sentences),
-          if (heard != null && heard != widget.item['text']) ...[
-            const SizedBox(height: 10),
-            Text('Heard: "$heard"', style: Theme.of(ctx).textTheme.bodySmall),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(controller: c, autofocus: true, minLines: 2, maxLines: 6, textCapitalization: TextCapitalization.sentences),
+            if (heard != null && heard != widget.item['text']) ...[
+              const SizedBox(height: 10),
+              Text('Heard: "$heard"', style: Theme.of(ctx).textTheme.bodySmall),
+            ],
           ],
-        ]),
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(ctx, c.text), child: const Text('Save and sort again')),
@@ -244,14 +229,18 @@ class _ThoughtCardState extends State<_ThoughtCard> {
   }
 
   void _choose() => showModalBottomSheet(
-        context: context,
-        isScrollControlled: true,
-        showDragHandle: true,
-        builder: (_) => _ChooseSheet(store: widget.store, item: widget.item, onChoice: (c, open) {
-          Navigator.pop(context);
-          _act(c, open: open);
-        }),
-      );
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    builder: (_) => _ChooseSheet(
+      store: widget.store,
+      item: widget.item,
+      onChoice: (c, open) {
+        Navigator.pop(context);
+        _act(c, open: open);
+      },
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -264,91 +253,134 @@ class _ThoughtCardState extends State<_ThoughtCard> {
       margin: const EdgeInsets.only(bottom: 10),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          if ((item['text'] as String).isNotEmpty) Text(item['text'] as String, style: theme.textTheme.bodyLarge),
-          if ((item['text'] as String).isEmpty) Text('Voice memo', style: theme.textTheme.bodyLarge?.copyWith(fontStyle: FontStyle.italic)),
-          if (item['transcript'] != null && item['transcript'] != item['text'])
-            Theme(
-              data: theme.copyWith(dividerColor: Colors.transparent),
-              child: ExpansionTile(
-                dense: true,
-                tilePadding: EdgeInsets.zero,
-                childrenPadding: const EdgeInsets.only(bottom: 6),
-                expandedAlignment: Alignment.centerLeft,
-                title: Text('What you said', style: theme.textTheme.bodySmall),
-                children: [Text('"${item['transcript']}"', style: theme.textTheme.bodySmall?.copyWith(fontStyle: FontStyle.italic))],
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if ((item['text'] as String).isNotEmpty) Text(item['text'] as String, style: theme.textTheme.bodyLarge),
+            if ((item['text'] as String).isEmpty)
+              Text('Voice memo', style: theme.textTheme.bodyLarge?.copyWith(fontStyle: FontStyle.italic)),
+            if (item['transcript'] != null && item['transcript'] != item['text'])
+              Theme(
+                data: theme.copyWith(dividerColor: Colors.transparent),
+                child: ExpansionTile(
+                  dense: true,
+                  tilePadding: EdgeInsets.zero,
+                  childrenPadding: const EdgeInsets.only(bottom: 6),
+                  expandedAlignment: Alignment.centerLeft,
+                  title: Text('What you said', style: theme.textTheme.bodySmall),
+                  children: [Text('"${item['transcript']}"', style: theme.textTheme.bodySmall?.copyWith(fontStyle: FontStyle.italic))],
+                ),
               ),
+            const SizedBox(height: 2),
+            Text(
+              '${item['source'] == 'voice' ? 'spoken' : 'typed'} · ${_ago(item['created_at'] as String)}'
+              '${item['transcript'] == null || item['transcript'] == item['text']
+                  ? ''
+                  : item['clean'] == item['text']
+                  ? ' · cleaned up'
+                  : ' · edited'}',
+              style: small,
             ),
-          const SizedBox(height: 2),
-          Text(
-            '${item['source'] == 'voice' ? 'spoken' : 'typed'} · ${_ago(item['created_at'] as String)}'
-            '${item['transcript'] == null || item['transcript'] == item['text'] ? '' : item['clean'] == item['text'] ? ' · cleaned up' : ' · edited'}',
-            style: small,
-          ),
-          const SizedBox(height: 8),
-          if (_busy)
-            const LinearProgressIndicator()
-          else if (status == 'transcribing')
-            Row(children: [
-              const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
-              const SizedBox(width: 8),
-              Text('Turning speech into text…', style: small),
-            ])
-          else if (status == 'routing')
-            Row(children: [
-              const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
-              const SizedBox(width: 8),
-              Text('Working out where this goes…', style: small),
-            ])
-          else if (status == 'new' && s == null) ...[
-            Text((item['error'] as String?) ?? "Couldn't sort this automatically.", style: small?.copyWith(color: theme.colorScheme.error)),
-            Wrap(spacing: 8, children: [
-              TextButton(
-                onPressed: () => (item['text'] as String).isEmpty
-                    ? widget.store.retranscribe(item['id'] as String)
-                    : widget.store.resortThought(item['id'] as String),
-                child: const Text('Try again'),
+            const SizedBox(height: 8),
+            if (_busy)
+              const LinearProgressIndicator()
+            else if (status == 'transcribing')
+              Row(
+                children: [
+                  const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+                  const SizedBox(width: 8),
+                  Text('Turning speech into text…', style: small),
+                ],
+              )
+            else if (status == 'routing')
+              Row(
+                children: [
+                  const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+                  const SizedBox(width: 8),
+                  Text('Working out where this goes…', style: small),
+                ],
+              )
+            else if (status == 'new' && s == null) ...[
+              Text(
+                (item['error'] as String?) ?? "Couldn't sort this automatically.",
+                style: small?.copyWith(color: theme.colorScheme.error),
               ),
-              if ((item['text'] as String).isNotEmpty) OutlinedButton(onPressed: _choose, child: const Text('Choose…')),
-              if ((item['text'] as String).isEmpty)
-                TextButton(onPressed: () => _act({'action': 'dismiss'}), child: const Text('Dismiss')),
-            ]),
-          ] else if (status == 'new') ...[
-            _Suggestion(store: widget.store, s: s!),
-            const SizedBox(height: 4),
-            Wrap(spacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
-              ..._primary(s),
-              TextButton(onPressed: _choose, child: const Text('Something else…')),
-              TextButton(onPressed: _editText, child: const Text('Edit text')),
-            ]),
-          ] else if (status == 'sent')
-            Row(children: [
-              Icon(Icons.check_circle, size: 18, color: Colors.green.shade400),
-              const SizedBox(width: 6),
-              Expanded(child: Text('Sent to ${widget.store.tasks[item['task_id']]?['project'] ?? 'a task'}', style: small)),
-              TextButton(
-                onPressed: () => Navigator.push(
-                    context, MaterialPageRoute(builder: (_) => TaskScreen(store: widget.store, taskId: item['task_id'] as String))),
-                child: const Text('Open task'),
+              Wrap(
+                spacing: 8,
+                children: [
+                  TextButton(
+                    onPressed: () => (item['text'] as String).isEmpty
+                        ? widget.store.retranscribe(item['id'] as String)
+                        : widget.store.resortThought(item['id'] as String),
+                    child: const Text('Try again'),
+                  ),
+                  if ((item['text'] as String).isNotEmpty) OutlinedButton(onPressed: _choose, child: const Text('Choose…')),
+                  if ((item['text'] as String).isEmpty)
+                    TextButton(onPressed: () => _act({'action': 'dismiss'}), child: const Text('Dismiss')),
+                ],
               ),
-            ])
-          else if (status == 'note')
-            Row(children: [
-              const Icon(Icons.sticky_note_2_outlined, size: 18),
-              const SizedBox(width: 6),
-              Expanded(child: Text('Kept as a note', style: small)),
-              TextButton(onPressed: _choose, child: const Text('Make it a task…')),
-              TextButton(onPressed: () => _act({'action': 'dismiss'}), child: const Text('Dismiss')),
-            ]),
-        ]),
+            ] else if (status == 'new') ...[
+              _Suggestion(store: widget.store, s: s!),
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  ..._primary(s),
+                  if (s['decision'] != 'idea')
+                    TextButton(
+                      onPressed: () => _act({'action': 'idea', 'project': _noteProject(s)}),
+                      child: const Text('Just keep it as a note'),
+                    ),
+                  TextButton(onPressed: _choose, child: const Text('Something else…')),
+                  TextButton(onPressed: _editText, child: const Text('Edit text')),
+                ],
+              ),
+            ] else if (status == 'sent')
+              Row(
+                children: [
+                  Icon(Icons.check_circle, size: 18, color: Colors.green.shade400),
+                  const SizedBox(width: 6),
+                  Expanded(child: Text('Sent to ${widget.store.tasks[item['task_id']]?['project'] ?? 'a task'}', style: small)),
+                  TextButton(
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => TaskScreen(store: widget.store, taskId: item['task_id'] as String),
+                      ),
+                    ),
+                    child: const Text('Open task'),
+                  ),
+                ],
+              )
+            else if (status == 'filed')
+              _FiledRow(store: widget.store, ideaId: item['idea_id'] as String?)
+            else if (status == 'note') // kept as a plain note before notes were filed by themselves
+              Wrap(
+                spacing: 8,
+                children: [
+                  FilledButton(onPressed: () => _act({'action': 'idea'}), child: const Text('File it')),
+                  TextButton(onPressed: _choose, child: const Text('Something else…')),
+                  TextButton(onPressed: () => _act({'action': 'dismiss'}), child: const Text('Dismiss')),
+                ],
+              ),
+          ],
+        ),
       ),
     );
   }
+
+  /// Where a work request goes if kept as a note: its project when DevOS knows it, otherwise "general".
+  String? _noteProject(Json s) => widget.store.allProjects.contains(s['project']) ? s['project'] as String : null;
 
   /// The buttons that take the router's suggestion as it is.
   List<Widget> _primary(Json s) {
     final project = s['project'] as String? ?? '';
     switch (s['decision']) {
+      case 'idea': // sorted before notes were filed by themselves
+        return [
+          FilledButton(onPressed: () => _act({'action': 'idea'}), child: const Text('File it')),
+        ];
       case 'new_task':
         return [
           FilledButton(onPressed: () => _act({'action': 'start', 'project': project}, open: true), child: const Text('Start')),
@@ -363,11 +395,14 @@ class _ThoughtCardState extends State<_ThoughtCard> {
         ];
       case 'new_project':
         return [
-          FilledButton(onPressed: () => _act({'action': 'new_project', 'project': project}, open: true), child: const Text('Create and start')),
+          FilledButton(
+            onPressed: () => _act({'action': 'new_project', 'project': project}, open: true),
+            child: const Text('Create and start'),
+          ),
         ];
       default:
         return [
-          FilledButton(onPressed: () => _act({'action': 'note'}), child: const Text('Keep as note')),
+          FilledButton(onPressed: () => _act({'action': 'idea'}), child: const Text('File it')),
           OutlinedButton(onPressed: () => _act({'action': 'dismiss'}), child: const Text('Dismiss')),
         ];
     }
@@ -387,30 +422,51 @@ class _Suggestion extends StatelessWidget {
     final (sure, color) = c >= 0.8
         ? ('sure', Colors.green.shade400)
         : c >= 0.5
-            ? ('fairly sure', Colors.amber.shade600)
-            : ('not sure, check this', Colors.orange.shade700);
+        ? ('fairly sure', Colors.amber.shade600)
+        : ('not sure, check this', Colors.orange.shade700);
     final project = s['project'] as String? ?? '';
+    final dup = s['duplicate_of'] as String?;
+    final known = store.allProjects.contains(project);
     final (IconData icon, String what) = switch (s['decision']) {
+      'idea' when dup != null && dup.isNotEmpty && store.ideas.containsKey(dup) => (
+        Icons.notes,
+        'Like your note "${store.ideas[dup]!['title']}" ($project)',
+      ),
+      'idea' => (Icons.notes, 'Note for $project${known ? '' : ' (new project, notes only)'}'),
       'new_task' => (Icons.play_circle_outline, 'New task in $project'),
       'follow_up' => (Icons.reply, 'Follow-up to: ${_short(store.tasks[s['task_id']]?['prompt'] as String? ?? s['task_id'] as String)}'),
       'new_project' => (Icons.create_new_folder_outlined, 'New project: $project'),
-      _ => (Icons.sticky_note_2_outlined, 'Just a note, not a task'),
+      _ => (Icons.notes, 'A note, not about a project'),
     };
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Icon(icon, size: 20, color: theme.colorScheme.primary),
-        const SizedBox(width: 8),
-        Expanded(child: Text(what, style: theme.textTheme.titleSmall)),
-      ]),
-      const SizedBox(height: 2),
-      Padding(
-        padding: const EdgeInsets.only(left: 28),
-        child: Text.rich(TextSpan(children: [
-          TextSpan(text: 'DevOS is $sure. ', style: TextStyle(color: color, fontWeight: FontWeight.w600)),
-          TextSpan(text: s['reason'] as String? ?? ''),
-        ]), style: theme.textTheme.bodySmall),
-      ),
-    ]);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(icon, size: 20, color: theme.colorScheme.primary),
+            const SizedBox(width: 8),
+            Expanded(child: Text(what, style: theme.textTheme.titleSmall)),
+          ],
+        ),
+        const SizedBox(height: 2),
+        Padding(
+          padding: const EdgeInsets.only(left: 28),
+          child: Text.rich(
+            TextSpan(
+              children: [
+                TextSpan(
+                  text: 'DevOS is $sure. ',
+                  style: TextStyle(color: color, fontWeight: FontWeight.w600),
+                ),
+                TextSpan(text: s['reason'] as String? ?? ''),
+              ],
+            ),
+            style: theme.textTheme.bodySmall,
+          ),
+        ),
+      ],
+    );
   }
 }
 
@@ -429,6 +485,7 @@ class _ChooseSheet extends StatefulWidget {
 
 class _ChooseSheetState extends State<_ChooseSheet> {
   String? _project;
+  String? _ideaProject;
   late final TextEditingController _name;
 
   @override
@@ -438,6 +495,8 @@ class _ChooseSheetState extends State<_ChooseSheet> {
     final p = s?['project'] as String?;
     _project = widget.store.projects.contains(p) ? p : (widget.store.projects.isEmpty ? null : widget.store.projects.first);
     _name = TextEditingController(text: s?['decision'] == 'new_project' ? p : '');
+    final all = widget.store.allProjects;
+    _ideaProject = all.contains(p) ? p : (all.isEmpty ? null : all.first);
   }
 
   @override
@@ -455,143 +514,132 @@ class _ChooseSheetState extends State<_ChooseSheet> {
     final nameOk = RegExp(r'^[a-z0-9][a-z0-9-]{1,39}$').hasMatch(name) && !store.projects.contains(name);
     final pad = MediaQuery.of(context);
     return Padding(
-      padding: EdgeInsets.fromLTRB(16, 0, 16, (pad.viewInsets.bottom > pad.viewPadding.bottom ? pad.viewInsets.bottom : pad.viewPadding.bottom) + 16),
+      padding: EdgeInsets.fromLTRB(
+        16,
+        0,
+        16,
+        (pad.viewInsets.bottom > pad.viewPadding.bottom ? pad.viewInsets.bottom : pad.viewPadding.bottom) + 16,
+      ),
       child: SingleChildScrollView(
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('New task in a project', style: theme.textTheme.titleSmall),
-          Row(children: [
-            Expanded(
-              child: DropdownButton<String>(
-                isExpanded: true,
-                value: _project,
-                items: [for (final p in store.projects) DropdownMenuItem(value: p, child: Text(p))],
-                onChanged: (v) => setState(() => _project = v),
-              ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Keep it as a note in', style: theme.textTheme.titleSmall),
+            Row(
+              children: [
+                Expanded(
+                  child: DropdownButton<String>(
+                    isExpanded: true,
+                    value: _ideaProject,
+                    items: [for (final p in store.allProjects) DropdownMenuItem(value: p, child: Text(p))],
+                    onChanged: (v) => setState(() => _ideaProject = v),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: () => widget.onChoice({'action': 'idea', if (_ideaProject != null) 'project': _ideaProject}, false),
+                  child: const Text('File it'),
+                ),
+              ],
             ),
-            const SizedBox(width: 8),
-            FilledButton(
-              onPressed: _project == null ? null : () => widget.onChoice({'action': 'start', 'project': _project}, true),
-              child: const Text('Start'),
-            ),
-            const SizedBox(width: 6),
-            OutlinedButton(
-              onPressed: _project == null ? null : () => widget.onChoice({'action': 'queue', 'project': _project}, false),
-              child: const Text('Queue'),
-            ),
-          ]),
-          if (recent.isNotEmpty) ...[
             const Divider(height: 24),
-            Text('Follow up on a task', style: theme.textTheme.titleSmall),
-            for (final t in recent)
-              ListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.reply),
-                title: Text(_short(t['prompt'] as String)),
-                subtitle: Text(t['project'] as String),
-                onTap: () => widget.onChoice({'action': 'follow_up', 'project': t['project'], 'task_id': t['id']}, true),
-              ),
-          ],
-          const Divider(height: 24),
-          Text('New project', style: theme.textTheme.titleSmall),
-          Row(children: [
-            Expanded(
-              child: TextField(
-                controller: _name,
-                onChanged: (_) => setState(() {}),
-                decoration: const InputDecoration(hintText: 'folder-name', helperText: 'lowercase letters, digits and dashes'),
-              ),
+            Text('New task in a project', style: theme.textTheme.titleSmall),
+            Row(
+              children: [
+                Expanded(
+                  child: DropdownButton<String>(
+                    isExpanded: true,
+                    value: _project,
+                    items: [for (final p in store.projects) DropdownMenuItem(value: p, child: Text(p))],
+                    onChanged: (v) => setState(() => _project = v),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: _project == null ? null : () => widget.onChoice({'action': 'start', 'project': _project}, true),
+                  child: const Text('Start'),
+                ),
+                const SizedBox(width: 6),
+                OutlinedButton(
+                  onPressed: _project == null ? null : () => widget.onChoice({'action': 'queue', 'project': _project}, false),
+                  child: const Text('Queue'),
+                ),
+              ],
             ),
-            const SizedBox(width: 8),
-            FilledButton(
-              onPressed: nameOk ? () => widget.onChoice({'action': 'new_project', 'project': name}, true) : null,
-              child: const Text('Create and start'),
+            if (recent.isNotEmpty) ...[
+              const Divider(height: 24),
+              Text('Follow up on a task', style: theme.textTheme.titleSmall),
+              for (final t in recent)
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.reply),
+                  title: Text(_short(t['prompt'] as String)),
+                  subtitle: Text(t['project'] as String),
+                  onTap: () => widget.onChoice({'action': 'follow_up', 'project': t['project'], 'task_id': t['id']}, true),
+                ),
+            ],
+            const Divider(height: 24),
+            Text('New project', style: theme.textTheme.titleSmall),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _name,
+                    onChanged: (_) => setState(() {}),
+                    decoration: const InputDecoration(hintText: 'folder-name', helperText: 'lowercase letters, digits and dashes'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: nameOk ? () => widget.onChoice({'action': 'new_project', 'project': name}, true) : null,
+                  child: const Text('Create and start'),
+                ),
+              ],
             ),
-          ]),
-          const Divider(height: 24),
-          Wrap(spacing: 8, children: [
-            OutlinedButton.icon(
-              onPressed: () => widget.onChoice({'action': 'note'}, false),
-              icon: const Icon(Icons.sticky_note_2_outlined),
-              label: const Text('Keep as note'),
-            ),
+            const Divider(height: 24),
             TextButton(onPressed: () => widget.onChoice({'action': 'dismiss'}, false), child: const Text('Dismiss')),
-          ]),
-        ]),
-      ),
-    );
-  }
-}
-
-/// The one-line descriptions the router reads. Better descriptions, better suggestions.
-class ProjectsScreen extends StatefulWidget {
-  const ProjectsScreen({super.key, required this.store});
-  final Store store;
-
-  @override
-  State<ProjectsScreen> createState() => _ProjectsScreenState();
-}
-
-class _ProjectsScreenState extends State<ProjectsScreen> {
-  @override
-  void initState() {
-    super.initState();
-    widget.store.refreshProjects();
-  }
-
-  Future<void> _edit(Json p) async {
-    final c = TextEditingController(text: p['own'] == true ? p['description'] as String : '');
-    final text = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(p['name'] as String),
-        content: TextField(
-          controller: c,
-          autofocus: true,
-          minLines: 2,
-          maxLines: 4,
-          decoration: const InputDecoration(hintText: 'What this project is, in one line'),
+          ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, c.text), child: const Text('Save')),
-        ],
       ),
     );
-    c.dispose();
-    if (text == null || text.trim().isEmpty) return;
-    try {
-      await widget.store.setProjectDescription(p['name'] as String, text);
-    } catch (e) {
-      if (mounted) showError(context, e);
-    }
   }
+}
+
+/// "Filed in pay-server · This week (guessed)", with the note one tap away.
+class _FiledRow extends StatelessWidget {
+  const _FiledRow({required this.store, required this.ideaId});
+  final Store store;
+  final String? ideaId;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return AnimatedBuilder(
-      animation: widget.store,
-      builder: (context, _) => Scaffold(
-        appBar: AppBar(title: const Text('Projects')),
-        body: ListView(children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-            child: Text('DevOS reads these lines to suggest where a thought goes. Tap one to describe it in your own words.',
-                style: theme.textTheme.bodySmall),
+    final n = store.ideas[ideaId];
+    final small = Theme.of(context).textTheme.bodySmall;
+    return Row(
+      children: [
+        Icon(Icons.check_circle, size: 18, color: Colors.green.shade400),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(
+            n == null
+                ? 'Filed'
+                : 'Filed in ${n['project']}${n['project_by'] == 'ai' ? ' (guessed)' : ''} · '
+                      '${urgencyLabels[n['urgency']]}${n['urgency_by'] == 'ai' ? ' (guessed)' : ''}',
+            style: small,
           ),
-          for (final p in widget.store.projectDetails)
-            ListTile(
-              title: Text(p['name'] as String),
-              subtitle: Text(
-                p['own'] == true ? p['description'] as String : 'Guessed: ${p['description']}',
-                style: p['own'] == true ? null : TextStyle(fontStyle: FontStyle.italic, color: theme.hintColor),
-              ),
-              trailing: const Icon(Icons.edit_outlined),
-              onTap: () => _edit(p),
+        ),
+        if (n != null)
+          TextButton(
+            onPressed: () => showModalBottomSheet(
+              context: context,
+              isScrollControlled: true,
+              showDragHandle: true,
+              builder: (_) => IdeaSheet(store: store, id: ideaId!),
             ),
-        ]),
-      ),
+            child: const Text('Change'),
+          ),
+      ],
     );
   }
 }

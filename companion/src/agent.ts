@@ -12,7 +12,7 @@ import { emit } from './events.ts';
 import { currentBranch, snapshot } from './review.ts';
 import { canReachApi, looksOffline } from './net.ts';
 import { setBusy, setOnline, asleepMsSince } from './power.ts';
-import { guardHook, remember, suggestedRules, label } from './memory.ts';
+import { guardFor, remember, suggestedRules, label } from './memory.ts';
 import { onRateLimitEvent, addTaskTokens } from './usage.ts';
 
 const id = () => randomBytes(4).toString('hex');
@@ -65,7 +65,7 @@ export function resume(taskId: string, message = 'continue', auto = false): Task
   const task = updateTask(taskId, { status: 'running' });
   emit(taskId, 'resumed', { message, auto });
   emit(taskId, 'task', task);
-  void run(task, message, t.session_id);
+  void run(task, message, t.session_id, !auto);
   return task;
 }
 
@@ -91,13 +91,22 @@ function refreshBusy() {
   setBusy(live.size > 0 || paused > 0);
 }
 
-async function run(task: Task, prompt: string, resumeId?: string) {
+const UNATTENDED = `This task was started automatically while the developer is away (DevOS runs queued work before their
+usage allowance resets). Rules for this run:
+- Do not push, deploy, release or publish anything, and don't run commands on other machines. DevOS refuses those.
+- Work only in this folder. Your changes stay on this branch for the developer to review and merge.
+- Finish the task properly, with tests where the project has them. If you can't finish all of it, stop and say plainly
+  at the end what is done, what is not, and why. Never present unfinished work as finished.`;
+
+async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = false) {
   let progressed = false, resultShown = false; let outcome: { status: string; result: string; cost: number | null } | null = null;
+  const unattended = !!getTask(task.id)!.auto_started_at && !byDeveloper;   // a follow-up from the developer is attended
   const q = query({ prompt, options: {
+    ...(unattended ? { systemPrompt: { type: 'preset' as const, preset: 'claude_code' as const, append: UNATTENDED } } : {}),
     cwd: task.worktree!, pathToClaudeCodeExecutable: CLAUDE_BIN, model: MODEL, env: agentEnv(),
     settingSources: [], permissionMode: 'default', ...(resumeId ? { resume: resumeId } : {}),
     allowedTools: JSON.parse(getTask(task.id)!.allowed_rules ?? '[]'),          // this task's pre-approvals only
-    hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [guardHook] }] },           // risky commands always ask
+    hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [guardFor(unattended)] }] },  // risky commands always ask; outward ones refused when unattended
     canUseTool: (tool, input, o) => askPhone(task.id, tool, input, o) } });
   const l: Live = { q, lastEventAt: Date.now(), stuck: false, stopRequested: false };
   live.set(task.id, l); refreshBusy();

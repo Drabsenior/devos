@@ -41,6 +41,10 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   final Map<String, Json> approvals = {};
   final Map<String, List<Json>> log = {};
   List<String> projects = [];
+  /// Projects with the one-line descriptions the router uses (ADR 0012 decision 4).
+  List<Json> projectDetails = [];
+  /// The thought inbox (milestone 3): what you jotted, and where the router suggests it goes.
+  final Map<String, Json> inbox = {};
   int lastId = 0;
 
   /// The Mac's power, keep-awake, away mode and network (from `mac` events).
@@ -102,6 +106,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     approvals.clear();
     log.clear();
     stuck.clear();
+    inbox.clear();
     mac = null;
     lastId = 0;
     lostSince = null;
@@ -193,6 +198,13 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       case 'task':
         tasks[(data as Json)['id'] as String] = data;
         if (data['status'] != 'running' && data['status'] != 'waiting_approval') stuck.remove(data['id']);
+      case 'inbox':
+        final item = data as Json;
+        if (item['status'] == 'dismissed') {
+          inbox.remove(item['id']);
+        } else {
+          inbox[item['id'] as String] = item;
+        }
       case 'approval':
         approvals[(data as Json)['id'] as String] = data;
         if (taskId != null) log.putIfAbsent(taskId, () => []).add(e);
@@ -211,7 +223,9 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     try {
       final r = await http.get(Uri.parse('${pairing!.base}/api/projects'), headers: _headers).timeout(const Duration(seconds: 10));
       if (r.statusCode == 200) {
-        projects = List<String>.from((jsonDecode(r.body) as Json)['projects'] as List);
+        final j = jsonDecode(r.body) as Json;
+        projects = List<String>.from(j['projects'] as List);
+        projectDetails = List<Json>.from((j['details'] ?? []) as List);
         notifyListeners();
       }
     } catch (_) {}
@@ -255,6 +269,47 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     final j = jsonDecode(r.body) as Json;
     if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
     return j;
+  }
+
+  static Json decode(String s) => jsonDecode(s) as Json;
+
+  List<Json> get inboxItems => inbox.values.toList()..sort((a, b) => (b['created_at'] as String).compareTo(a['created_at'] as String));
+  int get inboxWaiting => inbox.values.where((i) => i['status'] == 'new' || i['status'] == 'routing').length;
+
+  void _upsertInbox(Json j) {
+    final item = j['item'] as Json?;
+    if (item == null) return;
+    if (item['status'] == 'dismissed') {
+      inbox.remove(item['id']);
+    } else {
+      inbox[item['id'] as String] = item;
+    }
+    notifyListeners();
+  }
+
+  Future<void> addThought(String text) async => _upsertInbox(await _post('/api/inbox', {'text': text}));
+
+  /// `choice`: {action: start|queue|follow_up|new_project|note|dismiss, project?, task_id?, queue?}
+  Future<void> actOnThought(String id, Json choice) async => _upsertInbox(await _post('/api/inbox/$id/act', choice));
+  Future<void> resortThought(String id) => _post('/api/inbox/$id/route');
+  Future<void> retranscribe(String id) => _post('/api/inbox/$id/transcribe');
+  Future<void> editThought(String id, String text) async => _upsertInbox(await _post('/api/inbox/$id/edit', {'text': text}));
+
+  /// Upload a recorded memo; the Mac transcribes it (Gemini) and sorts it like a typed thought.
+  Future<void> addVoiceMemo(List<int> audio, String ext) async {
+    final r = await http
+        .post(Uri.parse('${pairing!.base}/api/inbox/voice?ext=$ext'),
+            headers: {'authorization': 'Bearer ${pairing!.token}', 'content-type': 'application/octet-stream'}, body: audio)
+        .timeout(const Duration(seconds: 90));
+    final j = jsonDecode(r.body) as Json;
+    if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
+    _upsertInbox(j);
+  }
+
+  Future<void> setProjectDescription(String name, String description) async {
+    final j = await _post('/api/projects/$name', {'description': description});
+    projectDetails = List<Json>.from(j['details'] as List);
+    notifyListeners();
   }
 
   Future<Json> leaveCheck() async {

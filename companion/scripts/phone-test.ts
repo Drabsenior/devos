@@ -63,8 +63,8 @@ try {
   if (/isKeyguardShowing=true/.test(adb('shell', 'dumpsys', 'window').toString())) throw new Error('the phone is locked: unlock it and run again');
   adb('shell', 'input', 'keyevent', 'KEYCODE_WAKEUP');
   await step('app open on the task list, connected', async () => { await toTaskList(); await waitFor(/^live$/, 20_000); });
-  const ONLY = process.env.ONLY;   // ONLY=leave runs just the "before you leave" part
-  if (ONLY !== 'leave') {
+  const ONLY = process.env.ONLY;   // ONLY=leave or ONLY=inbox runs just that part
+  if (!ONLY) {
   await step('Mac line shows power state', async () => { await waitFor(/On (power|battery)/); shot('1-task-list'); });
 
   await step('start a task from the phone', () => newTask('Create a file PHONE_TEST.md containing the word ok. Then reply done.'));
@@ -94,6 +94,7 @@ try {
   await step('discard the long task', async () => { await tap(/^Review changes$/); await tap(/^Discard$/, 20_000); await tap(/^Discard$/); await waitFor(/Discarded/, 20_000); });
   }
 
+  if (!ONLY || ONLY === 'leave') {
   await toTaskList();
   await step('queue a task for before you leave', async () => { await newTask('Create a file LEAVE_TEST.md containing ok. Then reply done.', true); await sleep(800); });
   await step('Before you leave shows the Mac checks and the queued task', async () => {
@@ -117,6 +118,60 @@ try {
   });
   await step('discard the queued task\'s work', async () => { await tap(/^Review changes$/); await tap(/^Discard$/, 20_000); await tap(/^Discard$/); await waitFor(/Discarded/, 20_000); });
   await toTaskList();
+  }
+
+  if (ONLY === 'voice') {   // a short memo from the phone's microphone (whatever the room says), through Gemini; at most one router call
+  const { readFileSync } = await import('node:fs'); const { PORT, bindHost } = await import('../src/config.ts');
+  const TOKEN = readFileSync(new URL('../data/token', import.meta.url), 'utf8').trim();
+  const api = async (path: string, body?: unknown) => (await fetch(`http://${bindHost()}:${PORT}${path}`, { method: body ? 'POST' : 'GET',
+    headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })).json() as any;
+  adb('shell', 'pm', 'grant', 'dev.devos.devos_phone', 'android.permission.RECORD_AUDIO');
+  const before = new Set((await api('/api/inbox')).items.map((i: any) => i.id));
+  await toTaskList();
+  await step('open the inbox', async () => { await tap(/^Inbox$/); await waitFor(/^Add to inbox$/); });
+  await step('record a few seconds, stop and send', async () => {
+    await tap(/^Record a voice memo$/); await waitFor(/^Recording \d/, 10_000); shot('14-recording'); await sleep(4000);
+    await tap(/^Stop and send$/);
+  });
+  await step('the memo reaches the Mac and is transcribed (or "no words")', async () => {
+    const end = Date.now() + 90_000; let it: any;
+    while (Date.now() < end) { it = (await api('/api/inbox')).items.find((i: any) => !before.has(i.id) && i.source === 'voice'); if (it && it.status === 'new') break; await sleep(1500); }
+    shot('15-memo-card'); say(`memo: status=${it?.status} text=${JSON.stringify(it?.text)} error=${it?.error} suggestion=${it?.suggestion}`);
+    if (!it || it.status !== 'new' || (!it.text && !/catch any words|hear any speech/.test(it.error ?? ''))) throw new Error(`memo ended as ${JSON.stringify(it)}`);
+    await api(`/api/inbox/${it.id}/act`, { action: 'dismiss' });
+  });
+  await toTaskList();
+  }
+
+  if (!ONLY || ONLY === 'inbox') {   // the thought inbox: two Haiku router calls, no agent runs
+  const { readFileSync } = await import('node:fs'); const { PORT, bindHost } = await import('../src/config.ts');
+  const TOKEN = readFileSync(new URL('../data/token', import.meta.url), 'utf8').trim();
+  const api = async (path: string, body?: unknown) => (await fetch(`http://${bindHost()}:${PORT}${path}`, { method: body ? 'POST' : 'GET',
+    headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })).json() as any;
+  const jot = async (text: string) => {
+    const field = screen().find(n => n.cls === 'android.widget.EditText')!; tapAt(field); await sleep(400);
+    typeText(text); await sleep(400); back(); await sleep(400); await tap(/^Add to inbox$/);
+  };
+  for (const i of (await api('/api/inbox')).items) if (/cube function|renew the domain/.test(i.text) && ['new', 'note'].includes(i.status)) await api(`/api/inbox/${i.id}/act`, { action: 'dismiss' });
+  await toTaskList();
+  await step('open the inbox', async () => { await tap(/^Inbox$/); await waitFor(/^Add to inbox$/); });
+  await step('a task-like thought is suggested for project-a', async () => {
+    await jot('add a cube function to the math utils');
+    await waitFor(/^Queue$/, 60_000); const it = (await api('/api/inbox')).items.find((i: any) => /cube function/.test(i.text) && i.status === 'new'); const sg = JSON.parse(it?.suggestion ?? '{}'); if (sg.decision !== 'new_task' || sg.project !== 'project-a') throw new Error(`suggested ${sg.decision} ${sg.project}`); shot('11-inbox-suggestion');
+  });
+  await step('queue it from the suggestion', async () => { await tap(/^Queue$/); await waitFor(/^Open task$/, 15_000); });
+  await step('a reminder is suggested as a note; keep it, then dismiss it', async () => {
+    await jot('remember to renew the domain next week');
+    await waitFor(/^Keep as note$/, 60_000); const it = (await api('/api/inbox')).items.find((i: any) => /renew the domain/.test(i.text) && i.status === 'new'); if (JSON.parse(it?.suggestion ?? '{}').decision !== 'note') throw new Error(`suggested ${it?.suggestion}`); shot('12-inbox-note');
+    await tap(/^Keep as note$/); await waitFor(/^Make it a task…$/, 15_000);
+    await tap(/^Dismiss$/); await sleep(1500);
+    if (texts().some(t => /renew the domain/.test(t))) throw new Error('the dismissed thought is still shown');
+  });
+  await step('project descriptions screen', async () => { await tap(/^Project descriptions$/); await waitFor(/Small JavaScript math utility/); shot('13-projects'); back(); });
+  const queued = (await api('/api/tasks')).tasks.filter((t: any) => t.status === 'queued' && /cube function/.test(t.prompt));
+  for (const t of queued) await api(`/api/tasks/${t.id}/discard`, {});
+  await toTaskList();
+  }
 } catch (e) { if (!results.some(r => r.startsWith('FAIL'))) results.push(`FAIL  before the first step: ${(e as Error).message}`); }
 console.log('\n' + results.join('\n'));
 console.log(`${results.filter(r => r.startsWith('PASS')).length}/${results.length} passed · screenshots in ${SHOTS}`);

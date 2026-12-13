@@ -24,7 +24,7 @@ function git(cwd: string, args: string[], extraEnv: Record<string, string> = {})
 export const repoOf = (t: Task) => `${PROJECTS_DIR}/${t.project}`;
 
 /** The project's own git identity if it has one, otherwise "DevOS". */
-function identityEnv(repo: string): Record<string, string> {
+export function identityEnv(repo: string): Record<string, string> {
   const name = run(repo, ['config', 'user.name']).out.trim(), email = run(repo, ['config', 'user.email']).out.trim();
   const n = name || 'DevOS', e = email || 'devos@localhost';
   return { GIT_AUTHOR_NAME: n, GIT_AUTHOR_EMAIL: e, GIT_COMMITTER_NAME: n, GIT_COMMITTER_EMAIL: e };

@@ -11,6 +11,8 @@ import { changes, merge, discard } from './review.ts';
 import { leaveCheck, approveLeave } from './leave.ts';
 import { addToken, notify, pushConfigured } from './push.ts';
 import { startQueued } from './agent.ts';
+import { addVoiceMemo, transcribe, geminiKey } from './voice.ts';
+import { addThought, editThought, act, route, listInbox, routerStats, projectsWithDescriptions, setProjectDescription } from './inbox.ts';
 import { eventsSince, lastEventId, subscribe } from './events.ts';
 
 const HEARTBEAT_MS = 5000;
@@ -35,7 +37,20 @@ export function makeServer(token: string) {
         const tid = String((await body(req)).task_id ?? '');   // optional: a task the notification opens when tapped
         return send(res, 200, { sent: await notify('DevOS', 'Test notification: push works.', /^[0-9a-f]{8}$/.test(tid) ? { task_id: tid } : {}, 'test') });
       }
-      if (req.method === 'GET' && url.pathname === '/api/projects') return send(res, 200, { projects: listProjects() });
+      if (req.method === 'GET' && url.pathname === '/api/projects') return send(res, 200, { projects: listProjects(), details: projectsWithDescriptions() });
+      const pm = url.pathname.match(/^\/api\/projects\/([\w.-]+)$/);
+      if (req.method === 'POST' && pm) { setProjectDescription(pm[1], String((await body(req)).description ?? '')); return send(res, 200, { details: projectsWithDescriptions() }); }
+      if (req.method === 'GET' && url.pathname === '/api/inbox') return send(res, 200, { items: listInbox(), stats: routerStats() });
+      if (req.method === 'POST' && url.pathname === '/api/inbox') return send(res, 200, { item: addThought(String((await body(req)).text ?? '')) });
+      if (req.method === 'POST' && url.pathname === '/api/inbox/voice') return send(res, 200, { item: addVoiceMemo(await raw(req, 12 << 20), String(url.searchParams.get('ext') ?? 'wav')) });
+      if (req.method === 'GET' && url.pathname === '/api/voice') return send(res, 200, { gemini_key: !!geminiKey() });
+      const im = url.pathname.match(/^\/api\/inbox\/([0-9a-f]{8})\/(act|route|transcribe|edit)$/);
+      if (req.method === 'POST' && im) {
+        if (im[2] === 'route') { void route(im[1]); return send(res, 200, { ok: true }); }
+        if (im[2] === 'edit') return send(res, 200, { item: editThought(im[1], String((await body(req)).text ?? '')) });
+        if (im[2] === 'transcribe') { void transcribe(im[1], true); return send(res, 200, { ok: true }); }   // a retry skips the silence check
+        return send(res, 200, { item: act(im[1], await body(req)) });
+      }
       if (req.method === 'GET' && url.pathname === '/api/tasks') return send(res, 200, { tasks: listTasks(), approvals: pendingApprovals(), last_event_id: lastEventId() });
       if (req.method === 'POST' && url.pathname === '/api/tasks') {
         const b = await body(req); return send(res, 201, { task: startTask(String(b.project ?? ''), String(b.prompt ?? ''), b.queue === true) });
@@ -86,6 +101,13 @@ export function makeServer(token: string) {
 
 function send(res: ServerResponse, status: number, data: unknown) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(JSON.stringify(data));
+}
+
+/** A binary upload (a voice memo), capped. */
+async function raw(req: IncomingMessage, max: number): Promise<Buffer> {
+  const parts: Buffer[] = []; let n = 0;
+  for await (const c of req) { n += c.length; if (n > max) throw new Error('upload too large'); parts.push(c as Buffer); }
+  return Buffer.concat(parts);
 }
 
 async function body(req: IncomingMessage): Promise<any> {

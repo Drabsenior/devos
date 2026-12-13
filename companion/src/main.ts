@@ -6,12 +6,14 @@ import { startWatchdog } from './agent.ts';
 import { startPowerMonitor, publish, setOnline } from './power.ts';
 import { canReachApi } from './net.ts';
 import { startPush } from './push.ts';
+import { startAudioCleanup } from './voice.ts';
 
 markInterrupted();
 console.log(`${new Date().toISOString()} DevOS companion starting (pid ${process.pid})`);
 startPowerMonitor();
 startWatchdog();
 startPush();
+startAudioCleanup();
 void canReachApi().then(ok => { setOnline(ok); publish(); });
 const tok = token();
 const server = makeServer(tok);

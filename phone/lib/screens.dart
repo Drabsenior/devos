@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'inbox_screen.dart';
 import 'store.dart';
 
 class PairScreen extends StatefulWidget {
@@ -83,6 +84,15 @@ class TasksScreen extends StatelessWidget {
     final waiting = store.pending();
     return Scaffold(
       appBar: AppBar(title: const Text('DevOS'), actions: [
+        IconButton(
+          tooltip: 'Inbox',
+          onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => InboxScreen(store: store))),
+          icon: Badge(
+            isLabelVisible: store.inboxWaiting > 0,
+            label: Text('${store.inboxWaiting}'),
+            child: const Icon(Icons.inbox_outlined),
+          ),
+        ),
         ConnectionChip(store: store),
         PopupMenuButton<String>(
           onSelected: (_) => store.unpair(),

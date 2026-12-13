@@ -22,7 +22,8 @@ Decisions come from the spike phase: `docs/adr/` (all 13 accepted 2026-12-13) an
 **Done when:** on the Android phone over mobile data, a task in `~/devos-spike-sandbox/project-a` starts, its output streams live, one permission request is approved from the phone, and the task finishes; locking the phone mid-task and coming back loses no events.
 
 **Status: done 2026-12-13** on a Galaxy A16 (Android 16) over Tailscale, with both devices on the same phone hotspot (reach over the internet was shown in spike 08). Two tasks from the phone: one approved write (`HELLO.md` in its own worktree, main checkout untouched); one 20 s command with the app closed meanwhile, fully caught up on reopening. Claude Code ran `sleep 20 && echo finished` without asking: read-only commands never reach the approval queue.
-**Carried forward:** a task's changes stay in its worktree; reviewing and merging them from the phone (ADR 0005) is not built yet, and finished worktrees are not cleaned up.
+**Review and merge (done 2026-12-13):** a finished task's leftover changes are committed to its branch; the phone shows the diff and whether it merges cleanly; Merge builds the merge commit with `merge-tree` + `commit-tree` (no checkout touched) and moves the base branch only by fast-forward, which git refuses over uncommitted user changes; Merge and Discard remove the task's worktree and branch. Checked by `companion/scripts/review-test.ts` (15/15) and on the phone. Clean merges don't need ADR 0005's merge worktree; it stays for the conflict case.
+**Not built yet:** resolving conflicts (ADR 0005's merge agent), dependency install in new worktrees, and the overlap warning before parallel tasks.
 
 ## Milestone 2: working while you're away
 - Companion as a LaunchAgent at login, with a full PATH and no projects in protected folders (ADR 0006).

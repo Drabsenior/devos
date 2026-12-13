@@ -7,6 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { CLAUDE_BIN, MODEL, PROJECTS_DIR, WORKTREES_DIR, agentEnv } from './config.ts';
 import { db, now, getTask, getApproval, updateTask, type Task, type Approval } from './db.ts';
 import { emit } from './events.ts';
+import { currentBranch, snapshot } from './review.ts';
 
 const id = () => randomBytes(4).toString('hex');
 const waiting = new Map<string, (r: PermissionResult) => void>();
@@ -20,11 +21,12 @@ export function startTask(project: string, prompt: string): Task {
   if (!listProjects().includes(project)) throw new Error(`unknown project: ${project}`);
   if (!prompt.trim()) throw new Error('empty prompt');
   const tid = id(); const branch = `devos/${tid}`; const worktree = `${WORKTREES_DIR}/${project}-${tid}`;
+  const base = currentBranch(`${PROJECTS_DIR}/${project}`);
   mkdirSync(WORKTREES_DIR, { recursive: true });
-  execFileSync('git', ['-C', `${PROJECTS_DIR}/${project}`, 'worktree', 'add', '-q', '-b', branch, worktree], { stdio: 'pipe' });
+  execFileSync('git', ['-C', `${PROJECTS_DIR}/${project}`, 'worktree', 'add', '-q', '-b', branch, worktree, base.commit], { stdio: 'pipe' });
   const t = now();
-  db.prepare('insert into tasks (id, project, prompt, status, branch, worktree, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(tid, project, prompt, 'running', branch, worktree, t, t);
+  db.prepare('insert into tasks (id, project, prompt, status, branch, worktree, base_branch, base_commit, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(tid, project, prompt, 'running', branch, worktree, base.branch, base.commit, t, t);
   const task = getTask(tid)!;
   emit(tid, 'task', task);
   void run(task);
@@ -56,6 +58,8 @@ async function run(task: Task) {
     emit(task.id, 'error', { message: (e as Error).message.slice(0, 500) });
     emit(task.id, 'task', updateTask(task.id, { status: 'failed', result: (e as Error).message.slice(0, 500) }));
   }
+  try { if (snapshot(getTask(task.id)!)) emit(task.id, 'snapshot', { branch: task.branch }); }
+  catch (e) { emit(task.id, 'error', { message: `couldn't commit the task's changes: ${(e as Error).message.slice(0, 300)}` }); }
 }
 
 /** Park the request in the approval queue and wait, as long as it takes, for the phone (spike 02: waits of 10+ min work). */

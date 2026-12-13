@@ -195,6 +195,23 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     return task['id'] as String;
   }
 
+  Future<Json> changes(String taskId) async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/tasks/$taskId/changes'), headers: _headers).timeout(const Duration(seconds: 30));
+    final j = jsonDecode(r.body) as Json;
+    if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
+    return j;
+  }
+
+  /// `action` is merge or discard. Returns the updated task.
+  Future<void> finish(String taskId, String action) async {
+    final r = await http.post(Uri.parse('${pairing!.base}/api/tasks/$taskId/$action'), headers: _headers).timeout(const Duration(seconds: 60));
+    final j = jsonDecode(r.body) as Json;
+    if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
+    final task = j['task'] as Json;
+    tasks[task['id'] as String] = task;
+    notifyListeners();
+  }
+
   Future<void> answer(String approvalId, String decision) async {
     final r = await http
         .post(Uri.parse('${pairing!.base}/api/approvals/$approvalId'), headers: _headers, body: jsonEncode({'decision': decision}))

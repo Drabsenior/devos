@@ -64,7 +64,11 @@ const _statusLabels = {
   'done': 'Done',
   'failed': 'Failed',
   'interrupted': 'Interrupted',
+  'merged': 'Merged',
+  'discarded': 'Discarded',
 };
+
+const _reviewable = {'done', 'failed', 'interrupted'};
 
 class TasksScreen extends StatelessWidget {
   const TasksScreen({super.key, required this.store});
@@ -135,6 +139,8 @@ Widget _statusIcon(String status) => switch (status) {
       'waiting_approval' => const Icon(Icons.front_hand, color: Colors.orange),
       'done' => const Icon(Icons.check_circle, color: Colors.green),
       'failed' => const Icon(Icons.error, color: Colors.red),
+      'merged' => const Icon(Icons.merge, color: Colors.green),
+      'discarded' => const Icon(Icons.delete_outline, color: Colors.grey),
       _ => const Icon(Icons.pause_circle),
     };
 
@@ -235,6 +241,18 @@ class TaskScreen extends StatelessWidget {
               ),
             ),
             for (final a in waiting) _ApprovalCard(store: store, approval: a),
+            if (t != null && _reviewable.contains(t['status']))
+              SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+                  child: FilledButton.icon(
+                    icon: const Icon(Icons.difference),
+                    label: const Text('Review changes'),
+                    onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => ChangesScreen(store: store, taskId: taskId))),
+                  ),
+                ),
+              ),
           ]),
         );
       },
@@ -264,6 +282,10 @@ class _Entry extends StatelessWidget {
       'result' => Text(d['ok'] == true ? '✔ Finished: ${d['text']}' : '✘ Failed: ${d['text']}',
           style: TextStyle(fontWeight: FontWeight.bold, color: d['ok'] == true ? Colors.green : Colors.red)),
       'error' => Text('Error: ${d['message']}', style: const TextStyle(color: Colors.red)),
+      'snapshot' => const Text('Saved the agent\'s changes to its branch', style: TextStyle(fontStyle: FontStyle.italic)),
+      'merged' => Text('⇢ Merged into ${d['base']} (${d['files']} file${d['files'] == 1 ? '' : 's'})',
+          style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green)),
+      'discarded' => const Text('Discarded: its copy and branch were removed', style: TextStyle(fontStyle: FontStyle.italic)),
       _ => Text('${e['kind']}', style: mono),
     };
     return Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: child);
@@ -316,5 +338,184 @@ class _ApprovalCardState extends State<_ApprovalCard> {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))));
       if (mounted) setState(() => _busy = false);
     }
+  }
+}
+
+/// What a finished task changed, and the Merge / Discard decision (ADR 0005).
+class ChangesScreen extends StatefulWidget {
+  const ChangesScreen({super.key, required this.store, required this.taskId});
+  final Store store;
+  final String taskId;
+
+  @override
+  State<ChangesScreen> createState() => _ChangesScreenState();
+}
+
+class _ChangesScreenState extends State<ChangesScreen> {
+  Json? _c;
+  String? _error;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() => _error = null);
+    try {
+      final c = await widget.store.changes(widget.taskId);
+      if (mounted) setState(() => _c = c);
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = _c;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Changes'), actions: [IconButton(onPressed: _load, icon: const Icon(Icons.refresh))]),
+      body: _error != null
+          ? Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(_error!, textAlign: TextAlign.center)))
+          : c == null
+              ? const Center(child: CircularProgressIndicator())
+              : Column(children: [
+                  _Summary(c: c),
+                  Expanded(
+                    child: ListView(children: [
+                      for (final f in (c['files'] as List).cast<Json>()) _FileDiff(f: f),
+                    ]),
+                  ),
+                  SafeArea(
+                    top: false,
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Row(children: [
+                        Expanded(
+                          child: OutlinedButton(onPressed: _busy ? null : () => _confirm('discard', c), child: const Text('Discard')),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: FilledButton(
+                            onPressed: _busy || !const {'fast-forward', 'clean'}.contains(c['merge']) ? null : () => _confirm('merge', c),
+                            child: Text(_busy ? 'Working…' : 'Merge'),
+                          ),
+                        ),
+                      ]),
+                    ),
+                  ),
+                ]),
+    );
+  }
+
+  Future<void> _confirm(String action, Json c) async {
+    final merge = action == 'merge';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(merge ? 'Merge into ${c['base']}?' : 'Discard these changes?'),
+        content: Text(merge
+            ? 'The changes go into ${c['base']} on your Mac. Then the task\'s copy and its branch ${c['branch']} are removed.'
+            : 'The task\'s copy and its branch ${c['branch']} are deleted. This can\'t be undone.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(merge ? 'Merge' : 'Discard')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      await widget.store.finish(widget.taskId, action);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(merge ? 'Merged into ${c['base']}' : 'Discarded')));
+      Navigator.of(context).pop();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(merge ? "Couldn't merge" : "Couldn't discard"),
+          content: Text(e.toString().replaceFirst('Exception: ', '')),
+          actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('OK'))],
+        ),
+      );
+    }
+  }
+}
+
+class _Summary extends StatelessWidget {
+  const _Summary({required this.c});
+  final Json c;
+
+  @override
+  Widget build(BuildContext context) {
+    final files = (c['files'] as List).cast<Json>();
+    final adds = files.fold<int>(0, (s, f) => s + ((f['additions'] as int?) ?? 0));
+    final dels = files.fold<int>(0, (s, f) => s + ((f['deletions'] as int?) ?? 0));
+    final base = c['base'];
+    final (IconData icon, Color color, String text) = switch (c['merge']) {
+      'fast-forward' || 'clean' => (Icons.check_circle, Colors.green, 'Merges cleanly into $base'),
+      'conflict' => (Icons.warning, Colors.orange,
+          'Conflicts with $base in ${(c['conflicts'] as List).join(', ')}. Resolving conflicts from the phone isn\'t built yet: resolve on the Mac, or discard.'),
+      _ => (Icons.info, Colors.grey, 'No changes. Nothing to merge.'),
+    };
+    return Card(
+      margin: const EdgeInsets.all(12),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Icon(icon, color: color, size: 20),
+            const SizedBox(width: 8),
+            Expanded(child: Text(text, style: const TextStyle(fontWeight: FontWeight.w600))),
+          ]),
+          const SizedBox(height: 6),
+          Text('${files.length} file${files.length == 1 ? '' : 's'} · +$adds −$dels · branch ${c['branch']}',
+              style: Theme.of(context).textTheme.bodySmall),
+        ]),
+      ),
+    );
+  }
+}
+
+class _FileDiff extends StatelessWidget {
+  const _FileDiff({required this.f});
+  final Json f;
+
+  static const _kinds = {'A': 'added', 'D': 'deleted', 'M': 'changed', 'R': 'renamed', 'C': 'copied', 'T': 'type changed'};
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final lines = (f['patch'] as String).isEmpty ? <String>[] : (f['patch'] as String).split('\n');
+    final adds = f['additions'], dels = f['deletions'];
+    return ExpansionTile(
+      initiallyExpanded: lines.length <= 60,
+      title: Text(f['path'] as String, style: const TextStyle(fontFamily: 'monospace', fontSize: 13)),
+      subtitle: Text('${_kinds[f['status']] ?? f['status']} · ${adds == null ? 'binary' : '+$adds −$dels'}'),
+      childrenPadding: const EdgeInsets.only(bottom: 8),
+      children: [
+        if (lines.isEmpty) const Padding(padding: EdgeInsets.all(12), child: Text('No text diff (binary or empty file).')),
+        for (final l in lines)
+          Container(
+            width: double.infinity,
+            color: l.startsWith('+')
+                ? (dark ? const Color(0xFF12361F) : const Color(0xFFE6FFEC))
+                : l.startsWith('-')
+                    ? (dark ? const Color(0xFF441A1E) : const Color(0xFFFFEBE9))
+                    : l.startsWith('@@')
+                        ? (dark ? const Color(0xFF1C2B41) : const Color(0xFFDDF4FF))
+                        : null,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
+            child: Text(l.isEmpty ? ' ' : l, style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5, height: 1.3)),
+          ),
+        if ((f['truncated_lines'] as int) > 0)
+          Padding(padding: const EdgeInsets.all(8), child: Text('… ${f['truncated_lines']} more lines not shown')),
+      ],
+    );
   }
 }

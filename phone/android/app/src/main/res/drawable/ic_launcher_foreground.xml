@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- DevOS mark: a terminal prompt ">_". Adaptive-icon grid is 108 units; keep the mark inside the central 66. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M37,39 L53,54 L37,69" android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF" android:strokeWidth="8" android:strokeLineCap="round" android:strokeLineJoin="round"/>
+    <path android:pathData="M59,69 L74,69" android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF" android:strokeWidth="8" android:strokeLineCap="round"/>
+</vector>

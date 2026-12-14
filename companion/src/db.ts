@@ -23,6 +23,20 @@ for (const c of ['base_branch', 'base_commit', 'merged_commit']) if (!cols.has(c
 if (!cols.has('allowed_rules')) db.exec('alter table tasks add column allowed_rules text');
 if (!cols.has('auto_run')) db.exec('alter table tasks add column auto_run integer not null default 0');   // in the "run before usage resets" list
 if (!cols.has('auto_started_at')) db.exec('alter table tasks add column auto_started_at text');            // started by itself (milestone 7)
+if (!cols.has('auto_when')) db.exec("alter table tasks add column auto_when text not null default 'leftover'");  // 'reset': as soon as the session resets
+if (!cols.has('auto_added_at')) db.exec('alter table tasks add column auto_added_at text');                 // when it went in the list (the order)
+
+// Conversations with Claude (chat.ts). Each belongs to a note (idea_id); created here so notes can count replies.
+db.exec(`
+create table if not exists chats (id text primary key, project text, title text not null, created_at text not null, updated_at text not null);
+create table if not exists chat_messages (id text primary key, chat_id text not null, role text not null, text text not null,
+  status text not null default 'done', error text, cost_usd real, at text not null);
+create index if not exists chat_messages_chat on chat_messages (chat_id, at);
+`);
+if (!(db.prepare('select * from pragma_table_info(?)').all('chat_messages') as { name: string }[]).some(c => c.name === 'looked'))
+  db.exec('alter table chat_messages add column looked text');   // code mode: the files an answer read (JSON list)
+
+if (!new Set((db.prepare('pragma table_info(chats)').all() as { name: string }[]).map(c => c.name)).has('idea_id')) db.exec('alter table chats add column idea_id text');
 const acols = new Set((db.prepare('pragma table_info(approvals)').all() as any[]).map(c => c.name));
 for (const c of ['suggested', 'reason']) if (!acols.has(c)) db.exec(`alter table approvals add column ${c} text`);
 if (!cols.has('resume_failures')) db.exec('alter table tasks add column resume_failures integer not null default 0');
@@ -31,7 +45,7 @@ for (const f of readdirSync(DATA)) if (f.startsWith('devos.sqlite')) chmodSync(`
 export type Task = { id: string; project: string; prompt: string; status: string; branch: string | null; worktree: string | null;
   session_id: string | null; result: string | null; cost_usd: number | null; created_at: string; updated_at: string;
   base_branch: string | null; base_commit: string | null; merged_commit: string | null; resume_failures: number; allowed_rules: string | null;
-  auto_run: number; auto_started_at: string | null };
+  auto_run: number; auto_started_at: string | null; auto_when: 'leftover' | 'reset'; auto_added_at: string | null };
 export type Approval = { id: string; task_id: string; tool: string; input: string; title: string; status: string;
   message: string | null; created_at: string; answered_at: string | null; suggested: string | null; reason: string | null };
 export type Event = { id: number; task_id: string | null; kind: string; data: unknown; at: string };

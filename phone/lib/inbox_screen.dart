@@ -8,6 +8,7 @@ import 'package:record/record.dart';
 
 import 'ideas_screen.dart';
 import 'screens.dart';
+import 'note_screen.dart' show showNote;
 import 'store.dart';
 
 /// Tasks a thought can be sent to as a follow-up (the companion's resumable statuses).
@@ -15,9 +16,13 @@ const _followable = {'done', 'failed', 'interrupted', 'needs_you', 'paused_offli
 
 /// Type or talk a note at the bottom of the Notes screen. DevOS files it by itself: nothing to pick first.
 class CaptureBar extends StatefulWidget {
-  const CaptureBar({super.key, required this.store, this.onSent});
+  const CaptureBar({super.key, required this.store, this.onSent, this.hint = 'Jot a note…', this.onText, this.onVoice});
   final Store store;
   final VoidCallback? onSent;
+  final String hint;
+  /// What sending does; a note by default.
+  final Future<void> Function(String text)? onText;
+  final Future<void> Function(List<int> wav)? onVoice;
 
   @override
   State<CaptureBar> createState() => _CaptureBarState();
@@ -25,6 +30,7 @@ class CaptureBar extends StatefulWidget {
 
 class _CaptureBarState extends State<CaptureBar> {
   final _text = TextEditingController();
+
   bool _sending = false;
   final _rec = AudioRecorder();
   DateTime? _recStart;
@@ -60,7 +66,8 @@ class _CaptureBarState extends State<CaptureBar> {
     if (!send || path == null) return;
     setState(() => _sending = true);
     try {
-      await widget.store.addVoiceMemo(await File(path).readAsBytes(), 'wav');
+      final wav = await File(path).readAsBytes();
+      await (widget.onVoice != null ? widget.onVoice!(wav) : widget.store.addVoiceMemo(wav, 'wav'));
       widget.onSent?.call();
     } catch (e) {
       if (mounted) showError(context, e);
@@ -77,7 +84,7 @@ class _CaptureBarState extends State<CaptureBar> {
     if (t.isEmpty || _sending) return;
     setState(() => _sending = true);
     try {
-      await widget.store.addThought(t);
+      await (widget.onText ?? widget.store.addThought)(t);
       _text.clear();
       widget.onSent?.call();
     } catch (e) {
@@ -124,18 +131,21 @@ class _CaptureBarState extends State<CaptureBar> {
                       controller: _text,
                       minLines: 1,
                       maxLines: 4,
+                      enabled: !_sending,
+                      keyboardType: TextInputType.text,   // wraps long lines; Enter sends
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => _add(),
                       textCapitalization: TextCapitalization.sentences,
-                      decoration: const InputDecoration(hintText: 'Jot a note…', border: OutlineInputBorder()),
+                      decoration: InputDecoration(hintText: widget.hint),
                     ),
                   ),
-                  const SizedBox(width: 4),
-                  IconButton(tooltip: 'Record a voice memo', onPressed: _sending ? null : _record, icon: const Icon(Icons.mic_none)),
-                  IconButton.filled(
-                    tooltip: 'Add note',
-                    onPressed: _sending ? null : _add,
+                  const SizedBox(width: 8),
+                  IconButton.filledTonal(
+                    tooltip: 'Record a voice memo',
+                    onPressed: _sending ? null : _record,
                     icon: _sending
                         ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                        : const Icon(Icons.send),
+                        : const Icon(Icons.mic_none),
                   ),
                 ],
               ),
@@ -171,6 +181,7 @@ class ThoughtCard extends StatefulWidget {
 
 class _ThoughtCardState extends State<ThoughtCard> {
   bool _busy = false;
+  bool _full = false;
 
   Future<void> _act(Json choice, {bool open = false}) async {
     setState(() => _busy = true);
@@ -256,7 +267,12 @@ class _ThoughtCardState extends State<ThoughtCard> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if ((item['text'] as String).isNotEmpty) Text(item['text'] as String, style: theme.textTheme.bodyLarge),
+            if ((item['text'] as String).isNotEmpty)
+              GestureDetector(   // long notes show 3 lines; tap to read all
+                onTap: () => setState(() => _full = !_full),
+                child: Text(item['text'] as String,
+                    style: theme.textTheme.bodyLarge, maxLines: _full ? null : 3, overflow: _full ? null : TextOverflow.ellipsis),
+              ),
             if ((item['text'] as String).isEmpty)
               Text('Voice memo', style: theme.textTheme.bodyLarge?.copyWith(fontStyle: FontStyle.italic)),
             if (item['transcript'] != null && item['transcript'] != item['text'])
@@ -531,7 +547,7 @@ class _ChooseSheetState extends State<_ChooseSheet> {
                   child: DropdownButton<String>(
                     isExpanded: true,
                     value: _ideaProject,
-                    items: [for (final p in store.allProjects) DropdownMenuItem(value: p, child: Text(p))],
+                    items: [for (final p in store.allProjects) DropdownMenuItem(value: p, child: Text(projectLabel(p)))],
                     onChanged: (v) => setState(() => _ideaProject = v),
                   ),
                 ),
@@ -624,19 +640,14 @@ class _FiledRow extends StatelessWidget {
           child: Text(
             n == null
                 ? 'Filed'
-                : 'Filed in ${n['project']}${n['project_by'] == 'ai' ? ' (guessed)' : ''} · '
+                : 'Filed in ${projectLabel(n['project'])}${n['project_by'] == 'ai' ? ' (guessed)' : ''} · '
                       '${urgencyLabels[n['urgency']]}${n['urgency_by'] == 'ai' ? ' (guessed)' : ''}',
             style: small,
           ),
         ),
         if (n != null)
           TextButton(
-            onPressed: () => showModalBottomSheet(
-              context: context,
-              isScrollControlled: true,
-              showDragHandle: true,
-              builder: (_) => IdeaSheet(store: store, id: ideaId!),
-            ),
+            onPressed: () => showNote(context, store, ideaId!),
             child: const Text('Change'),
           ),
       ],

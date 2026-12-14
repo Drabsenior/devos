@@ -81,7 +81,7 @@ class _TerminalsScreenState extends State<TerminalsScreen> {
           Expanded(
             child: DropdownButtonFormField<String?>(
               initialValue: _project,
-              decoration: const InputDecoration(labelText: 'Start in', border: OutlineInputBorder()),
+              decoration: const InputDecoration(labelText: 'Start in'),
               items: [
                 const DropdownMenuItem<String?>(value: null, child: Text('The sandbox folder')),
                 for (final p in projects) DropdownMenuItem<String?>(value: p, child: Text(p)),

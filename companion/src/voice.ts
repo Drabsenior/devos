@@ -59,13 +59,13 @@ const NO_SPEECH = 'NO_SPEECH';
 const MIME: Record<string, string> = { wav: 'audio/wav', m4a: 'audio/m4a', aac: 'audio/aac', ogg: 'audio/ogg', mp3: 'audio/mp3' };
 
 /** Save the memo and start transcribing it. Returns the new inbox item. */
-export function addVoiceMemo(audio: Buffer, ext: string) {
+export function addVoiceMemo(audio: Buffer, ext: string, ask = false) {
   if (!MIME[ext]) throw new Error(`unsupported audio type: ${ext}`);
   if (audio.length < 1000) throw new Error('the recording is empty');
   if (audio.length > MAX_BYTES) throw new Error('the recording is too long (about 6 minutes at most)');
   const id = randomBytes(4).toString('hex'); const at = now(); const file = `${id}.${ext}`;
   writeFileSync(`${AUDIO_DIR}${file}`, audio, { mode: 0o600 });
-  db.prepare('insert into inbox (id, text, source, status, audio, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?)').run(id, '', 'voice', 'transcribing', file, at, at);
+  db.prepare('insert into inbox (id, text, source, status, audio, ask, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?)').run(id, '', 'voice', 'transcribing', file, ask ? 1 : 0, at, at);
   emit(null, 'inbox', db.prepare('select * from inbox where id = ?').get(id));
   void transcribe(id);
   return db.prepare('select * from inbox where id = ?').get(id);
@@ -78,32 +78,38 @@ function set(id: string, f: Record<string, unknown>) {
 }
 
 /** Gemini generateContent with the audio inline. The project names go along as a vocabulary hint (ADR 0013). */
+/** Speech to text with Gemini: the words, or why there are none. Shared by voice memos and the chat. */
+export async function speechToText(audio: Buffer, ext: string, force = false): Promise<{ text: string; usd: number } | { error: string }> {
+  const key = geminiKey();
+  if (!key) return { error: 'No Gemini key on the Mac yet. Add it to the Keychain, then tap Try again.' };
+  if (!MIME[ext]) return { error: `unsupported audio type: ${ext}` };
+  const speech = force ? null : speechSeconds(audio);
+  if (speech !== null && speech < 0.3) return { error: "Didn't hear any speech: the recording is almost silent. Try again sends it anyway." };
+  const vocab = projectsWithDescriptions().map(p => p.name).join(', ');
+  const prompt = `Transcribe this voice memo from a software developer word for word, in the language spoken. `
+    + `Project names that may come up (only write one if it is actually said): ${vocab}. Output only the transcript, with no notes. If no words are spoken, output exactly ${NO_SPEECH}.`;
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
+    method: 'POST', headers: { 'x-goog-api-key': key, 'content-type': 'application/json' }, signal: AbortSignal.timeout(120_000),
+    body: JSON.stringify({ contents: [{ role: 'user', parts: [
+      { inlineData: { mimeType: MIME[ext], data: audio.toString('base64') } },
+      { text: prompt }] }], generationConfig: { temperature: 0 } }) });
+  const j = await r.json() as any;
+  if (!r.ok) throw new Error(`Gemini ${r.status}: ${j?.error?.message ?? 'error'}`.slice(0, 240));
+  const text = (j.candidates?.[0]?.content?.parts ?? []).map((p: any) => p.text ?? '').join('').trim();
+  if (!text || text.includes(NO_SPEECH)) return { error: "Didn't catch any words in this memo." };
+  // Cost estimate from Gemini's token counts at the paid list price (free tier: no charge). An estimate, not a bill.
+  const u = j.usageMetadata ?? {};
+  return { text, usd: ((u.promptTokenCount ?? 0) * PRICE.in + (u.candidatesTokenCount ?? 0) * PRICE.out) / 1e6 };
+}
+
 export async function transcribe(id: string, force = false) {
   const item = db.prepare('select * from inbox where id = ?').get(id) as { audio: string | null } | undefined;
   if (!item?.audio) return;
   set(id, { status: 'transcribing', error: null });
-  const key = geminiKey();
-  if (!key) return set(id, { status: 'new', error: 'No Gemini key on the Mac yet. Add it to the Keychain, then tap Try again.' });
   try {
-    const ext = item.audio.split('.').pop()!;
-    const audio = readFileSync(`${AUDIO_DIR}${item.audio}`);
-    const speech = force ? null : speechSeconds(audio);
-    if (speech !== null && speech < 0.3) return set(id, { status: 'new', error: "Didn't hear any speech: the recording is almost silent. Try again sends it anyway." });
-    const vocab = projectsWithDescriptions().map(p => p.name).join(', ');
-    const prompt = `Transcribe this voice memo from a software developer word for word, in the language spoken. `
-      + `Project names that may come up (only write one if it is actually said): ${vocab}. Output only the transcript, with no notes. If no words are spoken, output exactly ${NO_SPEECH}.`;
-    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
-      method: 'POST', headers: { 'x-goog-api-key': key, 'content-type': 'application/json' }, signal: AbortSignal.timeout(120_000),
-      body: JSON.stringify({ contents: [{ role: 'user', parts: [
-        { inlineData: { mimeType: MIME[ext], data: audio.toString('base64') } },
-        { text: prompt }] }], generationConfig: { temperature: 0 } }) });
-    const j = await r.json() as any;
-    if (!r.ok) throw new Error(`Gemini ${r.status}: ${j?.error?.message ?? 'error'}`.slice(0, 240));
-    const text = (j.candidates?.[0]?.content?.parts ?? []).map((p: any) => p.text ?? '').join('').trim();
-    if (!text || text.includes(NO_SPEECH)) return set(id, { status: 'new', error: "Didn't catch any words in this memo." });
-    // Cost estimate from Gemini's token counts at the paid list price (free tier: no charge). An estimate, not a bill.
-    const u = j.usageMetadata ?? {}; const est = ((u.promptTokenCount ?? 0) * PRICE.in + (u.candidatesTokenCount ?? 0) * PRICE.out) / 1e6;
-    set(id, { text, transcript: text, status: 'routing', gemini_usd: est });
+    const r = await speechToText(readFileSync(`${AUDIO_DIR}${item.audio}`), item.audio.split('.').pop()!, force);
+    if ('error' in r) return set(id, { status: 'new', error: r.error });
+    set(id, { text: r.text, transcript: r.text, status: 'routing', gemini_usd: r.usd });
     await route(id);
   } catch (e) {
     set(id, { status: 'new', error: `Couldn't transcribe: ${(e as Error).message}`.slice(0, 300) });

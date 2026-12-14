@@ -1,5 +1,7 @@
+import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 
+import 'home.dart';
 import 'push.dart';
 import 'screens.dart';
 import 'store.dart';
@@ -8,6 +10,7 @@ final navigatorKey = GlobalKey<NavigatorState>();
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);   // portrait only, whatever the phone's rotation
   final store = Store()..load();
   runApp(DevOSApp(store: store));
   Push(store, navigatorKey).init();
@@ -22,15 +25,42 @@ class DevOSApp extends StatelessWidget {
     return MaterialApp(
       navigatorKey: navigatorKey,
       title: 'DevOS',
-      theme: ThemeData(colorSchemeSeed: Colors.teal, useMaterial3: true),
-      darkTheme: ThemeData(colorSchemeSeed: Colors.teal, brightness: Brightness.dark, useMaterial3: true),
+      theme: roundedTheme(Brightness.light),
+      darkTheme: roundedTheme(Brightness.dark),
       home: ListenableBuilder(
         listenable: store,
         builder: (context, _) {
           if (!store.loaded) return const Scaffold(body: Center(child: CircularProgressIndicator()));
-          return store.pairing == null ? PairScreen(store: store) : TasksScreen(store: store);
+          return store.pairing == null ? PairScreen(store: store) : HomeScreen(store: store);
         },
       ),
     );
   }
+}
+
+/// Rounded corners everywhere: cards, fields, buttons, sheets, dialogs, menus, snack bars.
+ThemeData roundedTheme(Brightness b) {
+  final base = ThemeData(colorSchemeSeed: Colors.teal, brightness: b, useMaterial3: true);
+  RoundedRectangleBorder r(double x) => RoundedRectangleBorder(borderRadius: BorderRadius.circular(x));
+  return base.copyWith(
+    cardTheme: CardThemeData(shape: r(20), clipBehavior: Clip.antiAlias),
+    inputDecorationTheme: InputDecorationTheme(
+      filled: true,
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(28), borderSide: BorderSide.none),
+      enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(28), borderSide: BorderSide.none),
+      disabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(28), borderSide: BorderSide.none),
+      focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(28), borderSide: BorderSide(color: base.colorScheme.primary, width: 1.5)),
+      errorBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(28), borderSide: BorderSide(color: base.colorScheme.error)),
+      focusedErrorBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(28), borderSide: BorderSide(color: base.colorScheme.error, width: 1.5)),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+    ),
+    listTileTheme: ListTileThemeData(shape: r(16)),
+    dialogTheme: DialogThemeData(shape: r(28)),
+    bottomSheetTheme: const BottomSheetThemeData(shape: RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(28)))),
+    floatingActionButtonTheme: const FloatingActionButtonThemeData(shape: StadiumBorder()),
+    snackBarTheme: SnackBarThemeData(behavior: SnackBarBehavior.floating, shape: r(16)),
+    chipTheme: const ChipThemeData(shape: StadiumBorder()),
+    popupMenuTheme: PopupMenuThemeData(shape: r(16)),
+    expansionTileTheme: ExpansionTileThemeData(shape: r(16), collapsedShape: r(16)),
+  );
 }

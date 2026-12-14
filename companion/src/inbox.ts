@@ -20,10 +20,16 @@ db.exec(`
     suggestion text, error text, chosen text, agreed integer, task_id text, cost_usd real,
     created_at text not null, updated_at text not null);
 `);
-if (!new Set((db.prepare('pragma table_info(inbox)').all() as { name: string }[]).map(c => c.name)).has('idea_id')) db.exec('alter table inbox add column idea_id text');
+{
+  const ic = new Set((db.prepare('pragma table_info(inbox)').all() as { name: string }[]).map(c => c.name));
+  if (!ic.has('idea_id')) db.exec('alter table inbox add column idea_id text');
+  if (!ic.has('ask')) db.exec('alter table inbox add column ask integer not null default 0');   // "Ask Claude" when jotting
+  if (!ic.has('chat_id')) db.exec('alter table inbox add column chat_id text');                  // its conversation
+}
 
 export type InboxItem = { id: string; text: string; transcript?: string | null; clean?: string | null; source: string; status: string; suggestion: string | null; error: string | null;
-  chosen: string | null; agreed: number | null; task_id: string | null; idea_id?: string | null; cost_usd: number | null; created_at: string; updated_at: string };
+  chosen: string | null; agreed: number | null; task_id: string | null; idea_id?: string | null; cost_usd: number | null; created_at: string; updated_at: string;
+  ask?: number; chat_id?: string | null };
 type Suggestion = { decision: 'idea' | 'new_task' | 'follow_up' | 'new_project' | 'note'; project: string; task_id: string; title: string; confidence: number; reason: string; duplicate_of: string;
   urgency?: string };
 
@@ -79,6 +85,8 @@ Set urgency to how soon they should be reminded: "today" (a deadline today, some
 "week" (soon, this week, a bug or fix that matters), "month" (a normal feature or plan), "someday" ("would be nice", "maybe",
 "one day"). When unsure, "month".
 Set title to a short title (at most 8 words). Give confidence from 0 to 1 and a one-sentence reason.
+Set answer_now to true when the thought asks something they want answered or thought through ("what's the best way to…",
+"should I…?", "how would I…", "is it worth…", "help me figure out…"); false for a plain idea, plan, task or reminder.
 Use only what the thought says; don't invent details.
 
 When asked for clean_text: the thought is a transcript of the developer thinking out loud (filler, repeats, false starts,
@@ -88,7 +96,8 @@ misheard words). Rewrite it as what they meant, in their voice, ready for a codi
 - if they make several points, list them as short "- " lines;
 - if a part stays unclear, keep your best reading and put "(?)" right after it.
 Otherwise set clean_text to an empty string.`;
-const schema = { type: 'object', additionalProperties: false, required: ['decision', 'project', 'task_id', 'title', 'confidence', 'reason', 'duplicate_of', 'urgency', 'clean_text'], properties: {
+const schema = { type: 'object', additionalProperties: false, required: ['decision', 'project', 'task_id', 'title', 'confidence', 'reason', 'duplicate_of', 'urgency', 'clean_text', 'answer_now'], properties: {
+  answer_now: { type: 'boolean' },
   urgency: { type: 'string', enum: ['today', 'week', 'month', 'someday'] },
   decision: { type: 'string', enum: ['idea', 'new_task', 'follow_up', 'new_project', 'note'] }, project: { type: 'string' }, task_id: { type: 'string' },
   title: { type: 'string' }, confidence: { type: 'number' }, reason: { type: 'string' }, duplicate_of: { type: 'string' }, clean_text: { type: 'string' } } };
@@ -134,7 +143,13 @@ function check(s: Suggestion): Suggestion {
 }
 
 export async function route(id: string) {
-  const item = get(id); if (!item) return;
+  let item = get(id); if (!item) return;
+  // "Ask Claude": start answering at once, in parallel with filing; the conversation joins the note when it's filed.
+  if (item.ask && !item.chat_id && item.text.trim()) {
+    const { say } = await import('./chat.ts');
+    update(id, { chat_id: say(null, item.text, null, null).chat.id });
+    item = get(id)!;
+  }
   update(id, { status: 'routing', error: null });
   const clean = item.source === 'voice' && !!item.transcript && item.text === item.transcript;
   try {
@@ -146,7 +161,9 @@ export async function route(id: string) {
     if (!out) throw new Error(res?.is_error ? String(res.result ?? 'router error').slice(0, 200) : 'the router gave no answer');
     const { clean_text, ...suggestion } = out as Suggestion & { clean_text?: string };
     const text = clean && clean_text?.trim() ? clean_text.trim() : item.text;
-    const s = check(suggestion as Suggestion);
+    let s = check(suggestion as Suggestion);
+    if (item.ask && s.decision !== 'idea') s = check({ ...s, decision: 'idea' });   // they asked to talk it through: keep it as a note
+    const answerNow = !!(out as any).answer_now;
     update(id, { status: 'new', text, ...(clean && clean_text?.trim() ? { clean: text } : {}), suggestion: JSON.stringify(s), cost_usd: (item.cost_usd ?? 0) + (res.total_cost_usd ?? 0) });   // adds to transcription
     // A note is filed straight away, with DevOS's guess of project and urgency (marked as guessed; the developer can change
     // both later). A repeat of an open note is filed on its own and linked, so the developer can merge it or keep both.
@@ -156,16 +173,21 @@ export async function route(id: string) {
         urgency: ['today', 'week', 'month', 'someday'].includes(String(s.urgency)) ? s.urgency : 'month', inbox_id: id,
         by: { project: 'ai', urgency: 'ai' }, similar_to: s.duplicate_of || null });
       update(id, { status: 'filed', idea_id: note.id });
+      // The note's conversation: the one already started ("Ask Claude"), or an answer now if the note asks something.
+      const chat = await import('./chat.ts');
+      const cid = get(id)!.chat_id;
+      if (cid) chat.attachChat(cid, note.id);
+      else if (answerNow && !s.duplicate_of) chat.askNote(note.id);
     }
   } catch (e) {
     update(id, { status: 'new', error: `Couldn't sort this automatically: ${(e as Error).message}`.slice(0, 300) });
   }
 }
 
-export function addThought(text: string, source: 'typed' | 'voice' = 'typed'): InboxItem {
+export function addThought(text: string, source: 'typed' | 'voice' = 'typed', ask = false): InboxItem {
   const t = text.trim(); if (!t) throw new Error('empty thought'); if (t.length > 4000) throw new Error('thought too long');
   const id = randomBytes(4).toString('hex'); const at = now();
-  db.prepare('insert into inbox (id, text, source, status, created_at, updated_at) values (?, ?, ?, ?, ?, ?)').run(id, t, source, 'routing', at, at);
+  db.prepare('insert into inbox (id, text, source, status, ask, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?)').run(id, t, source, 'routing', ask ? 1 : 0, at, at);
   const item = get(id)!; emit(null, 'inbox', item);
   void route(id);
   return item;

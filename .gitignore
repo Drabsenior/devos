@@ -8,3 +8,4 @@ companion/data/
 # Firebase: project config for the phone app, and the companion's private key (kept in companion/data/)
 phone/android/app/google-services.json
 phone/ios/Runner/GoogleService-Info.plist
+companion/bin/

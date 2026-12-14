@@ -134,6 +134,23 @@ class _UsageScreenState extends State<UsageScreen> {
                     ),
                   Text(u['note'] as String? ?? '', style: small),
                   const Divider(height: 32),
+                  Text('Notify me', style: theme.textTheme.titleMedium),
+                  for (final (key, title, sub) in const [
+                    ('soon', 'Before a session or week ends', '30 min before your 5-hour session resets, a day before your week does'),
+                    ('limit', 'When I hit a limit', 'With the time it resets'),
+                    ('reset', 'When it resets', 'A new week, or a fresh session after one at least half used'),
+                    ('percent', 'At 70% and 90%', 'Of your session or week'),
+                  ])
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(title),
+                      subtitle: Text(sub),
+                      value: (u['notify'] as Json?)?[key] != false,
+                      onChanged: (v) => widget.store.setUsageNotify({key: v}).catchError((Object e) {
+                        if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+                      }),
+                    ),
+                  const Divider(height: 32),
                   Text('What DevOS used', style: theme.textTheme.titleMedium),
                   const SizedBox(height: 8),
                   _Spent(label: 'Today', s: u['today'] as Json),

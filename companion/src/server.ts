@@ -12,8 +12,10 @@ import { leaveCheck, approveLeave } from './leave.ts';
 import { addToken, notify, pushConfigured } from './push.ts';
 import { startQueued } from './agent.ts';
 import { autoStatus, setAutoSettings, setAutoRun } from './autorun.ts';
-import { addVoiceMemo, transcribe, geminiKey } from './voice.ts';
-import { usageStatus, poll as pollUsage } from './usage.ts';
+import { promptProjects, promptsOf } from './prompts.ts';
+import { chatView, deleteChat, keepAsNote, listChats, say, setChatProject, noteSay, askNote } from './chat.ts';
+import { addVoiceMemo, transcribe, geminiKey, speechToText } from './voice.ts';
+import { usageStatus, poll as pollUsage, setNotifySettings } from './usage.ts';
 import { addThought, editThought, act, route, listInbox, routerStats, projectsWithDescriptions, setProjectDescription } from './inbox.ts';
 import { eventsSince, lastEventId, subscribe } from './events.ts';
 import { listIdeas, createIdea, updateIdea, ideaToTask, addIdeaProject, checkReminders, mergeIdea, GENERAL } from './ideas.ts';
@@ -56,13 +58,47 @@ export function makeServer(token: string) {
       if (req.method === 'POST' && pm) { setProjectDescription(pm[1], String((await body(req)).description ?? '')); return send(res, 200, { details: projectsWithDescriptions() }); }
       if (req.method === 'GET' && url.pathname === '/api/usage') return send(res, 200, usageStatus());
       if (req.method === 'POST' && url.pathname === '/api/usage/refresh') { await pollUsage(); return send(res, 200, usageStatus()); }
+      if (req.method === 'POST' && url.pathname === '/api/usage/notify') return send(res, 200, setNotifySettings(await body(req)));
       if (req.method === 'GET' && url.pathname === '/api/ideas') return send(res, 200, { ideas: listIdeas(), projects: projectsWithDescriptions() });
       if (req.method === 'POST' && url.pathname === '/api/ideas') { const b = await body(req);
         return send(res, 200, { idea: createIdea({ project: String(b.project || GENERAL), text: String(b.text ?? ''), urgency: b.urgency ?? 'month' }) }); }
       if (req.method === 'POST' && url.pathname === '/api/ideas/check') return send(res, 200, { due: await checkReminders() });
+      // A note's conversation: talk (typed or spoken), or have Claude answer the note itself.
+      const nm = url.pathname.match(/^\/api\/ideas\/([0-9a-f]{8})\/(say|voice|ask)$/);
+      if (nm && req.method === 'POST' && nm[2] === 'say') { const b = await body(req); return send(res, 200, noteSay(nm[1], String(b.text ?? ''), b.code === true)); }
+      if (nm && req.method === 'POST' && nm[2] === 'ask') return send(res, 200, askNote(nm[1], (await body(req)).code === true));
+      if (nm && req.method === 'POST' && nm[2] === 'voice') {
+        const r = await speechToText(await raw(req, 12 << 20), String(url.searchParams.get('ext') ?? 'wav'));
+        return 'error' in r ? send(res, 422, { error: r.error }) : send(res, 200, noteSay(nm[1], r.text, url.searchParams.get('code') === '1'));
+      }
       const dm = url.pathname.match(/^\/api\/ideas\/([0-9a-f]{8})(\/task|\/merge)?$/);
       if (dm && req.method === 'POST' && dm[2] === '/merge') { const b = await body(req); return send(res, 200, { idea: mergeIdea(dm[1], String(b.into ?? '')) }); }
-      if (dm && req.method === 'POST' && dm[2]) { const b = await body(req); return send(res, 200, ideaToTask(dm[1], !!b.queue, !!b.auto)); }
+      if (dm && req.method === 'POST' && dm[2]) { const b = await body(req); return send(res, 200, ideaToTask(dm[1], !!b.queue, !!b.auto, b.when === 'reset' ? 'reset' : 'leftover')); }
+      if (req.method === 'POST' && url.pathname === '/api/transcribe') {   // words only: a spoken task goes into the field for you to check
+        const r = await speechToText(await raw(req, 12 << 20), String(url.searchParams.get('ext') ?? 'wav'));
+        return 'error' in r ? send(res, 422, { error: r.error }) : send(res, 200, { text: r.text });
+      }
+      const cm = url.pathname.match(/^\/api\/chats(?:\/([0-9a-f]{8}))?(?:\/(say|voice|keep|project|delete))?$/);
+      if (cm) {
+        const [, cid, op] = cm;
+        if (req.method === 'GET' && !cid) return send(res, 200, { chats: listChats() });
+        if (req.method === 'GET' && cid && !op) return send(res, 200, chatView(cid));
+        if (req.method === 'POST' && (op === 'say' || (!cid && !op))) {
+          const b = await body(req); return send(res, 200, say(cid ?? null, String(b.text ?? ''), b.project ? String(b.project) : null));
+        }
+        if (req.method === 'POST' && op === 'voice') {   // talk instead of typing: the words become your message
+          const r = await speechToText(await raw(req, 12 << 20), String(url.searchParams.get('ext') ?? 'wav'));
+          if ('error' in r) return send(res, 422, { error: r.error });
+          return send(res, 200, say(cid ?? null, r.text, url.searchParams.get('project')));
+        }
+        if (req.method === 'POST' && cid && op === 'keep') return send(res, 200, await keepAsNote(cid, (await body(req)).message_id ?? null));
+        if (req.method === 'POST' && cid && op === 'project') return send(res, 200, { chat: setChatProject(cid, (await body(req)).project ?? null) });
+        if (req.method === 'POST' && cid && op === 'delete') { deleteChat(cid); return send(res, 200, { ok: true }); }
+      }
+      if (req.method === 'GET' && url.pathname === '/api/prompts') {
+        const p = url.searchParams.get('project');
+        return send(res, 200, p ? { prompts: promptsOf(p) } : { projects: promptProjects() });
+      }
       if (url.pathname === '/api/autorun') {
         if (req.method === 'GET') return send(res, 200, autoStatus());
         if (req.method === 'POST') return send(res, 200, setAutoSettings(await body(req)));
@@ -89,8 +125,8 @@ export function makeServer(token: string) {
       const tf = req.method === 'GET' ? TERM_FILES[url.pathname] : undefined;
       if (tf) { res.writeHead(200, { 'content-type': tf[1], 'cache-control': 'no-store' }).end(readFileSync(tf[0])); return; }
       if (req.method === 'GET' && url.pathname === '/api/inbox') return send(res, 200, { items: listInbox(), stats: routerStats() });
-      if (req.method === 'POST' && url.pathname === '/api/inbox') return send(res, 200, { item: addThought(String((await body(req)).text ?? '')) });
-      if (req.method === 'POST' && url.pathname === '/api/inbox/voice') return send(res, 200, { item: addVoiceMemo(await raw(req, 12 << 20), String(url.searchParams.get('ext') ?? 'wav')) });
+      if (req.method === 'POST' && url.pathname === '/api/inbox') { const b = await body(req); return send(res, 200, { item: addThought(String(b.text ?? ''), 'typed', b.ask === true) }); }
+      if (req.method === 'POST' && url.pathname === '/api/inbox/voice') return send(res, 200, { item: addVoiceMemo(await raw(req, 12 << 20), String(url.searchParams.get('ext') ?? 'wav'), url.searchParams.get('ask') === '1') });
       if (req.method === 'GET' && url.pathname === '/api/voice') return send(res, 200, { gemini_key: !!geminiKey() });
       const im = url.pathname.match(/^\/api\/inbox\/([0-9a-f]{8})\/(act|route|transcribe|edit)$/);
       if (req.method === 'POST' && im) {
@@ -113,7 +149,7 @@ export function makeServer(token: string) {
       if (tm && req.method === 'POST' && tm[2] === 'discard') return send(res, 200, { task: await discard(tm[1]) });
       if (tm && req.method === 'POST' && tm[2] === 'resume') { const b = await body(req); return send(res, 200, { task: resume(tm[1], b.message ? String(b.message) : 'continue') }); }
       if (tm && req.method === 'POST' && tm[2] === 'start') return send(res, 200, { task: startQueued(tm[1], []) });
-      if (tm && req.method === 'POST' && tm[2] === 'autorun') { const b = await body(req); return send(res, 200, { task: setAutoRun(tm[1], !!b.on) }); }
+      if (tm && req.method === 'POST' && tm[2] === 'autorun') { const b = await body(req); return send(res, 200, { task: setAutoRun(tm[1], !!b.on, b.when === 'reset' ? 'reset' : 'leftover') }); }
       if (tm && req.method === 'POST' && tm[2] === 'stop') { stop(tm[1]); return send(res, 200, { ok: true }); }
       if (tm && req.method === 'POST' && tm[2] === 'keep-waiting') { keepWaiting(tm[1]); return send(res, 200, { ok: true }); }
       const m = url.pathname.match(/^\/api\/approvals\/([0-9a-f]+)$/);

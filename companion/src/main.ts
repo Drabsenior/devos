@@ -1,5 +1,6 @@
 // DevOS companion. Starts the phone server on the Tailscale address once the interface has it, retrying until then.
-import { PORT, bindHost, token } from './config.ts';
+import { PORT, bindHost, embeddedTailnet, token } from './config.ts';
+import { startTailnet } from './tailnet.ts';
 import { markInterrupted } from './db.ts';
 import { makeServer } from './server.ts';
 import { startWatchdog } from './agent.ts';
@@ -11,6 +12,7 @@ import { startUsage } from './usage.ts';
 import { startTerminals } from './terminal.ts';
 import { startIdeas } from './ideas.ts';
 import { startAutorun } from './autorun.ts';
+import { startPrompts } from './prompts.ts';
 
 markInterrupted();
 console.log(`${new Date().toISOString()} DevOS companion starting (pid ${process.pid})`);
@@ -22,6 +24,7 @@ startUsage();
 startTerminals();
 startIdeas();
 startAutorun();
+startPrompts();
 void canReachApi().then(ok => { setOnline(ok); publish(); });
 const tok = token();
 const server = makeServer(tok);
@@ -29,14 +32,16 @@ const server = makeServer(tok);
 function listen() {
   const host = bindHost();
   if (!host) { console.log('waiting for Tailscale (no 100.x address yet); retrying in 5 s'); setTimeout(listen, 5000); return; }
+  const builtIn = embeddedTailnet();
   server.once('error', (e: NodeJS.ErrnoException) => {
     if (e.code === 'EADDRNOTAVAIL') { console.log(`${host} not ready yet; retrying in 5 s`); setTimeout(listen, 5000); return; }
     throw e;
   });
   server.listen(PORT, host, () => {
-    console.log(`DevOS companion listening on http://${host}:${PORT}`);
+    console.log(`DevOS companion listening on http://${host}:${PORT}${builtIn ? ' (the phone reaches it through built-in Tailscale)' : ''}`);
+    if (builtIn) startTailnet(publish);
     // Only show the token on a terminal: under launchd stdout is a log file (`npm run -s pair` prints it).
-    if (process.stdout.isTTY) console.log(`Pair the phone with:  devos://pair?host=${host}&port=${PORT}&token=${tok}`);
+    if (process.stdout.isTTY && !builtIn) console.log(`Pair the phone with:  devos://pair?host=${host}&port=${PORT}&token=${tok}`);
     else console.log('Pairing link: run `npm run -s pair` in companion/');
   });
 }

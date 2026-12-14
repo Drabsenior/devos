@@ -15,6 +15,9 @@ db.exec(`
     window text not null, utilization real not null, resets_at text);
   create table if not exists usage_alerts (window text not null, resets_at text not null, threshold integer not null,
     at text not null, primary key (window, resets_at, threshold));
+  create table if not exists usage_notices (window text not null, resets_at text not null, kind text not null,
+    at text not null, primary key (window, resets_at, kind));
+  create table if not exists settings (key text primary key, value text not null);
 `);
 const tcols = new Set((db.prepare('pragma table_info(tasks)').all() as any[]).map(c => c.name));
 if (!tcols.has('tokens')) db.exec('alter table tasks add column tokens text');   // {model: {in, out, cache_read, cache_write}}, summed over runs
@@ -38,6 +41,9 @@ export function onRateLimitEvent(info: any) {
   const iso = (s?: number) => (s ? new Date(s * 1000).toISOString() : null);
   if (uw) for (const [w, v] of Object.entries(uw)) { if (typeof v?.utilization === 'number') record('task', w, v.utilization * 100, iso(v.resetsAt)); }
   else if (info?.rateLimitType && typeof info.utilization === 'number') record('task', info.rateLimitType, info.utilization * (info.utilization <= 1 ? 100 : 1), iso(info.resetsAt));
+  // Refused: that window is used up, whatever the last reading said (so nothing restarts into the same wall).
+  if (info?.status === 'rejected' && info.rateLimitType && !(uw && typeof uw[info.rateLimitType]?.utilization === 'number') && typeof info.utilization !== 'number')
+    record('task', info.rateLimitType, 100, iso(info.resetsAt));
   publish();
 }
 
@@ -111,12 +117,65 @@ export function usageStatus() {
   const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
   const top = (db.prepare("select id, project, prompt, status, cost_usd, tokens, updated_at from tasks where updated_at >= ? and cost_usd is not null order by cost_usd desc limit 8")
     .all(new Date(Date.now() - 7 * 86_400_000).toISOString()) as any[]).map(r => ({ ...r, tokens: r.tokens ? JSON.parse(r.tokens) : null }));
-  return { windows, poll_error: pollError, today: spent(midnight.toISOString()), week: spent(new Date(Date.now() - 7 * 86_400_000).toISOString()), top_tasks: top,
+  return { windows, poll_error: pollError, notify: notifySettings(), today: spent(midnight.toISOString()), week: spent(new Date(Date.now() - 7 * 86_400_000).toISOString()), top_tasks: top,
     note: 'Percentages are your whole Claude plan (this Mac, your other devices and claude.ai), not just DevOS. Dollar figures are estimates at API prices; a subscription is not billed per token.' };
+}
+
+// ---- Notifications about the windows themselves (asked 2026-12-14): a session or week about to reset, the limit
+// reached, and the reset. Each at most once per window; each can be switched off on the phone. "Session" is the
+// 5-hour window, as claude.ai calls it.
+export type NotifySettings = { percent: boolean; soon: boolean; limit: boolean; reset: boolean };
+const NOTIFY_DEFAULTS: NotifySettings = { percent: true, soon: true, limit: true, reset: true };
+const SOON_MS: Record<string, number> = { five_hour: Number(process.env.DEVOS_SESSION_SOON_MIN ?? 30) * 60_000, seven_day: 24 * 3_600_000 };
+const NAME: Record<string, string> = { five_hour: 'session', seven_day: 'week' };
+
+export function notifySettings(): NotifySettings {
+  const r = db.prepare("select value from settings where key = 'usage_notify'").get() as { value: string } | undefined;
+  return { ...NOTIFY_DEFAULTS, ...(r ? JSON.parse(r.value) : {}) };
+}
+export function setNotifySettings(b: Record<string, unknown>) {
+  const s = notifySettings();
+  for (const k of Object.keys(NOTIFY_DEFAULTS) as (keyof NotifySettings)[]) if (typeof b[k] === 'boolean') s[k] = b[k] as boolean;
+  db.prepare("insert into settings (key, value) values ('usage_notify', ?) on conflict(key) do update set value = excluded.value").run(JSON.stringify(s));
+  return usageStatus();
+}
+
+const clock = (iso: string) => { const t = new Date(iso); return `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`; };
+const inWords = (ms: number) => { const m = Math.max(1, Math.round(ms / 60_000)); return m >= 120 ? `${Math.round(m / 60)} h` : `${m} min`; };
+
+/** The latest reading of a window, before any reset hides its number. */
+const lastReading = (w: string) => db.prepare('select * from usage_readings where window = ? order by id desc limit 1').get(w) as Reading | undefined;
+
+function once(window: string, resets_at: string, kind: string) {
+  return db.prepare('insert or ignore into usage_notices (window, resets_at, kind, at) values (?, ?, ?, ?)').run(window, resets_at, kind, now()).changes > 0;
+}
+
+/** What to say now, if anything: called every minute and after every reading. Returns the notices sent. */
+export function windowNotices(nowMs = Date.now(), send = (title: string, body: string, window: string) =>
+  void notify(title, body, { screen: 'usage' }, `usage-${window}`).catch(() => {})): string[] {
+  const s = notifySettings(); const sent: string[] = [];
+  for (const w of ['five_hour', 'seven_day']) {
+    const r = lastReading(w); if (!r?.resets_at) continue;
+    const reset = Date.parse(r.resets_at), left = reset - nowMs, name = NAME[w];
+    const say = (kind: string, title: string, body: string) => { if (once(w, r.resets_at!, kind)) { send(title, body, w); sent.push(`${w}:${kind}`); } };
+    if (left > 0) {
+      if (s.limit && r.utilization >= 99.5)
+        say('limit', `Claude ${name} limit reached`, `Your ${name === 'week' ? 'weekly limit' : '5-hour session'} is used up. It resets at ${clock(r.resets_at)} (in ${inWords(left)}).`);
+      else if (s.soon && left <= SOON_MS[w] && r.utilization > 0 && r.utilization < 99.5)
+        say('soon', `Claude ${name} ends in ${inWords(left)}`, w === 'seven_day'
+          ? `Your week resets at ${clock(r.resets_at)} with ${Math.round(100 - r.utilization)}% unused. Queued work in Automatic runs can use it.`
+          : `Your 5-hour session resets at ${clock(r.resets_at)} with ${Math.round(100 - r.utilization)}% unused.`);
+    } else if (s.reset && -left < 6 * 3_600_000 && (w === 'seven_day' || r.utilization >= 50)) {
+      // A fresh window. For the session, only worth a push when the old one was at least half used.
+      say('reset', `Claude ${name} reset`, w === 'seven_day' ? 'A new week of Claude usage has started.' : 'A fresh 5-hour session is available.');
+    }
+  }
+  return sent;
 }
 
 /** Push a warning once per window per threshold (ADR 0004 decision 5: overage is off, so warn early). */
 function warn(s: ReturnType<typeof usageStatus>) {
+  if (!notifySettings().percent) return;
   for (const w of s.windows) {
     if (!w || w.utilization === null || !w.resets_at || !['five_hour', 'seven_day'].includes(w.window)) continue;
     for (const th of THRESHOLDS) {
@@ -125,7 +184,7 @@ function warn(s: ReturnType<typeof usageStatus>) {
       if (!r.changes) continue;
       const mins = Math.max(0, Math.round((Date.parse(w.resets_at) - Date.now()) / 60_000));
       const left = mins >= 120 ? `${Math.round(mins / 60)} h` : `${mins} min`;
-      void notify('DevOS', `Claude usage: ${w.label} at ${Math.round(w.utilization)}%, resets in ${left}`, {}, `usage-${w.window}`).catch(() => {});
+      void notify('DevOS', `Claude usage: ${w.label} at ${Math.round(w.utilization)}%, resets in ${left}`, { screen: 'usage' }, `usage-${w.window}`).catch(() => {});
     }
   }
 }
@@ -143,5 +202,5 @@ function publish() {
 export function startUsage() {
   void poll();
   setInterval(() => void poll(), POLL_MS).unref();
-  setInterval(publish, 60_000).unref();   // ages and resets move even when no reading arrives
+  setInterval(() => { publish(); windowNotices(); }, 60_000).unref();   // ages and resets move even when no reading arrives
 }

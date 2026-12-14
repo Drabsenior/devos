@@ -7,7 +7,7 @@ const scratch = process.argv[2]; if (!scratch) throw new Error('scratch dir requ
 rmSync(scratch, { recursive: true, force: true }); mkdirSync(scratch, { recursive: true });
 process.env.DEVOS_DATA = `${scratch}/data/`;
 const { db, now } = await import('../src/db.ts');
-const { onRateLimitEvent, addTaskTokens, usageStatus } = await import('../src/usage.ts');
+const { onRateLimitEvent, addTaskTokens, usageStatus, windowNotices, setNotifySettings } = await import('../src/usage.ts');
 
 const checks: string[] = []; const check = (n: string, ok: boolean, d = '') => checks.push(`${ok ? 'PASS' : 'FAIL'}  ${n}${d ? ` (${d})` : ''}`);
 const win = (w: string) => usageStatus().windows.find(x => x!.window === w)!;
@@ -46,6 +46,26 @@ const tok = JSON.parse((db.prepare('select tokens from tasks where id = ?').get(
 check('task tokens add up over runs', tok.in === 150 && tok.out === 15 && tok.cache_read === 4000 && tok.cache_write === 4000, JSON.stringify(tok));
 const s = usageStatus();
 check('spend summary counts the task', s.today.tasks === 1 && s.top_tasks[0]?.id === 't0000001');
+
+// Notifications about the windows themselves: ending soon, limit reached, reset; each once, each can be switched off.
+db.exec('delete from usage_readings; delete from usage_notices;');
+const pushed: string[] = []; const send = (title: string, body: string) => { pushed.push(`${title}: ${body}`); };
+const T0 = Date.now(); const at = (min: number) => new Date(T0 + min * 60_000).toISOString();
+reading('poll', 'five_hour', 40, at(90)); reading('poll', 'seven_day', 50, at(3 * 24 * 60));
+check('nothing to say mid-session', windowNotices(T0, send).length === 0);
+check('30 min before the session resets: "ends in"', windowNotices(T0 + 65 * 60_000, send).join() === 'five_hour:soon' && /session ends in 25 min/.test(pushed.at(-1)!), pushed.at(-1));
+check('…only once', windowNotices(T0 + 70 * 60_000, send).length === 0);
+check('a session that ended under half used resets quietly', windowNotices(T0 + 95 * 60_000, send).length === 0);
+reading('poll', 'five_hour', 100, at(300));
+check('the limit reached is said once, with the reset time', windowNotices(T0 + 100 * 60_000, send).join() === 'five_hour:limit' && /limit reached/.test(pushed.at(-1)!) && windowNotices(T0 + 101 * 60_000, send).length === 0, pushed.at(-1));
+check('…and its reset too ("a fresh session")', windowNotices(T0 + 301 * 60_000, send).join() === 'five_hour:reset' && /reset/.test(pushed.at(-1)!), pushed.at(-1));
+check('a day before the week resets: "ends in", with what is unused', windowNotices(T0 + 2 * 24 * 60 * 60_000 + 60_000, send).includes('seven_day:soon') && /50% unused/.test(pushed.at(-1)!), pushed.at(-1));
+check('the new week is announced', windowNotices(T0 + 3 * 24 * 60 * 60_000 + 60_000, send).includes('seven_day:reset'));
+db.exec('delete from usage_readings; delete from usage_notices;');
+setNotifySettings({ soon: false, limit: false, reset: false });
+reading('poll', 'five_hour', 100, at(20));
+check('switched off: nothing', windowNotices(T0, send).length === 0);
+check('the switches are in the usage status', JSON.stringify(usageStatus().notify) === JSON.stringify({ percent: true, soon: false, limit: false, reset: false }));
 
 console.log(`${checks.join('\n')}\n${checks.filter(c => c.startsWith('PASS')).length}/${checks.length} passed`);
 process.exit(0);

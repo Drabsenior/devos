@@ -40,9 +40,15 @@ export function tailscaleAddress(): string | null {
   return null;
 }
 
-/** Host to bind: DEVOS_HOST (127.0.0.1 or a 100.x address) or the Tailscale address. Never 0.0.0.0 (ADR 0010). */
+/** The companion's own Tailscale machine (ADR 0014): built by `npm run build:tailnet`. */
+export const TAILNET_BIN = new URL('../bin/devos-tailnet', import.meta.url).pathname;
+/** Built-in Tailscale is used when its helper is built, unless DEVOS_HOST picks an address (tests, the old setup). */
+export const embeddedTailnet = () => process.env.DEVOS_HOST === undefined && existsSync(TAILNET_BIN);
+
+/** Host to bind: DEVOS_HOST (127.0.0.1 or a 100.x address); 127.0.0.1 with built-in Tailscale (its helper forwards
+ *  tailnet connections here); otherwise the Tailscale app's address. Never 0.0.0.0 (ADR 0010). */
 export function bindHost(): string | null {
-  const h = process.env.DEVOS_HOST ?? tailscaleAddress();
+  const h = process.env.DEVOS_HOST ?? (embeddedTailnet() ? '127.0.0.1' : tailscaleAddress());
   if (h && !/^(127\.0\.0\.1|100\.\d+\.\d+\.\d+)$/.test(h)) throw new Error(`refusing to bind ${h}: use 127.0.0.1 or the Tailscale address`);
   return h;
 }

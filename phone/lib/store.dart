@@ -50,6 +50,9 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   /// Claude plan usage and what DevOS spent (milestone 4).
   Json? usage;
   Json? autorun;   // automatic runs: settings, the list, and whether one may start now
+  List<Json>? promptProjects;   // Claude Code prompts on the Mac, one row per project folder
+  final Map<String, Json> chats = {};              // quick chats with Claude, by id
+  final Map<String, List<Json>> chatMessages = {}; // their messages, oldest first (loaded when a chat is opened)
   int lastId = 0;
 
   /// The Mac's power, keep-awake, away mode and network (from `mac` events).
@@ -161,13 +164,12 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       notifyListeners();
       refreshProjects();
       _sendPushToken();
-      refreshUsage().catchError((_) {});
-      refreshIdeas().catchError((_) {});
-      refreshInbox().catchError((_) {});
-      refreshAutorun().catchError((_) {});
     }, onError: lost);
     _sub = ch.stream.listen(_onMessage, onDone: lost, onError: lost);
   }
+
+  /// Try to reach the Mac again now (the status dialog's "Try again").
+  void reconnect() => _connect();
 
   void _tick() {
     if (pairing == null) return;
@@ -186,10 +188,29 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     _lastMsg = DateTime.now();
     final m = jsonDecode(raw as String) as Json;
     if (m['type'] == 'event') _apply(m['event'] as Json);
+    // The replay of missed events is done: now ask for the current state, so an old replayed event (a note deleted
+    // since, say) can't bring anything back.
+    if (m['type'] == 'caught_up') {
+      refreshUsage().catchError((_) {});
+      refreshIdeas().catchError((_) {});
+      refreshInbox().catchError((_) {});
+      refreshAutorun().catchError((_) {});
+      refreshPrompts().catchError((_) {});
+      refreshChats().catchError((_) {});
+    }
     notifyListeners();
   }
 
   void _apply(Json e) {
+    if (e['kind'] == 'chat_delta') {   // a reply being written: not stored on the Mac, so no id
+      final d = e['data'] as Json;
+      final m = chatMessages[d['chat_id']]?.where((x) => x['id'] == d['id']).firstOrNull;
+      if (m != null && m['status'] == 'writing') {
+        m['text'] = d['text'];
+        m['doing'] = d['doing'];   // "Reading src/fees.js" while it looks in the code
+      }
+      return;
+    }
     final id = e['id'] as int;
     if (id <= lastId) return; // already seen (replay overlaps live events)
     lastId = id;
@@ -200,8 +221,16 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
         usage = data as Json;
       case 'autorun':
         autorun = data as Json;
+      case 'prompts':
+        promptProjects = List<Json>.from((data as Json)['projects'] as List);
+      case 'chat':
+        _applyChat(data as Json);
+      case 'chat_deleted':
+        chats.remove((data as Json)['id']);
+        chatMessages.remove(data['id']);
       case 'mac':
         mac = data as Json;
+        _followTailnet(mac!);
       case 'away' || 'mac_slept':
         break;
       case 'stuck':
@@ -282,6 +311,27 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  DateTime? _moveTried;
+
+  /// Built-in Tailscale (ADR 0014): the Mac says where its own Tailscale machine is. Move there once it answers,
+  /// keeping the token, so a phone paired to the old address (the Tailscale app on the Mac) follows by itself.
+  Future<void> _followTailnet(Json m) async {
+    final t = m['tailnet'] as Json?;
+    final p = pairing;
+    final host = t?['host'] as String?;
+    if (p == null || t == null || t['state'] != 'Running' || host == null || host == p.host) return;
+    if (_moveTried != null && DateTime.now().difference(_moveTried!) < const Duration(minutes: 1)) return;
+    _moveTried = DateTime.now();
+    final next = Pairing(host, p.port, p.token);
+    try {
+      final r = await http.get(Uri.parse('${next.base}/api/status'), headers: _headers).timeout(const Duration(seconds: 8));
+      if (r.statusCode != 200 || pairing?.host != p.host) return;
+    } catch (_) {
+      return; // not reachable from here yet: stay on the old address and try again later
+    }
+    await pair(next);
+  }
+
   Future<Json> _post(String path, [Json? body]) async {
     final r = await http
         .post(Uri.parse('${pairing!.base}$path'), headers: _headers, body: jsonEncode(body ?? {}))
@@ -329,7 +379,12 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  Future<void> addThought(String text) async => _upsertInbox(await _post('/api/inbox', {'text': text}));
+  /// Jot a note. `ask`: Claude answers it right away (the conversation joins the note once it's filed). Returns the item's id.
+  Future<String> addThought(String text, {bool ask = false}) async {
+    final j = await _post('/api/inbox', {'text': text, 'ask': ask});
+    _upsertInbox(j);
+    return (j['item'] as Json)['id'] as String;
+  }
 
   /// `choice`: {action: start|queue|follow_up|new_project|note|dismiss, project?, task_id?, queue?}
   Future<void> actOnThought(String id, Json choice) async => _upsertInbox(await _post('/api/inbox/$id/act', choice));
@@ -338,14 +393,15 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> editThought(String id, String text) async => _upsertInbox(await _post('/api/inbox/$id/edit', {'text': text}));
 
   /// Upload a recorded memo; the Mac transcribes it (Gemini) and sorts it like a typed thought.
-  Future<void> addVoiceMemo(List<int> audio, String ext) async {
+  Future<String> addVoiceMemo(List<int> audio, String ext, {bool ask = false}) async {
     final r = await http
-        .post(Uri.parse('${pairing!.base}/api/inbox/voice?ext=$ext'),
+        .post(Uri.parse('${pairing!.base}/api/inbox/voice?ext=$ext${ask ? '&ask=1' : ''}'),
             headers: {'authorization': 'Bearer ${pairing!.token}', 'content-type': 'application/octet-stream'}, body: audio)
         .timeout(const Duration(seconds: 90));
     final j = jsonDecode(r.body) as Json;
     if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
     _upsertInbox(j);
+    return (j['item'] as Json)['id'] as String;
   }
 
   /// The inbox as the Mac lists it now (filed thoughts drop off after an hour; live events only add and change).
@@ -391,6 +447,140 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     ideas.remove(id);
     notifyListeners();
   }
+  Future<void> refreshPrompts() async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/prompts'), headers: _headers).timeout(const Duration(seconds: 15));
+    if (r.statusCode != 200) throw Exception('prompts: HTTP ${r.statusCode}');
+    promptProjects = List<Json>.from((jsonDecode(r.body) as Json)['projects'] as List);
+    notifyListeners();
+  }
+
+  Future<List<Json>> promptsOf(String project) async {
+    final r = await http
+        .get(Uri.parse('${pairing!.base}/api/prompts?project=${Uri.encodeQueryComponent(project)}'), headers: _headers)
+        .timeout(const Duration(seconds: 15));
+    if (r.statusCode != 200) throw Exception('prompts: HTTP ${r.statusCode}');
+    return List<Json>.from((jsonDecode(r.body) as Json)['prompts'] as List);
+  }
+
+  // ---- Quick chat with Claude ----
+  List<Json> get sortedChats => chats.values.toList()..sort((a, b) => (b['updated_at'] as String).compareTo(a['updated_at'] as String));
+
+  /// A chat, and a message of it if there is one: {chat, message} from an event, or {chat, messages} from a request.
+  void _applyChat(Json j) {
+    final c = j['chat'] as Json?;
+    if (c == null) return;
+    final id = c['id'] as String;
+    final old = chats[id];
+    chats[id] = {...c, 'last': old?['last'] ?? c['last']};
+    for (final m in [if (j['message'] != null) j['message'] as Json, ...((j['messages'] as List?)?.cast<Json>() ?? const <Json>[])]) {
+      final l = chatMessages.putIfAbsent(id, () => []);
+      final i = l.indexWhere((x) => x['id'] == m['id']);
+      if (i >= 0) {
+        l[i] = {...m};
+      } else {
+        l.add({...m});
+      }
+      if ((m['text'] as String).isNotEmpty) chats[id]!['last'] = {'role': m['role'], 'text': m['text']};
+    }
+  }
+
+  Future<void> refreshChats() async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/chats'), headers: _headers).timeout(const Duration(seconds: 15));
+    if (r.statusCode != 200) return;
+    chats
+      ..clear()
+      ..addEntries(((jsonDecode(r.body) as Json)['chats'] as List).map((c) => MapEntry((c as Json)['id'] as String, c)));
+    notifyListeners();
+  }
+
+  Future<void> openChat(String id) async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/chats/$id'), headers: _headers).timeout(const Duration(seconds: 15));
+    if (r.statusCode != 200) throw Exception('chat: HTTP ${r.statusCode}');
+    final j = jsonDecode(r.body) as Json;
+    chatMessages[id] = [];
+    _applyChat(j);
+    notifyListeners();
+  }
+
+  /// Talk about a note (its conversation starts on first use); Claude's answer streams in.
+  /// [code]: Claude may read the note's project (read-only) to answer.
+  Future<void> noteSay(String ideaId, String text, {bool code = false}) async {
+    _applyChat(await _post('/api/ideas/$ideaId/say', {'text': text, 'code': code}));
+    notifyListeners();
+  }
+
+  /// Have Claude answer the note itself.
+  Future<void> noteAsk(String ideaId, {bool code = false}) async {
+    _applyChat(await _post('/api/ideas/$ideaId/ask', {'code': code}));
+    notifyListeners();
+  }
+
+  /// Talk instead of typing, about a note.
+  Future<void> noteVoice(String ideaId, List<int> wav, {bool code = false}) async {
+    final r = await http
+        .post(Uri.parse('${pairing!.base}/api/ideas/$ideaId/voice?ext=wav${code ? '&code=1' : ''}'),
+            headers: {'authorization': 'Bearer ${pairing!.token}', 'content-type': 'application/octet-stream'}, body: wav)
+        .timeout(const Duration(seconds: 90));
+    final j = jsonDecode(r.body) as Json;
+    if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
+    _applyChat(j);
+    notifyListeners();
+  }
+
+  /// Send a message (a new chat when `id` is null); Claude's answer streams in. Returns the chat's id.
+  Future<String> chatSay(String? id, String text, {String? project}) async {
+    final j = await _post(id == null ? '/api/chats' : '/api/chats/$id/say', {'text': text, 'project': ?project});
+    _applyChat(j);
+    notifyListeners();
+    return (j['chat'] as Json)['id'] as String;
+  }
+
+  /// Talk instead of typing: the Mac turns the recording into words and sends them as your message.
+  Future<String> chatVoice(String? id, List<int> wav, {String? project}) async {
+    final q = project == null ? '' : '&project=${Uri.encodeQueryComponent(project)}';
+    final r = await http
+        .post(Uri.parse('${pairing!.base}/api/chats${id == null ? '' : '/$id'}/voice?ext=wav$q'),
+            headers: {'authorization': 'Bearer ${pairing!.token}', 'content-type': 'application/octet-stream'}, body: wav)
+        .timeout(const Duration(seconds: 90));
+    final j = jsonDecode(r.body) as Json;
+    if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
+    _applyChat(j);
+    notifyListeners();
+    return (j['chat'] as Json)['id'] as String;
+  }
+
+  /// A recording turned into words on the Mac (Gemini), for a spoken task to check before it starts.
+  Future<String> transcribe(List<int> wav) async {
+    final r = await http
+        .post(Uri.parse('${pairing!.base}/api/transcribe?ext=wav'),
+            headers: {'authorization': 'Bearer ${pairing!.token}', 'content-type': 'application/octet-stream'}, body: wav)
+        .timeout(const Duration(seconds: 90));
+    final j = jsonDecode(r.body) as Json;
+    if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
+    return j['text'] as String;
+  }
+
+  /// Keep a reply, or (no message) a summary of the whole chat, as a note. Returns the note.
+  Future<Json> keepChat(String id, {String? messageId}) async {
+    final j = await _post('/api/chats/$id/keep', {'message_id': messageId});
+    final idea = j['idea'] as Json;
+    ideas[idea['id'] as String] = idea;
+    notifyListeners();
+    return idea;
+  }
+
+  Future<void> setChatProject(String id, String? project) async {
+    _applyChat(await _post('/api/chats/$id/project', {'project': project}));
+    notifyListeners();
+  }
+
+  Future<void> deleteChat(String id) async {
+    await _post('/api/chats/$id/delete');
+    chats.remove(id);
+    chatMessages.remove(id);
+    notifyListeners();
+  }
+
   Future<void> refreshAutorun() async {
     final r = await http.get(Uri.parse('${pairing!.base}/api/autorun'), headers: _headers).timeout(const Duration(seconds: 15));
     if (r.statusCode != 200) return;
@@ -403,15 +593,16 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  /// Put a queued task in the "run before usage resets" list, or take it out.
-  Future<void> setTaskAutoRun(String taskId, bool on) async {
-    final t = (await _post('/api/tasks/$taskId/autorun', {'on': on}))['task'] as Json;
+  /// Put an unfinished task in an automatic-run list, or take it out. `when`: 'reset' (as soon as the session resets)
+  /// or 'leftover' (before usage resets, using allowance that would go unused).
+  Future<void> setTaskAutoRun(String taskId, bool on, {String when = 'leftover'}) async {
+    final t = (await _post('/api/tasks/$taskId/autorun', {'on': on, 'when': when}))['task'] as Json;
     tasks[t['id'] as String] = t;
     await refreshAutorun();
   }
 
-  Future<String> ideaToTask(String id, {bool queue = false, bool auto = false}) async {
-    final j = await _post('/api/ideas/$id/task', {'queue': queue, 'auto': auto});
+  Future<String> ideaToTask(String id, {bool queue = false, bool auto = false, String when = 'leftover'}) async {
+    final j = await _post('/api/ideas/$id/task', {'queue': queue, 'auto': auto, 'when': when});
     _upsertIdea(j);
     final t = j['task'] as Json;
     tasks[t['id'] as String] = t;
@@ -433,6 +624,11 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// `check`: ask the Mac to read Anthropic's usage now (no model call; at most a few seconds).
+  Future<void> setUsageNotify(Json changes) async {
+    usage = await _post('/api/usage/notify', changes);
+    notifyListeners();
+  }
+
   Future<void> refreshUsage({bool check = false}) async {
     if (check) {
       usage = await _post('/api/usage/refresh');

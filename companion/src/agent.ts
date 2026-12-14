@@ -99,7 +99,8 @@ usage allowance resets). Rules for this run:
   at the end what is done, what is not, and why. Never present unfinished work as finished.`;
 
 async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = false) {
-  let progressed = false, resultShown = false; let outcome: { status: string; result: string; cost: number | null } | null = null;
+  let progressed = false, resultShown = false, limited: { resets_at: string | null; window: string | null } | null = null;
+  let outcome: { status: string; result: string; cost: number | null } | null = null;
   const unattended = !!getTask(task.id)!.auto_started_at && !byDeveloper;   // a follow-up from the developer is attended
   const q = query({ prompt, options: {
     ...(unattended ? { systemPrompt: { type: 'preset' as const, preset: 'claude_code' as const, append: UNATTENDED } } : {}),
@@ -115,7 +116,10 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
       l.lastEventAt = Date.now();
       if (l.stuck) { l.stuck = false; emit(task.id, 'stuck_cleared', {}); }
       if (m.type === 'system' && m.subtype === 'init') updateTask(task.id, { session_id: m.session_id });
-      if ((m as any).type === 'rate_limit_event') onRateLimitEvent((m as any).rate_limit_info);
+      if ((m as any).type === 'rate_limit_event') {
+        const info = (m as any).rate_limit_info; onRateLimitEvent(info);
+        if (info?.status === 'rejected') limited = { resets_at: info.resetsAt ? new Date(info.resetsAt * 1000).toISOString() : null, window: info.rateLimitType ?? null };
+      }
       if (m.type === 'system' && (m as any).subtype === 'api_retry') {
         const r = m as any;   // a status, not an alarm (ADR 0009)
         emit(task.id, 'retry', { attempt: r.attempt, max: r.max_retries, delay_ms: r.retry_delay_ms, status: r.error_status });
@@ -136,6 +140,7 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
         addTaskTokens(task.id, (m as any).modelUsage);
         const r = m as any; const text = l.stopRequested ? 'Stopped from the phone' : String(r.result ?? r.errors?.join('; ') ?? r.subtype);
         // Read the outcome from is_error and terminal_reason, never from subtype (spike 07, ADR 0009).
+        if (['five_hour_line_reached', 'blocking_limit'].includes(r.terminal_reason)) limited ??= { resets_at: null, window: r.terminal_reason === 'five_hour_line_reached' ? 'five_hour' : null };
         if (!r.is_error && r.subtype === 'success') outcome = { status: 'done', result: text, cost: r.total_cost_usd ?? null };
         else outcome = { status: await failureStatus(l, r.terminal_reason, text), result: text, cost: r.total_cost_usd ?? null };
         emit(task.id, 'result', { ok: outcome.status === 'done', status: outcome.status, text, turns: r.num_turns, cost_usd_estimate: r.total_cost_usd });
@@ -163,6 +168,7 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   if (status === 'paused_offline') emit(task.id, 'paused', { reason: 'offline', since: now() });
   if (status === 'needs_you') emit(task.id, 'paused', { reason: 'resume_failed', failures });
   emit(task.id, 'task', updateTask(task.id, { status, result: outcome.result, cost_usd: cost, resume_failures: failures }));
+  if (limited && status === 'failed') emit(task.id, 'limit_hit', limited);   // stopped by the plan's limit, not by the task
   refreshBusy();
   if (['done', 'failed', 'interrupted'].includes(status)) {
     try { if (snapshot(getTask(task.id)!)) emit(task.id, 'snapshot', { branch: task.branch }); }

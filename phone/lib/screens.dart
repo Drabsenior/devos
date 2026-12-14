@@ -1,9 +1,6 @@
 import 'package:flutter/material.dart';
 
-import 'autorun_screen.dart';
-import 'ideas_screen.dart';
 import 'terminal_screen.dart';
-import 'usage_screen.dart';
 import 'store.dart';
 
 class PairScreen extends StatefulWidget {
@@ -28,7 +25,7 @@ class _PairScreenState extends State<PairScreen> {
           const Text('Paste the pairing link the DevOS companion printed on the Mac (devos://pair?…). '
               'Tailscale must be connected on this phone.'),
           const SizedBox(height: 12),
-          TextField(controller: _ctl, maxLines: 3, decoration: InputDecoration(border: const OutlineInputBorder(), errorText: _error)),
+          TextField(controller: _ctl, maxLines: 3, decoration: InputDecoration(errorText: _error)),
           const SizedBox(height: 12),
           FilledButton(
             onPressed: () {
@@ -44,23 +41,66 @@ class _PairScreenState extends State<PairScreen> {
   }
 }
 
+/// "live", "offline" or "connecting": one word in the top bar. Tap for what's going on and what to check.
 class ConnectionChip extends StatelessWidget {
   const ConnectionChip({super.key, required this.store});
   final Store store;
 
   @override
   Widget build(BuildContext context) {
-    final color = store.live ? Colors.green : (store.lostSince != null ? Colors.red : Colors.amber);
+    final (color, word) = store.live ? (Colors.green, 'live') : (store.lostSince != null ? (Colors.red, 'offline') : (Colors.amber, 'connecting'));
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      child: Row(mainAxisSize: MainAxisSize.min, children: [
-        Icon(Icons.circle, size: 10, color: color),
-        const SizedBox(width: 6),
-        ConstrainedBox(constraints: const BoxConstraints(maxWidth: 170), child: Text(store.status, style: const TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis)),
-      ]),
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: ActionChip(
+        avatar: Icon(Icons.circle, size: 10, color: color),
+        label: Text(word, style: const TextStyle(fontSize: 12)),
+        visualDensity: VisualDensity.compact,
+        onPressed: () => showConnection(context, store),
+      ),
     );
   }
 }
+
+void showConnection(BuildContext context, Store store) => showDialog(context: context, builder: (_) => _ConnectionDialog(store: store));
+
+class _ConnectionDialog extends StatelessWidget {
+  const _ConnectionDialog({required this.store});
+  final Store store;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: store,
+        builder: (context, _) {
+          final since = store.lostSince?.toLocal();
+          final p = store.pairing;
+          return AlertDialog(
+            title: Text(store.live ? 'Connected to your Mac' : since != null ? 'Mac not responding' : 'Connecting…'),
+            content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              if (store.live) const Text('Updates arrive live.'),
+              if (since != null) Text('No word from the Mac since ${_hm(since)}.'),
+              if (!store.live) ...[
+                const SizedBox(height: 12),
+                const Text('Check that:'),
+                const Text('• Tailscale is connected on this phone'),
+                const Text('• the Mac is awake (Away mode keeps it awake)'),
+                const Text('• the DevOS companion is running on the Mac (it connects to Tailscale by itself)'),
+              ],
+              if (p != null) ...[
+                const SizedBox(height: 12),
+                Text('Mac: ${(store.mac?['tailnet'] as Map?)?['dns'] ?? p.host} (${p.host}:${p.port})',
+                    style: Theme.of(context).textTheme.bodySmall),
+              ],
+            ]),
+            actions: [
+              if (!store.live) TextButton(onPressed: store.reconnect, child: const Text('Try again')),
+              TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
+            ],
+          );
+        },
+      );
+}
+
+String _hm(DateTime t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
 const _statusLabels = {
   'running': 'Running',
@@ -85,6 +125,7 @@ String statusLabel(Json t) {
   return t['auto_started_at'] != null && s != 'merged' && s != 'discarded' ? '$label · ran automatically' : label;
 }
 
+/// Tasks tab: the Mac and plan in one line each, anything that needs you, then one row per project.
 class TasksScreen extends StatelessWidget {
   const TasksScreen({super.key, required this.store});
   final Store store;
@@ -93,77 +134,49 @@ class TasksScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final tasks = store.sortedTasks;
     final waiting = store.pending();
+    final leave = tasks.where((t) => t['status'] == 'queued' && t['auto_run'] != 1).length;
+    final groups = _byProject(tasks);
     return Scaffold(
-      appBar: AppBar(title: const Text('DevOS'), actions: [
-        IconButton(
-          tooltip: 'Notes',
-          onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => NotesScreen(store: store))),
-          icon: Badge(
-            isLabelVisible: store.ideasDue + store.inboxWaiting > 0,
-            label: ExcludeSemantics(child: Text('${store.ideasDue + store.inboxWaiting}')),   // the button still reads "Notes"
-            child: const Icon(Icons.notes),
-          ),
-        ),
-        ConnectionChip(store: store),
-        PopupMenuButton<String>(
-          onSelected: (v) => switch (v) {
-            'terminals' => Navigator.push(context, MaterialPageRoute(builder: (_) => TerminalsScreen(store: store))),
-            'autorun' => Navigator.push(context, MaterialPageRoute(builder: (_) => AutoRunScreen(store: store))),
-            _ => store.unpair(),
-          },
-          itemBuilder: (_) => const [
-            PopupMenuItem(value: 'autorun', child: Text('Automatic runs')),
-            PopupMenuItem(value: 'terminals', child: Text('Terminals')),
-            PopupMenuItem(value: 'unpair', child: Text('Unpair this phone')),
-          ],
-        ),
-      ]),
-      body: Column(children: [
-        _MacBar(store: store),
-        UsageLine(store: store),
-        if (tasks.any((t) => t['status'] == 'queued'))
-          Card(
-            margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-            color: Theme.of(context).colorScheme.secondaryContainer,
-            child: ListTile(
-              leading: const Icon(Icons.luggage),
-              title: const Text('Before you leave'),
-              subtitle: Text('${tasks.where((t) => t['status'] == 'queued').length} queued · check the Mac and approve once'),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => LeaveScreen(store: store))),
-            ),
-          ),
+      appBar: AppBar(title: const Text('Tasks'), actions: [ConnectionChip(store: store)]),
+      body: ListView(padding: const EdgeInsets.only(bottom: 88), children: [
         if (waiting.isNotEmpty)
           Card(
-            margin: const EdgeInsets.all(12),
+            margin: const EdgeInsets.fromLTRB(12, 8, 12, 4),
             color: Theme.of(context).colorScheme.tertiaryContainer,
             child: ListTile(
               leading: const Icon(Icons.front_hand),
               title: Text('${waiting.length} request${waiting.length == 1 ? '' : 's'} waiting for you'),
               subtitle: Text(waiting.first['title'] as String, maxLines: 1, overflow: TextOverflow.ellipsis),
+              trailing: const Icon(Icons.chevron_right),
               onTap: () => _open(context, waiting.first['task_id'] as String),
             ),
           ),
-        Expanded(
-          child: tasks.isEmpty
-              ? const Center(child: Text('No tasks yet. Start one with "New task".'))
-              : ListView.separated(
-                  itemCount: tasks.length,
-                  separatorBuilder: (_, _) => const Divider(height: 1),
-                  itemBuilder: (context, i) {
-                    final t = tasks[i];
-                    return ListTile(
-                      title: Text(t['prompt'] as String, maxLines: 2, overflow: TextOverflow.ellipsis),
-                      subtitle: Text('${t['project']} · ${statusLabel(t)}'),
-                      trailing: _statusIcon(t['status'] as String),
-                      onTap: () => _open(context, t['id'] as String),
-                    );
-                  },
-                ),
-        ),
+        if (leave > 0)
+          Card(
+            margin: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+            color: Theme.of(context).colorScheme.secondaryContainer,
+            child: ListTile(
+              leading: const Icon(Icons.luggage),
+              title: const Text('Before you leave'),
+              subtitle: Text('$leave queued'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => LeaveScreen(store: store))),
+            ),
+          ),
+        const SizedBox(height: 8),
+        if (tasks.isEmpty)
+          const Padding(padding: EdgeInsets.all(32), child: Center(child: Text('No tasks yet. Start one with "New task".'))),
+        for (final p in groups.entries)
+          ListTile(
+            leading: _ProjectIcon(tasks: p.value),
+            title: Text(p.key),
+            subtitle: Text(_counts(p.value)),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ProjectTasksScreen(store: store, project: p.key))),
+          ),
       ]),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: store.live ? () => _newTask(context) : null,
+        onPressed: store.live ? () => newTask(context, store) : null,
         icon: const Icon(Icons.add),
         label: const Text('New task'),
       ),
@@ -173,14 +186,99 @@ class TasksScreen extends StatelessWidget {
   void _open(BuildContext context, String id) =>
       Navigator.of(context).push(MaterialPageRoute(builder: (_) => TaskScreen(store: store, taskId: id)));
 
-  Future<void> _newTask(BuildContext context) async {
-    store.refreshProjects();
-    final id = await showModalBottomSheet<String>(context: context, isScrollControlled: true, builder: (_) => NewTaskSheet(store: store));
-    if (id != null && context.mounted) _open(context, id);
+  /// Tasks by project, in the order of each project's latest task (the list is already newest first).
+  static Map<String, List<Json>> _byProject(List<Json> tasks) {
+    final m = <String, List<Json>>{};
+    for (final t in tasks) {
+      m.putIfAbsent(t['project'] as String? ?? 'Unclassified', () => []).add(t);
+    }
+    return m;
+  }
+
+  static String _counts(List<Json> ts) {
+    int n(bool Function(String) f) => ts.where((t) => f(t['status'] as String)).length;
+    final active = n((s) => _active.contains(s));
+    final queued = n((s) => s == 'queued');
+    final review = n((s) => _reviewable.contains(s));
+    final parts = [
+      if (active > 0) '$active active',
+      if (queued > 0) '$queued queued',
+      if (review > 0) '$review to review',
+    ];
+    return parts.isEmpty ? 'Nothing open · ${ts.length} finished' : parts.join(' · ');
   }
 }
 
-Widget _statusIcon(String status) => switch (status) {
+const _active = {'running', 'waiting_approval', 'paused_offline', 'needs_you'};
+const _finished = {'merged', 'discarded'};
+
+class _ProjectIcon extends StatelessWidget {
+  const _ProjectIcon({required this.tasks});
+  final List<Json> tasks;
+
+  @override
+  Widget build(BuildContext context) {
+    final needs = tasks.where((t) => t['status'] == 'waiting_approval' || t['status'] == 'needs_you').length;
+    final busy = tasks.any((t) => t['status'] == 'running');
+    return Badge(
+      isLabelVisible: needs > 0,
+      label: ExcludeSemantics(child: Text('$needs')),
+      child: Icon(busy ? Icons.play_circle_outline : Icons.folder_outlined, color: busy ? Colors.green.shade400 : null),
+    );
+  }
+}
+
+Future<void> newTask(BuildContext context, Store store, {String? project}) async {
+  store.refreshProjects();
+  final id = await showModalBottomSheet<String>(
+      context: context, isScrollControlled: true, builder: (_) => NewTaskSheet(store: store, project: project));
+  if (id != null && context.mounted) {
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => TaskScreen(store: store, taskId: id)));
+  }
+}
+
+/// One project's tasks: what's open first; finished ones (merged, discarded) folded away.
+class ProjectTasksScreen extends StatelessWidget {
+  const ProjectTasksScreen({super.key, required this.store, required this.project});
+  final Store store;
+  final String project;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: store,
+        builder: (context, _) {
+          final all = store.sortedTasks.where((t) => t['project'] == project).toList();
+          final open = all.where((t) => !_finished.contains(t['status'])).toList();
+          final done = all.where((t) => _finished.contains(t['status'])).toList();
+          Widget row(Json t) => ListTile(
+                title: Text(t['prompt'] as String, maxLines: 2, overflow: TextOverflow.ellipsis),
+                subtitle: Text(statusLabel(t)),
+                trailing: taskStatusIcon(t['status'] as String),
+                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => TaskScreen(store: store, taskId: t['id'] as String))),
+              );
+          return Scaffold(
+            appBar: AppBar(title: Text(project), actions: [ConnectionChip(store: store)]),
+            body: ListView(padding: const EdgeInsets.only(bottom: 88), children: [
+              if (open.isEmpty) const Padding(padding: EdgeInsets.all(24), child: Text('Nothing open in this project.')),
+              for (final t in open) row(t),
+              if (done.isNotEmpty)
+                ExpansionTile(
+                  title: Text('Finished (${done.length})'),
+                  subtitle: const Text('Merged or discarded'),
+                  children: [for (final t in done) row(t)],
+                ),
+            ]),
+            floatingActionButton: FloatingActionButton.extended(
+              onPressed: store.live && store.projects.contains(project) ? () => newTask(context, store, project: project) : null,
+              icon: const Icon(Icons.add),
+              label: const Text('New task'),
+            ),
+          );
+        },
+      );
+}
+
+Widget taskStatusIcon(String status) => switch (status) {
       'running' => const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
       'waiting_approval' => const Icon(Icons.front_hand, color: Colors.orange),
       'done' => const Icon(Icons.check_circle, color: Colors.green),
@@ -194,8 +292,9 @@ Widget _statusIcon(String status) => switch (status) {
     };
 
 class NewTaskSheet extends StatefulWidget {
-  const NewTaskSheet({super.key, required this.store});
+  const NewTaskSheet({super.key, required this.store, this.project});
   final Store store;
+  final String? project;
 
   @override
   State<NewTaskSheet> createState() => _NewTaskSheetState();
@@ -203,7 +302,8 @@ class NewTaskSheet extends StatefulWidget {
 
 class _NewTaskSheetState extends State<NewTaskSheet> {
   final _prompt = TextEditingController();
-  String? _project, _error;
+  late String? _project = widget.project;
+  String? _error;
   bool _busy = false;
 
   @override
@@ -223,7 +323,7 @@ class _NewTaskSheetState extends State<NewTaskSheet> {
             const SizedBox(height: 12),
             DropdownButtonFormField<String>(
               initialValue: _project,
-              decoration: const InputDecoration(labelText: 'Project', border: OutlineInputBorder()),
+              decoration: const InputDecoration(labelText: 'Project'),
               items: [for (final p in projects) DropdownMenuItem(value: p, child: Text(p))],
               onChanged: (v) => setState(() => _project = v),
             ),
@@ -232,7 +332,7 @@ class _NewTaskSheetState extends State<NewTaskSheet> {
               controller: _prompt,
               minLines: 3,
               maxLines: 8,
-              decoration: InputDecoration(labelText: 'What should the agent do?', border: const OutlineInputBorder(), errorText: _error),
+              decoration: InputDecoration(labelText: 'What should the agent do?', errorText: _error),
             ),
             const SizedBox(height: 12),
             Row(children: [
@@ -392,6 +492,8 @@ class _Entry extends StatelessWidget {
       'paused' => Text(
           d['reason'] == 'offline'
               ? '⏸ Paused: the Mac lost its internet connection. It resumes by itself.'
+              : d['reason'] == 'usage_limit'
+              ? '⏸ Stopped by your session limit. It continues by itself when the session resets.'
               : "⏸ Couldn't resume after ${d['failures']} tries. Tap Resume once the Mac is online.",
           style: const TextStyle(color: Colors.orange, fontWeight: FontWeight.w600)),
       'resumed' => Text(d['auto'] == true ? '↻ Resumed automatically' : '↻ You: ${d['message']}',
@@ -651,59 +753,119 @@ void _toast(BuildContext context, Object e) =>
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))));
 
 /// The Mac's state: power, keep-awake, internet, last sleep, and the Away mode switch (ADR 0007).
-class _MacBar extends StatelessWidget {
-  const _MacBar({required this.store});
+/// The Mac in one line: power, and a warning sign when something needs a look. Tap for details and Away mode.
+class MacLine extends StatelessWidget {
+  const MacLine({super.key, required this.store});
   final Store store;
 
   @override
   Widget build(BuildContext context) {
     final m = store.mac;
-    if (m == null || !store.live) return const SizedBox.shrink();
-    final ac = m['power'] == 'ac';
-    final away = m['away'] == true;
-    final parts = <String>[
-      ac ? 'On power' : 'On battery${m['battery'] != null ? ' ${m['battery']}%' : ''}',
-      if (m['keeping_awake'] == true) 'keeping awake',
-      if (m['online'] == false) 'no internet',
-    ];
-    final notes = <String>[
-      if (away) 'Away mode since ${_hhmm(m['away_since'] as String?)}: the Mac stays awake, even with the lid closed. Don\'t put it in a bag.',
-      if (!ac) 'Closing the lid pauses work.',
-      if ((m['missing_tools'] as List?)?.isNotEmpty ?? false) 'Missing on the Mac: ${(m['missing_tools'] as List).join(', ')}. Agents can\'t run.',
-      if (m['last_sleep'] != null &&
-          DateTime.now().difference(DateTime.parse((m['last_sleep'] as Json)['to'] as String)) < const Duration(hours: 12))
-        'Mac was asleep ${_hhmm((m['last_sleep'] as Json)['from'] as String)}–${_hhmm((m['last_sleep'] as Json)['to'] as String)}.',
-    ];
-    return Card(
-      margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+    final small = Theme.of(context).textTheme.bodySmall;
+    if (m == null || !store.live) {   // keep the line (so nothing below jumps), and say why there is nothing to show
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 2),
         child: Row(children: [
-          Icon(ac ? Icons.power : Icons.battery_std, size: 20, color: m['online'] == false ? Colors.orange : null),
+          const Icon(Icons.laptop_mac, size: 16),
+          const SizedBox(width: 6),
+          Text('Mac', style: small),
           const SizedBox(width: 10),
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(parts.join(' · '), style: const TextStyle(fontWeight: FontWeight.w600)),
-              for (final n in notes) Text(n, style: Theme.of(context).textTheme.bodySmall),
-            ]),
-          ),
-          Column(mainAxisSize: MainAxisSize.min, children: [
-            Switch(
-              value: away,
-              onChanged: (v) async {
-                try {
-                  await store.setAway(v);
-                } catch (e) {
-                  if (context.mounted) _toast(context, e);
-                }
-              },
-            ),
-            const Text('Away mode', style: TextStyle(fontSize: 11)),
-          ]),
+          Text(store.lostSince != null ? 'not responding' : 'connecting…', style: small?.copyWith(color: Theme.of(context).hintColor)),
+        ]),
+      );
+    }
+    final ac = m['power'] == 'ac';
+    final issues = _macIssues(m).length;
+    return InkWell(
+      onTap: () => showModalBottomSheet(context: context, showDragHandle: true, builder: (_) => MacSheet(store: store)),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 2),
+        child: Row(children: [
+          Icon(ac ? Icons.power : Icons.battery_std, size: 16),
+          const SizedBox(width: 6),
+          Text('Mac', style: small),
+          const SizedBox(width: 10),
+          Text(ac ? 'on power' : 'battery${m['battery'] != null ? ' ${m['battery']}%' : ''}', style: small?.copyWith(fontWeight: FontWeight.w600)),
+          if (m['away'] == true) ...[const SizedBox(width: 10), Text('Away mode', style: small?.copyWith(color: Colors.teal.shade300, fontWeight: FontWeight.w600))],
+          if (issues > 0) ...[
+            const SizedBox(width: 10),
+            Icon(Icons.warning_amber, size: 16, color: Colors.orange.shade400),
+            Text(' $issues', style: small?.copyWith(color: Colors.orange.shade400)),
+          ],
+          const Spacer(),
+          Icon(Icons.chevron_right, size: 18, color: Theme.of(context).hintColor),
         ]),
       ),
     );
   }
+}
+
+List<String> _macIssues(Json m) => [
+      if (m['online'] == false) 'The Mac has no internet: agents pause until it is back.',
+      if ((m['missing_tools'] as List?)?.isNotEmpty ?? false) 'Missing on the Mac: ${(m['missing_tools'] as List).join(', ')}. Agents can\'t run.',
+    ];
+
+/// The Mac's details and the Away mode switch.
+class MacSheet extends StatelessWidget {
+  const MacSheet({super.key, required this.store});
+  final Store store;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: store,
+        builder: (context, _) {
+          final m = store.mac ?? const {};
+          final ac = m['power'] == 'ac';
+          final away = m['away'] == true;
+          final sleep = m['last_sleep'] as Json?;
+          final small = Theme.of(context).textTheme.bodySmall;
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('Your Mac', style: Theme.of(context).textTheme.titleLarge),
+                const SizedBox(height: 8),
+                for (final i in _macIssues(m)) ListTile(contentPadding: EdgeInsets.zero, leading: Icon(Icons.warning_amber, color: Colors.orange.shade400), title: Text(i)),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(ac ? Icons.power : Icons.battery_std),
+                  title: Text(ac ? 'On power' : 'On battery${m['battery'] != null ? ' ${m['battery']}%' : ''}'),
+                  subtitle: Text(ac ? 'It can stay awake with the lid closed in Away mode.' : 'Closing the lid pauses work.'),
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.wifi),
+                  title: Text(m['online'] == false ? 'No internet' : 'Internet OK'),
+                  subtitle: Text(m['keeping_awake'] == true ? 'Keeping the Mac awake while agents work' : 'Agents idle'),
+                ),
+                if (sleep != null)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.bedtime_outlined),
+                    title: Text('Last asleep ${_hhmm(sleep['from'] as String)}–${_hhmm(sleep['to'] as String)}'),
+                  ),
+                const Divider(),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Away mode'),
+                  subtitle: Text(away
+                      ? 'On since ${_hhmm(m['away_since'] as String?)}: the Mac stays awake, even with the lid closed. Don\'t put it in a bag.'
+                      : 'Keeps the Mac awake while you\'re out, so tasks from the phone start right away.',
+                      style: small),
+                  value: away,
+                  onChanged: (v) async {
+                    try {
+                      await store.setAway(v);
+                    } catch (e) {
+                      if (context.mounted) _toast(context, e);
+                    }
+                  },
+                ),
+              ]),
+            ),
+          );
+        },
+      );
 }
 
 /// Stop, stuck, paused and follow-up controls for one task, plus Review changes.
@@ -796,13 +958,51 @@ class _TaskActionsState extends State<_TaskActions> {
                 ),
               ),
             ),
-          if (status == 'queued')
-            SwitchListTile(
+          if (status == 'queued' || (const {'interrupted', 'failed', 'needs_you'}.contains(status) && t['session_id'] != null))
+            ListTile(
               contentPadding: EdgeInsets.zero,
-              title: const Text('Run before usage resets'),
-              subtitle: const Text('Starts by itself when your plan has allowance left. Never pushes or deploys.'),
-              value: t['auto_run'] == 1,
-              onChanged: _busy ? null : (v) => _do(() => widget.store.setTaskAutoRun(id, v)),
+              leading: Icon(t['auto_run'] == 1 ? Icons.schedule : Icons.schedule_outlined, color: t['auto_run'] == 1 ? Theme.of(context).colorScheme.primary : null),
+              title: Text(status == 'queued' ? 'Run automatically' : 'Continue automatically'),
+              subtitle: Text(
+                t['auto_run'] != 1
+                    ? 'Off. Never pushes or deploys when it runs by itself.'
+                    : t['auto_when'] == 'reset'
+                    ? 'When your session resets'
+                    : 'Before your usage resets',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: _busy
+                  ? null
+                  : () async {
+                      final when = await showDialog<String>(
+                        context: context,
+                        builder: (ctx) => SimpleDialog(title: Text(status == 'queued' ? 'Run it automatically' : 'Continue it automatically'), children: [
+                          SimpleDialogOption(
+                            onPressed: () => Navigator.pop(ctx, 'reset'),
+                            child: const ListTile(
+                              leading: Icon(Icons.restart_alt),
+                              title: Text('When my session resets'),
+                              subtitle: Text('Right away if the session has room, otherwise as soon as it resets.'),
+                            ),
+                          ),
+                          SimpleDialogOption(
+                            onPressed: () => Navigator.pop(ctx, 'leftover'),
+                            child: const ListTile(
+                              leading: Icon(Icons.hourglass_bottom),
+                              title: Text('Before usage resets'),
+                              subtitle: Text('Uses allowance that would otherwise go unused.'),
+                            ),
+                          ),
+                          if (t['auto_run'] == 1)
+                            SimpleDialogOption(
+                              onPressed: () => Navigator.pop(ctx, 'off'),
+                              child: const ListTile(leading: Icon(Icons.block), title: Text("Don't run it automatically")),
+                            ),
+                        ]),
+                      );
+                      if (when == null) return;
+                      await _do(() => widget.store.setTaskAutoRun(id, when != 'off', when: when == 'off' ? 'leftover' : when));
+                    },
             ),
           if (status == 'queued')
             Row(children: [
@@ -831,7 +1031,6 @@ class _TaskActionsState extends State<_TaskActions> {
                     maxLines: 4,
                     decoration: InputDecoration(
                       isDense: true,
-                      border: const OutlineInputBorder(),
                       hintText: status == 'done' ? 'Ask for a follow-up…' : 'Resume (sends "continue")',
                     ),
                   ),

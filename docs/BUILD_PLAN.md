@@ -101,6 +101,50 @@ The developer works on many projects at once and mostly jots down ideas, not wor
 - Phone: menu → Automatic runs (switches, next chance, the list, other queued tasks to add, the rules).
 - Code: `companion/src/autorun.ts`, guard in `memory.ts`, unattended system prompt in `agent.ts`, `phone/lib/autorun_screen.dart`. Checked by `scripts/autorun-test.ts` (36/36, no model calls: the agent is `/usr/bin/false`) and `phone-test.ts` `ONLY=autorun` (3/3).
 
+## Milestone 8: home page, quick chat, prompts, usage notifications (asked 2026-12-14)
+**Status: done 2026-12-14.**
+- **Home is a dashboard**: six rounded status tiles (Connection, Mac, Session, Week, Tasks, Automatic runs), each opening its details, then only what's **Due**: approvals waiting, tasks that couldn't resume, notes waiting for a decision, and notes due. Everything else is in the side menu (☰). No bottom bar and no lists on Home: the developer found both crowded.
+- **One "+" button** (Home): tapped, it shows **Note** and **Task** beside it; each opens a rounded field ("Note" / "Task") with a voice button: one tap starts recording, another stops. A spoken note is sent as it is; a spoken task fills the field to check first (`POST /api/transcribe`). A task goes to the project picked in the chips (the last one used by default). Notes has its own "+" for a note.
+- **Rounded corners everywhere** (`roundedTheme` in `main.dart`): cards, fields, buttons, sheets, dialogs, menus, chips, snack bars.
+- **Connection status is one word** (live / offline / connecting); tapping it explains since when and what to check, with Try again. The Mac line keeps its place while reconnecting, so nothing below jumps.
+- **Tasks by project**: one row per project with counts ("1 active · 2 to review"); a project's page shows what's open, finished ones folded.
+- **Notes reorganized**: on their way, needs a decision (long ones shortened to 3 lines), due now, added today, then one row per project; a project's page has the state filters. Notes about no project read "Unclassified".
+- **Quick chat** (`companion/src/chat.ts`): Claude with nothing loaded (no tools, no code, no project files), streamed to the phone. Measured 1.2–2.3 s to the first words, about 3 s in all (Sonnet; `DEVOS_CHAT_MODEL`). It knows the projects' descriptions and, in a project's chat, that project's open notes; it can't see code or run anything. Voice works (Gemini transcribes, the words are sent). A reply, or a Haiku summary of the chat, can be kept as a note. Partial replies are sent to phones without being stored (`flash`); the finished message is stored. Uses the subscription.
+- **Claude prompts** (`companion/src/prompts.ts`): what was typed into Claude Code on the Mac (`~/.claude/history.jsonl`), by project folder, newest first, live; the home folder is "Unclassified". Typed text only (never pasted content), folder names only (never paths). Read-only: copy, or keep as a note.
+- **Usage notifications** with a switch each: 30 min before the 5-hour session resets, a day before the week resets, when a limit is hit (with the reset time), when it resets (the week always; a session only if it was at least half used), and at 70%/90%. Once per window; tapping opens Usage.
+- Fixed: a phone replaying old events could bring back notes deleted since (it now asks for the current state when the replay ends); a new phone gets the latest 2000 events, not the oldest.
+- Tests: `scripts/chat-test.ts` (6/6), `scripts/prompts-test.ts` (7/7), `scripts/usage-test.ts` (19/19); phone `ONLY=layout` (7/7), `ONLY=chat` (4/4), `ONLY=usage` (6/6), `ONLY=notes` (5/6: the reminder push arrives and its tap opened Notes in one run, but the test can't always find it in Android's notification list).
+
+## Milestone 9: notes and conversations as one, exact reminders, run when the session resets (asked 2026-12-14)
+**Status: done 2026-12-14.**
+- **No separate chat: every conversation lives in a note.** A note that asks something ("should I…?", "what's the best way to…") is answered by itself (the sorter's `answer_now`); a plain idea isn't. **+ → Note** has an **Ask Claude** button (also while recording): the note opens at once and the answer streams in while the note is filed. A note's page shows the note, its reminder, where it stands, then the conversation; type or talk at the bottom to go on. Each reply has **Add to note**; the ⋮ menu has **Add a summary to the note**. The note list shows a reply count. The Chat screen is gone.
+- **Exact reminders:** next to the urgencies, **📅 Pick a date** opens a calendar, then a clock ("Reminds you Tue 16 Dec, 09:15"; `remind_by = 'you'`). Picking an urgency again goes back to the usual reminders.
+- **Automatic runs has two lists, both filled only by the developer:**
+  - **When the session resets:** starts as soon as the session has room, or at its reset. **A task cut off by the session limit joins it by itself** (`limit_hit`; switch on by default) and continues its own session from where it stopped.
+  - **Before usage resets:** the earlier behaviour (milestone 7).
+  - **Add** lists every task not done (queued, stopped, failed, needs you; the last three continue their session) and every open note in a project with code (it becomes a task). A task's page has Run / Continue automatically.
+- Tests: `scripts/autorun-test.ts` (49/49), `scripts/chat-test.ts` (14/14, notes conversation); phone `ONLY=chat` (5/5, first answer on screen in 9.6 s), `ONLY=notes` (7/7 with the calendar and clock, and the reminder push this time), `ONLY=autorun` (4/4), `ONLY=layout` (7/7). The phone is held in portrait during tests (its rotation setting is put back after).
+
+## Milestone 10: quieter fields, folded note details, chat that can look in the code (asked 2026-12-14)
+- **Fields have one button beside them: voice.** Enter on the keyboard sends (a note) or starts (a task); there is no send or Ask button taking width. A focused field has a rounded outline; the + field floats as a rounded card above the keyboard.
+- **Chat comes after a note is sent:** the "Noted" bar has **Chat**, which opens the note and has Claude answer it once it's filed. On a note's page, **Chat about this** does the same.
+- **A note's page is the note and the conversation.** Reminder and where it stands are one line ("This month (guessed) · reminds in 3 d · Not built") that opens for the controls; long notes show 5 lines with Show all; Build / Queue / Run automatically are also in ⋮.
+- **The app is portrait only**, whatever the phone's rotation.
+- **"Look in the code"** (on by default for notes in a project with code): Claude may read that project to answer ("is the driver fee switch built? deployed?"): Read, Grep, Glob inside the folder and git's read commands (chained reads like `git status; git log` allowed), never `.env` or key files, nothing written or run. While it looks the reply shows "Reading src/fees.js…"; the answer ends with what it looked at.
+  - **Finding:** Claude Code lets reads inside the folder and read-only commands through without asking, so `canUseTool` never sees them. The fence therefore runs as a PreToolUse hook on every tool call.
+  - Measured: 7.7–10.2 s and about $0.03–0.05 (Sonnet, API prices, estimate) for "is it built and deployed?" on a small repo, against about 3 s without code.
+  - It reads only projects DevOS knows (the sandbox, during development).
+- Tests: `scripts/code-chat-test.ts` (25/25: 18 fence cases; the right answer about a switch that's committed but not pushed; asked to quote `.env`, it couldn't), `scripts/chat-test.ts` (14/14). Phone: not yet run on these screens.
+
+## Built-in Tailscale (asked 2026-12-14, ADR 0014)
+The Mac no longer needs the Tailscale app: the companion runs `bin/devos-tailnet` (Go, Tailscale's tsnet), which joins the tailnet as the machine `devos` and forwards port 8790 to the companion on `127.0.0.1`.
+- **Done when:** the phone reaches the companion through `devos` with the Mac's Tailscale app quit, and a phone paired to the old address moves by itself.
+- **Mac checks (2026-12-14):** signed in once through the page the companion opened; API through `devos` 200 with the token, 403 without; WebSocket live; helper killed on purpose → back in 5 s with no new sign-in; companion restart → one helper, no leftover.
+- **Phone (2026-12-14):** after installing the new app it moved to `devos` by itself: its connection details read "Mac: devos…", and the only live connection came through the helper. All phone tests then ran through `devos`.
+- **Not yet checked:** the phone with the Mac's Tailscale app quit.
+- **Build:** `npm run build:tailnet` (needs Go; `agent:install` builds it if missing). Without the helper, the companion uses the Tailscale app as before.
+- **Later:** Tailscale inside the phone app (needs its own spike: no Android binding in `libtailscale`).
+
 ## Rules that carry over from the spikes
 - Network servers bind to the Tailscale address (or 127.0.0.1), never `0.0.0.0`; anything that can run commands needs a token.
 - Shells and agents started by the companion get no `CLAUDE*` variables from its own environment.

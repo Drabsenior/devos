@@ -20,6 +20,13 @@ for f in $OUT; do d=$(dirname "$f"); case ":$P:" in *":$d:"*) ;; *) P="${P:+$P:}
 # Agents' shell commands need the usual tools too (Homebrew, Docker's CLI).
 for d in /opt/homebrew/bin /usr/local/bin /usr/bin /bin /usr/sbin /sbin; do case ":$P:" in *":$d:"*) ;; *) P="$P:$d";; esac; done
 
+# Built-in Tailscale (ADR 0014): build its helper when Go is installed; without it the companion uses the Tailscale app.
+if [ ! -x "$DIR/bin/devos-tailnet" ]; then
+  GO=$(zsh -lic 'command -v go' 2>/dev/null | tail -1 || true)
+  if [ -n "$GO" ] && [ -x "$GO" ]; then (cd "$DIR/tailnet" && "$GO" build -trimpath -o ../bin/devos-tailnet .)
+  else echo "Go not found: built-in Tailscale stays off (the Tailscale app is used instead)."; fi
+fi
+
 mkdir -p "$LOGDIR" && chmod 700 "$LOGDIR"
 cat > "$PLIST" <<PL
 <?xml version="1.0" encoding="UTF-8"?>

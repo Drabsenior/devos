@@ -36,6 +36,8 @@ async function tap(re: RegExp, timeoutMs = 15_000) { const n = await waitFor(re,
 /** Type into the focused field. `input text` needs spaces as %s and shell specials quoted. */
 function typeText(s: string) { adb('shell', `input text '${s.replace(/'/g, '').replace(/ /g, '%s')}'`); }
 const back = () => adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
+/** The keyboard's Enter: in DevOS fields it sends (there is no send button). */
+const enter = () => adb('shell', 'input', 'keyevent', 'KEYCODE_ENTER');
 const keyboardUp = () => /mInputShown=true/.test(adb('shell', 'dumpsys', 'input_method').toString());
 function shot(name: string) { writeFileSync(`${SHOTS}/${name}.png`, adb('exec-out', 'screencap', '-p')); }
 
@@ -45,11 +47,27 @@ async function step(name: string, f: () => Promise<unknown>) {
   catch (e) { results.push(`FAIL  ${name}: ${(e as Error).message.slice(0, 300)}`); say(`FAIL ${name}: ${(e as Error).message.slice(0, 300)}`); shot(`fail-${results.length}`); throw e; }
 }
 
-async function toTaskList() {
-  adb('shell', 'am', 'start', '-n', 'dev.devos.devos_phone/.MainActivity'); await sleep(800);
-  for (let i = 0; i < 5 && !texts().some(t => /^New task$/.test(t)); i++) { back(); await sleep(700); }
-  await waitFor(/^New task$/, 10_000);
+/** A place from the side menu (☰ on Home), e.g. "Notes": its row reads "Notes\n<what it is>". */
+async function menu(name: string) {
+  await toHome();
+  await tap(/^Open navigation menu$/); await sleep(600);
+  await tap(new RegExp(`^${name}\\n`)); await sleep(600);
 }
+const onHome = () => texts().some(t => /^Open navigation menu$/.test(t));   // only Home has the menu button
+async function toHome() {
+  adb('shell', 'am', 'start', '-n', 'dev.devos.devos_phone/.MainActivity'); await sleep(800);
+  for (let i = 0; i < 6 && !onHome(); i++) { back(); await sleep(700); }
+  await waitFor(/^Open navigation menu$/, 10_000);
+  for (let k = 0; k < 3 && !texts().some(t => /^Connection\n/.test(t)); k++) { adb('shell', 'input', 'swipe', '540', '700', '540', '1600', '250'); await sleep(600); }   // back to the top
+}
+/** Scroll down until something shows (a section below the fold). */
+async function scrollTo(re: RegExp, swipes = 6) {   // down first, then back up
+  if (keyboardUp()) { back(); await sleep(500); }
+  for (let k = 0; k < swipes && !texts().some(t => re.test(t)); k++) { adb('shell', 'input', 'swipe', '540', '1500', '540', '800', '300'); await sleep(700); }
+  for (let k = 0; k < swipes && !texts().some(t => re.test(t)); k++) { adb('shell', 'input', 'swipe', '540', '800', '540', '1500', '300'); await sleep(700); }
+  return waitFor(re, 5_000);
+}
+const toTaskList = () => menu('Tasks');   // "New task" is on the Tasks page
 async function newTask(prompt: string, queue = false) {
   await tap(/^New task$/);
   await tap(/^Project$/);
@@ -63,7 +81,7 @@ async function newTask(prompt: string, queue = false) {
 try {
   if (/isKeyguardShowing=true/.test(adb('shell', 'dumpsys', 'window').toString())) throw new Error('the phone is locked: unlock it and run again');
   adb('shell', 'input', 'keyevent', 'KEYCODE_WAKEUP');
-  await step('app open on the task list, connected', async () => { await toTaskList(); await waitFor(/^live$/, 20_000); });
+  await step('app open on Home, connected', async () => { await toHome(); await waitFor(/^live$/, 20_000); });
   const ONLY = process.env.ONLY;   // ONLY=leave or ONLY=inbox runs just that part
   if (!ONLY) {
   await step('Mac line shows power state', async () => { await waitFor(/On (power|battery)/); shot('1-task-list'); });
@@ -99,7 +117,7 @@ try {
   await toTaskList();
   await step('queue a task for before you leave', async () => { await newTask('Create a file LEAVE_TEST.md containing ok. Then reply done.', true); await sleep(800); });
   await step('Before you leave shows the Mac checks and the queued task', async () => {
-    await toTaskList(); await tap(/^Before you leave\n/);   // the banner: title and subtitle in one node
+    await menu('Tasks'); await tap(/^Before you leave\n/);   // the banner: title and subtitle in one node
     await waitFor(/^Your Mac$/, 20_000); await waitFor(/Claude Code and git found/); await waitFor(/LEAVE_TEST\.md/);
     const s = texts(); say(`leave screen: ${JSON.stringify(s.filter(t => /Run|Edit|asks|approved|said no|Start \d/.test(t)))}`);
     shot('8-before-you-leave');
@@ -130,7 +148,7 @@ try {
   await toTaskList();
   let id = '';
   await step('Terminals opens from the menu and starts a shell in project-a', async () => {
-    await tap(/^Show menu$/); await tap(/^Terminals$/); await waitFor(/^New terminal$/);
+    await menu('Terminals'); await waitFor(/^New terminal$/);
     await tap(/^Start in/); await tap(/^project-a$/); await tap(/^New terminal$/);
     await waitFor(/^Ctrl \+ key$/, 20_000);
     for (let i = 0; i < 20 && !id; i++) { id = (await api('/api/terminals')).terminals[0]?.id ?? ''; await sleep(300); }
@@ -166,7 +184,7 @@ try {
   await step('back to the app; the terminal is listed and closes', async () => {
     back(); await sleep(800); back(); await sleep(800);
     if (!texts().some(t => /^Terminals$/.test(t) || /^New terminal$/.test(t))) await toTaskList();
-    if (!texts().some(t => /^New terminal$/.test(t))) { await tap(/^Show menu$/); await tap(/^Terminals$/); }
+    if (!texts().some(t => /^New terminal$/.test(t))) { await menu('Terminals'); }
     await waitFor(/^project-a/, 10_000); shot('20-terminals-list');
     await tap(/^Close$/); await sleep(1000);
     if ((await api('/api/terminals')).terminals.length) throw new Error('still open on the Mac');
@@ -175,14 +193,35 @@ try {
   }
 
   if (ONLY === 'usage') {   // the usage line and screen; one usage check (no model call)
-  await toTaskList();
-  await step('the task list shows the plan usage line', async () => { await waitFor(/^Claude plan\n5 h \d+%\nweek \d+%$/, 20_000); shot('16-usage-line'); });
+  await toHome();
+  await step('Home shows the session and week tiles', async () => { await waitFor(/^Session\n\d+%/, 20_000); await waitFor(/^Week\n\d+%/); shot('16-usage-tiles'); });
   await step('the usage screen shows both windows with reset times', async () => {
-    await tap(/^Claude plan\n/); await waitFor(/5-hour window/, 15_000); await waitFor(/This week/);
+    await tap(/^Session\n/); await waitFor(/5-hour window/, 15_000); await waitFor(/This week/);
     await waitFor(/resets /); await waitFor(/as of \d\d:\d\d/); shot('17-usage-screen');
   });
   await step('Check now reads usage again', async () => { await tap(/^Check now$/); await sleep(4000); await waitFor(/as of \d\d:\d\d/); });
-  await toTaskList();
+  {
+    const { readFileSync } = await import('node:fs'); const { PORT, bindHost } = await import('../src/config.ts');
+    const TOKEN = readFileSync(new URL('../data/token', import.meta.url), 'utf8').trim();
+    const api = async (path: string, body?: unknown) => (await fetch(`http://${bindHost()}:${PORT}${path}`, { method: body ? 'POST' : 'GET',
+      headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })).json() as any;
+    const before = (await api('/api/usage')).notify;
+    try {
+      await step('the "Notify me" switches change what the Mac sends', async () => {
+        for (let k = 0; k < 6 && !texts().some(t => /^When it resets/.test(t)); k++) { adb('shell', 'input', 'swipe', '540', '1700', '540', '700', '300'); await sleep(700); }
+        shot('18-usage-notify');
+        await tap(/^When it resets/); await sleep(1500);
+        if ((await api('/api/usage')).notify.reset !== !before.reset) throw new Error('did not change');
+        await tap(/^When it resets/); await sleep(1500);
+        if ((await api('/api/usage')).notify.reset !== before.reset) throw new Error('did not change back');
+      });
+    } finally { await api('/api/usage/notify', before); }
+  }
+  await menu('Tasks');
+  await step('tasks are grouped by project', async () => {
+    const projects = (await (await import('../src/agent.ts')).listProjects());
+    await waitFor(new RegExp(`^(${projects.join('|')})\\n`), 10_000); shot('19-tasks-by-project');
+  });
   }
 
   if (ONLY === 'voice') {   // a short memo from the phone's microphone (whatever the room says), through Gemini; at most one router call
@@ -193,9 +232,9 @@ try {
   adb('shell', 'pm', 'grant', 'dev.devos.devos_phone', 'android.permission.RECORD_AUDIO');
   const before = new Set((await api('/api/inbox')).items.map((i: any) => i.id));
   await toTaskList();
-  await step('open Notes', async () => { await tap(/^Notes$/); await waitFor(/^Add note$/); });
+  await step('open Notes', async () => { await menu('Notes'); await waitFor(/^New note$/); });
   await step('record a few seconds, stop and send', async () => {
-    await tap(/^Record a voice memo$/); await waitFor(/^Recording \d/, 10_000); shot('14-recording'); await sleep(4000);
+    await tap(/^New note$/); await sleep(900); await tap(/^Record$/); await waitFor(/^Recording \d/, 10_000); shot('14-recording'); await sleep(4000);
     await tap(/^Stop and send$/);
   });
   await step('the memo reaches the Mac and is transcribed (or "no words")', async () => {
@@ -220,33 +259,44 @@ try {
     for (const i of (await api('/api/inbox')).items) if (i.text.includes(P) && ['new', 'note'].includes(i.status)) await api(`/api/inbox/${i.id}/act`, { action: 'dismiss' });
     sql('delete from ideas where project = ?', P); sql("delete from inbox where text like ?", `%${P}%`); sql('delete from projects where name = ?', P);
   };
-  const jot = async (text: string) => {
-    const field = screen().find(n => n.cls === 'android.widget.EditText')!; tapAt(field); await sleep(400);
-    typeText(text); await sleep(600); if (keyboardUp()) { back(); await sleep(400); } await tap(/^Add note$/);
+  const jot = async (text: string) => {   // the "+" on Notes opens a rounded field
+    await tap(/^New note$/); await sleep(900); await waitFor(/^Record$/);
+    const field = screen().find(n => n.cls === 'android.widget.EditText')!; tapAt(field); await sleep(900);
+    typeText(text); await sleep(600); enter(); await sleep(800);
   };
   const testNote = async () => (await api('/api/ideas')).ideas.find((i: any) => i.project === P);
   await cleanup();
   await api('/api/projects', { name: P, description: 'A test project for DevOS notes: a workout tracker' });
   try {
     await toTaskList();
-    await step('open Notes', async () => { await tap(/^Notes$/); await waitFor(/^Add note$/); });
+    await step('open Notes', async () => { await menu('Notes'); await waitFor(/^New note$/); });
     await step('a typed note files itself, with a guessed project and urgency', async () => {
       await jot(`${P}: a streak counter for workouts would be nice`);
-      await waitFor(/Filed in devos-test-notes/, 60_000); shot('21-note-filed');
+      for (let i = 0; i < 60 && !(await testNote()); i++) await sleep(1000);   // filed on the Mac
+      await sleep(1500); await scrollTo(/\ndevos-test-notes · /, 8); shot('21-note-filed');   // under "Added today": its project, and the guesses
       const n = await testNote();
       if (!n || n.urgency_by !== 'ai' || n.status !== 'idea') throw new Error(`note: ${JSON.stringify(n)}`);
       console.log(`  guessed urgency: ${n.urgency}`);
     });
     await step('the board shows it under its project', async () => {
-      await waitFor(new RegExp(`^${P}`), 15_000); await waitFor(/streak counter/i); shot('22-notes-board');
+      await scrollTo(new RegExp(`^${P}\\n`), 8); await tap(new RegExp(`^${P}\\n`), 15_000); await waitFor(/streak counter/i); shot('22-notes-board'); back(); await sleep(600);
     });
     await step('change its urgency and mark it "Built, not deployed"', async () => {
-      await tap(/^Change$/); await sleep(800);   // the just-filed card's button opens the note
-      await waitFor(/^How urgent\? \(DevOS guessed\)$/, 10_000);
+      await scrollTo(/\ndevos-test-notes · /, 8); await tap(/\ndevos-test-notes · /); await sleep(800);   // tapping the note opens it
+      await tap(/^Note details/, 10_000); await sleep(600);   // one compact line until opened
+      await waitFor(/^Remind me \(DevOS guessed\)$/, 10_000);
       await tap(/^This week$/); await sleep(1200);
       await tap(/^Built, not deployed$/); await sleep(1200);
       const n = await testNote(); if (n?.status !== 'built' || n?.urgency !== 'week' || n?.urgency_by !== 'you') throw new Error(`note: ${JSON.stringify(n)}`);
-      shot('23-note-sheet'); back(); await sleep(500);
+      shot('23-note-page');
+    });
+    await step('pick a reminder date and time with the calendar and the clock', async () => {
+      await scrollTo(/^Pick a date$/, 4); await tap(/^Pick a date$/); await sleep(1200);
+      await waitFor(/^Remind me on(\n|$)/, 8_000); shot('23b-calendar'); await tap(/^OK$/); await sleep(1200);
+      await waitFor(/(^|\n)At$/, 8_000); shot('23c-clock'); await tap(/^OK$/); await sleep(1500);
+      const n = await testNote(); if (n?.remind_by !== 'you' || !n?.remind_at || Date.parse(n.remind_at) < Date.now()) throw new Error(`note: ${JSON.stringify(n)}`);
+      await waitFor(/^Reminds you (Mon|Tue|Wed|Thu|Fri|Sat|Sun) /, 8_000); shot('23d-picked');
+      back(); await sleep(500);
     });
     await step('a reminder arrives as a push, and tapping it opens Notes with the note due', async () => {
       adb('shell', 'input', 'keyevent', 'KEYCODE_HOME'); await sleep(1000);
@@ -256,12 +306,105 @@ try {
       adb('shell', 'cmd', 'statusbar', 'expand-notifications'); await sleep(1500);
       const n = await waitFor(/note to look at|Notes to look at|streak counter/i, 20_000);   // no screenshot: the shade shows other apps
       tapAt(n); await sleep(2500);
-      await waitFor(/^Due now$/, 15_000); shot('25-notes-due');
+      await waitFor(/^Notes$/, 15_000); await scrollTo(/^Due now/); shot('25-notes-due');   // its heading has the count: "Due now (1)"
     });
   } finally {
     await cleanup();
   }
   await toTaskList();
+  }
+
+  if (ONLY === 'layout') {   // Home, the menu, the one-word connection chip and its details, the Mac sheet, Claude prompts. No model calls.
+  const { readFileSync } = await import('node:fs'); const { PORT, bindHost } = await import('../src/config.ts');
+  const TOKEN = readFileSync(new URL('../data/token', import.meta.url), 'utf8').trim();
+  const api = async (path: string) => (await fetch(`http://${bindHost()}:${PORT}${path}`, { headers: { authorization: `Bearer ${TOKEN}` } })).json() as any;
+  await toHome();
+  await step('Home is status tiles and what is due', async () => {
+    for (const re of [/^Connection\n(Live|Offline|Connecting)/, /^Mac\n/, /^Session\n/, /^Week\n/, /^Tasks\n/, /^Automatic runs\n/]) await waitFor(re, 10_000);
+    await scrollTo(/^Due$|^Nothing due right now\.$/);
+    shot('40-home');
+  });
+  await step('the + offers Note and Task, each a rounded field with a voice button', async () => {
+    await toHome(); await tap(/^Add$/); await waitFor(/^Note$/); await waitFor(/^Task$/); shot('40b-add');
+    await tap(/^Task$/); await sleep(900); await waitFor(/^Record$/); await waitFor(/^project-a$/);
+    if (!screen().some(n => n.cls === 'android.widget.EditText')) throw new Error('no field'); shot('40c-task');
+    back(); await sleep(700);
+    await tap(/^Add$/); await tap(/^Note$/); await sleep(900); await waitFor(/^Record$/); shot('40d-note'); back(); await sleep(700);
+  });
+  await step('the status chip is one word, and tapping it explains', async () => {
+    await tap(/^live$/); await waitFor(/^Connected to your Mac$/, 5_000); shot('41-connection'); await tap(/^Close$/);
+  });
+  await step('the Mac is one line; tapping it shows details and Away mode', async () => {
+    await tap(/^Mac\n/); await waitFor(/^Your Mac$/, 5_000); await waitFor(/^Away mode/); back(); await sleep(600);
+  });
+  await step('the menu lists every place', async () => {
+    await tap(/^Open navigation menu$/); await sleep(600);
+    for (const re of [/^Tasks\n/, /^Notes\n/, /^Claude prompts\n/, /^Claude usage\n/, /^Automatic runs\n/, /^Your Mac\n/, /^Terminals\n/, /^Projects\n/]) await waitFor(re, 5_000);
+    shot('42-menu'); back(); await sleep(600);
+  });
+  await step('Claude prompts lists them by project, the same counts as the Mac', async () => {
+    const mac = (await api('/api/prompts')).projects as any[];
+    await menu('Claude prompts'); await waitFor(/^Claude prompts$/, 10_000);
+    const first = mac[0]; if (!first) throw new Error('no prompts on the Mac');
+    await waitFor(new RegExp(`^${first.name}\\n${first.count} prompts?`), 10_000);
+    await tap(new RegExp(`^${first.name}\\n`)); await sleep(1500);
+    const rows = screen().filter(n => /\n(just now|\d+ (min|h|d) ago|\d+\/\d+)$/.test(n.text)).length;
+    if (rows < Math.min(3, first.count)) throw new Error(`only ${rows} prompts shown`);
+  });
+  await toHome();
+  }
+
+  if (ONLY === 'chat') {   // talking to a note: + → Note, Enter, then Chat: Claude answers, a follow-up, add a reply to the note. Two short Sonnet replies, one Haiku sort.
+  const { readFileSync } = await import('node:fs'); const { PORT, bindHost } = await import('../src/config.ts');
+  const TOKEN = readFileSync(new URL('../data/token', import.meta.url), 'utf8').trim();
+  const api = async (path: string, body?: unknown) => (await fetch(`http://${bindHost()}:${PORT}${path}`, { method: body ? 'POST' : 'GET',
+    headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })).json() as any;
+  const Q = 'devos note test: name one fruit, one word only';
+  const note = async () => (await api('/api/ideas')).ideas.find((i: any) => i.text.startsWith('devos note test'));
+  const addCount = () => screen().filter(n => /^Add to note$/.test(n.text)).length;
+  try {
+    await toHome();
+    await step('+ → Note, sent with Enter, then Chat: the note opens and Claude answers', async () => {
+      await tap(/^Add$/); await tap(/^Note$/); await sleep(900); await waitFor(/^Record$/);
+      const field = screen().find(n => n.cls === 'android.widget.EditText')!; tapAt(field); await sleep(1200);
+      typeText(Q); await sleep(800);
+      const t0 = Date.now(); enter();
+      await tap(/^Chat$/, 8_000);   // offered in the "Noted" bar
+      await waitFor(/^Add to note$/, 40_000);
+      say(`answer on screen after ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+      shot('45-note-asked');
+    });
+    await step('it is filed as a note, with the conversation in it', async () => {
+      for (let i = 0; i < 30 && !(await note())?.chat_id; i++) await sleep(1000);
+      const n = await note(); if (!n?.chat_id) throw new Error(`note: ${JSON.stringify(n)}`);
+      await waitFor(/^Talking it through$/, 10_000); await waitFor(/^Note details/, 10_000);
+    });
+    await step('talk on: a follow-up in the note gets its own answer', async () => {
+      const field = screen().find(n => n.cls === 'android.widget.EditText')!; tapAt(field); await sleep(1200);
+      typeText('and one vegetable, one word'); await sleep(800); enter(); await sleep(600);
+      if (keyboardUp()) { back(); await sleep(600); }
+      for (let i = 0; i < 60 && addCount() < 2; i++) await sleep(500);
+      if (addCount() < 2) { await scrollTo(/^Talk about this note/, 3); }
+      for (let i = 0; i < 30 && addCount() < 2; i++) await sleep(500);
+      if (addCount() < 2) throw new Error(`answers on screen: ${addCount()}`);
+      shot('46-note-talk');
+    });
+    await step('a reply can be added to the note', async () => {
+      const before = (await note()).text.length;
+      const adds = screen().filter(n => /^Add to note$/.test(n.text)); tapAt(adds[adds.length - 1]);
+      await waitFor(/^Added to the note$/, 15_000);
+      const n = await note(); if (!(n.text.length > before) || n.replies !== 2) throw new Error(`note: ${n.replies} replies, ${n.text.length} chars`);
+      back(); await sleep(600);
+    });
+  } finally {
+    const n = await note();
+    if (n) {   // tell the phone first (dropped), then remove the rows
+      await api(`/api/ideas/${n.id}`, { status: 'dropped' });
+      const { DatabaseSync } = await import('node:sqlite'); const d = new DatabaseSync(new URL('../data/devos.sqlite', import.meta.url).pathname);
+      try { d.prepare('delete from ideas where id = ?').run(n.id); d.prepare("delete from inbox where text like 'devos note test%'").run(); if (n.chat_id) { d.prepare('delete from chat_messages where chat_id = ?').run(n.chat_id); d.prepare('delete from chats where id = ?').run(n.chat_id); } } finally { d.close(); }
+    }
+  }
+  await toHome();
   }
 
   if (ONLY === 'autorun') {   // the Automatic runs screen: the defaults, the 5-hour switch (restored), the next chance. No model calls.
@@ -273,14 +416,20 @@ try {
   try {
     await toTaskList();
     await step('menu → Automatic runs', async () => {
-      await tap(/^Show menu$/); await sleep(600); await tap(/^Automatic runs$/);
-      await waitFor(/^Before the weekly usage resets/, 10_000); await waitFor(/^(Next chance|Can run now|Running now|Not now)/); shot('31-autorun');
+      await menu('Automatic runs');
+      await waitFor(/^When the session resets \(\d+\)(\n|$)/, 10_000); await waitFor(/^Before usage resets \(\d+\)(\n|$)/); shot('31-autorun');
     });
     await step('the 5-hour switch turns that option on and off', async () => {
-      await tap(/^Before each 5-hour window resets/); await sleep(1500);
+      await scrollTo(/^Last hour of each 5-hour session/, 4);
+      await tap(/^Last hour of each 5-hour session/); await sleep(1500);
       if ((await api('/api/autorun')).settings.five_hour !== !before.five_hour) throw new Error('did not change');
-      await tap(/^Before each 5-hour window resets/); await sleep(1500);
+      await tap(/^Last hour of each 5-hour session/); await sleep(1500);
       if ((await api('/api/autorun')).settings.five_hour !== before.five_hour) throw new Error('did not change back');
+    });
+    await step('Add lists tasks not done and open notes', async () => {
+      await tap(/^Add$/); await sleep(1200);
+      await waitFor(/^Add to an automatic run$/, 8_000); await waitFor(/^Tasks not done \(\d+\)$/); await waitFor(/^Open notes \(\d+\)$/);
+      shot('32-autorun-add'); back(); await sleep(800);
     });
   } finally {
     await api('/api/autorun', before);
@@ -293,21 +442,22 @@ try {
   const TOKEN = readFileSync(new URL('../data/token', import.meta.url), 'utf8').trim();
   const api = async (path: string, body?: unknown) => (await fetch(`http://${bindHost()}:${PORT}${path}`, { method: body ? 'POST' : 'GET',
     headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })).json() as any;
-  const jot = async (text: string) => {
-    const field = screen().find(n => n.cls === 'android.widget.EditText')!; tapAt(field); await sleep(400);
-    typeText(text); await sleep(600); if (keyboardUp()) { back(); await sleep(400); } await tap(/^Add note$/);
+  const jot = async (text: string) => {   // the "+" on Notes opens a rounded field
+    await tap(/^New note$/); await sleep(900); await waitFor(/^Record$/);
+    const field = screen().find(n => n.cls === 'android.widget.EditText')!; tapAt(field); await sleep(900);
+    typeText(text); await sleep(600); enter(); await sleep(800);
   };
   for (const i of (await api('/api/inbox')).items) if (/cube function|renew the domain/.test(i.text) && ['new', 'note'].includes(i.status)) await api(`/api/inbox/${i.id}/act`, { action: 'dismiss' });
   await toTaskList();
-  await step('open Notes', async () => { await tap(/^Notes$/); await waitFor(/^Add note$/); });
+  await step('open Notes', async () => { await menu('Notes'); await waitFor(/^New note$/); });
   await step('a request for work now is suggested as a task for project-a', async () => {
     await jot('start a task now: add a cube function to the math utils');
     await waitFor(/^Queue$/, 60_000); const it = (await api('/api/inbox')).items.find((i: any) => /cube function/.test(i.text) && i.status === 'new'); const sg = JSON.parse(it?.suggestion ?? '{}'); if (sg.decision !== 'new_task' || sg.project !== 'project-a') throw new Error(`suggested ${sg.decision} ${sg.project}`); shot('11-inbox-suggestion');
   });
   await step('queue it from the suggestion', async () => { await tap(/^Queue$/); await waitFor(/^Open task$/, 15_000); });
-  await step('a personal reminder files itself under "general"', async () => {
+  await step('a personal reminder files itself under Unclassified', async () => {
     await jot('remember to renew the domain next week');
-    await waitFor(/Filed in general/, 60_000); shot('12-general-note');
+    await waitFor(/Filed in Unclassified/, 60_000); shot('12-general-note');
     const n = (await api('/api/ideas')).ideas.find((i: any) => /renew the domain/i.test(i.text));
     if (n?.project !== 'general') throw new Error(`filed in ${n?.project}`);
     await api(`/api/ideas/${n.id}`, { status: 'dropped' });

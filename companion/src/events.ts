@@ -12,9 +12,17 @@ export function emit(task_id: string | null, kind: string, data: unknown): Event
   return e;
 }
 
+/** Send to connected phones without storing it (id 0): a reply being written, many times a second. A phone that
+ *  reconnects gets the finished message from the stored 'chat' event instead. */
+export function flash(kind: string, data: unknown) {
+  const e: Event = { id: 0, task_id: null, kind, data, at: now() };
+  for (const l of listeners) l(e);
+}
+
 /** Events after `id`, oldest first, for a phone catching up. */
 export function eventsSince(id: number, limit = 2000): Event[] {
-  return (db.prepare('select * from events where id > ? order by id limit ?').all(id, limit) as any[])
+  // Far behind (a new phone asks from 0): the latest `limit`, not the oldest; the phone then asks for the current state.
+  return (db.prepare('select * from (select * from events where id > ? order by id desc limit ?) order by id').all(id, limit) as any[])
     .map(r => ({ ...r, data: JSON.parse(r.data) }));
 }
 

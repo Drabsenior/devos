@@ -22,7 +22,7 @@ db.exec(`
 const pcols = new Set((db.prepare('pragma table_info(projects)').all() as { name: string }[]).map(c => c.name));
 if (!pcols.has('kind')) db.exec("alter table projects add column kind text not null default 'repo'");
 const icols = new Set((db.prepare('pragma table_info(ideas)').all() as { name: string }[]).map(c => c.name));
-for (const c of ['urgency_by', 'project_by', 'similar_to']) if (!icols.has(c)) db.exec(`alter table ideas add column ${c} text`);
+for (const c of ['urgency_by', 'project_by', 'similar_to', 'chat_id', 'remind_by']) if (!icols.has(c)) db.exec(`alter table ideas add column ${c} text`);
 export const GENERAL = 'general';   // notes about no particular project
 
 // ---- Projects: the code projects DevOS can run agents in, plus ideas-only ones. ----
@@ -51,7 +51,9 @@ const OPEN: string[] = ['idea', 'building', 'built'];
 export type Idea = { id: string; project: string; title: string; text: string; transcript: string | null; urgency: Urgency | null;
   status: Status; inbox_id: string | null; task_id: string | null; remind_at: string | null; reminded_at: string | null;
   reminders: number; touched_at: string | null; created_at: string; updated_at: string;
-  urgency_by: 'ai' | 'you' | null; project_by: 'ai' | 'you' | null; similar_to: string | null };
+  urgency_by: 'ai' | 'you' | null; project_by: 'ai' | 'you' | null; similar_to: string | null;
+  chat_id: string | null;        // the note's conversation with Claude (chat.ts), if any
+  remind_by: 'you' | null };     // 'you': the next reminder is a date and time the developer picked
 
 // How soon an idea comes back, by urgency: the first reminder, then every so often until it's deployed or dropped.
 const H = 3_600_000, D = 24 * H;
@@ -71,7 +73,8 @@ export const nextReminder = (u: Urgency, from: number, first: boolean) => outOfQ
 const getRow = (id: string) => db.prepare('select * from ideas where id = ?').get(id) as Idea | undefined;
 /** What the phone gets: the row, plus whether it has come due since the developer last touched it. */
 export function view(i: Idea) {
-  return { ...i, has_code: hasCode(i.project),
+  const replies = i.chat_id ? (db.prepare("select count(*) n from chat_messages where chat_id = ? and role = 'claude'").get(i.chat_id) as { n: number } | undefined)?.n ?? 0 : 0;
+  return { ...i, has_code: hasCode(i.project), replies,
     due: OPEN.includes(i.status) && !!i.reminded_at && (!i.touched_at || i.touched_at <= i.reminded_at) };
 }
 export const listIdeas = () => (db.prepare('select * from ideas order by created_at desc limit 1000').all() as Idea[]).map(view);
@@ -79,7 +82,7 @@ export const getIdea = (id: string) => { const i = getRow(id); return i ? view(i
 
 function save(id: string, f: Partial<Idea>, touch = true) {
   const k = Object.keys(f);
-  db.prepare(`update ideas set ${k.map(x => `${x} = ?`).join(', ')}, updated_at = ?${touch ? ', touched_at = ?' : ''} where id = ?`)
+  db.prepare(`update ideas set ${[...k.map(x => `${x} = ?`), 'updated_at = ?', ...(touch ? ['touched_at = ?'] : [])].join(', ')} where id = ?`)
     .run(...k.map(x => (f as any)[x]), now(), ...(touch ? [now()] : []), id);
   const v = view(getRow(id)!); emit(null, 'idea', v); return v;
 }
@@ -104,6 +107,17 @@ export function createIdea(o: { project: string; text: string; title?: string; t
 }
 
 /** The same idea told again: add the new words to it and keep the more urgent of the two. */
+/** Add words to a note (from its conversation): no change to urgency or reminders. */
+export function addToIdea(id: string, text: string) {
+  const i = getRow(id); if (!i) throw new Error('no such note');
+  const day = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  return save(id, { text: `${i.text}\n\n(${day}) ${text.trim()}`.slice(0, 8000) });
+}
+/** Link a note and its conversation. */
+export const linkChat = (id: string, chatId: string) => save(id, { chat_id: chatId }, false);
+/** Someone talked in the note's conversation: it counts as looking at it. */
+export const touchIdea = (id: string) => save(id, {});
+
 export function appendToIdea(id: string, text: string, urgency: unknown) {
   const i = getRow(id); if (!i) throw new Error('no such note');
   const u = checkUrgency(urgency);
@@ -113,7 +127,7 @@ export function appendToIdea(id: string, text: string, urgency: unknown) {
     remind_at: OPEN.includes(i.status) ? at(nextReminder(keep, Date.now(), true)) : i.remind_at });
 }
 
-export function updateIdea(id: string, b: { urgency?: unknown; status?: unknown; project?: unknown; title?: unknown; text?: unknown; snooze_days?: unknown; keep_separate?: unknown }) {
+export function updateIdea(id: string, b: { urgency?: unknown; status?: unknown; project?: unknown; title?: unknown; text?: unknown; snooze_days?: unknown; keep_separate?: unknown; remind_at?: unknown }) {
   const i = getRow(id); if (!i) throw new Error('no such note');
   const f: Partial<Idea> = {};
   if (b.keep_separate) f.similar_to = null;
@@ -123,9 +137,16 @@ export function updateIdea(id: string, b: { urgency?: unknown; status?: unknown;
   if (b.title !== undefined) { const t = String(b.title).trim(); if (!t) throw new Error('empty title'); f.title = t.slice(0, 120); }
   if (b.text !== undefined) { const t = String(b.text).trim(); if (!t) throw new Error('empty note'); f.text = t.slice(0, 8000); }
   const status = f.status ?? i.status, urgency = f.urgency ?? i.urgency;
-  if (!OPEN.includes(status)) f.remind_at = null;                                    // deployed or dropped: no more reminders
-  else if (b.snooze_days !== undefined) f.remind_at = at(outOfQuiet(Date.now() + Math.max(1, Math.min(90, Number(b.snooze_days) || 1)) * D));
-  else if (urgency && (f.urgency || !OPEN.includes(i.status) || !i.remind_at)) f.remind_at = at(nextReminder(urgency, Date.now(), true));
+  if (!OPEN.includes(status)) { f.remind_at = null; f.remind_by = null; }               // deployed or dropped: no more reminders
+  else if (b.remind_at !== undefined && b.remind_at !== null) {                           // a date and time the developer picked
+    const ms = Date.parse(String(b.remind_at));
+    if (!Number.isFinite(ms)) throw new Error('not a date');
+    if (ms < Date.now() - 60_000) throw new Error('pick a time in the future');
+    if (ms > Date.now() + 2 * 365 * D) throw new Error('pick a date within two years');
+    f.remind_at = at(ms); f.remind_by = 'you';
+  }
+  else if (b.snooze_days !== undefined) { f.remind_at = at(outOfQuiet(Date.now() + Math.max(1, Math.min(90, Number(b.snooze_days) || 1)) * D)); f.remind_by = null; }
+  else if (urgency && (f.urgency || !OPEN.includes(i.status) || !i.remind_at)) { f.remind_at = at(nextReminder(urgency, Date.now(), true)); f.remind_by = null; }
   return save(id, f);
 }
 
@@ -141,12 +162,12 @@ export function mergeIdea(id: string, into: string) {
 
 /** Start building an idea now (projects with code only): it becomes a task, and the idea shows "building". */
 /** `auto`: queue it in the "run before usage resets" list (the developer's explicit choice; notes never run by themselves). */
-export function ideaToTask(id: string, queue = false, auto = false) {
+export function ideaToTask(id: string, queue = false, auto = false, when: 'leftover' | 'reset' = 'leftover') {
   const i = getRow(id); if (!i) throw new Error('no such note');
   if (!hasCode(i.project)) throw new Error(`${i.project} is notes only: DevOS has no code for it on this Mac`);
   const prompt = i.transcript && i.transcript !== i.text ? `${i.text}\n\n(From a voice memo. Exact words: "${i.transcript}")` : i.text;
   let t = startTask(i.project, prompt, queue || auto);
-  if (auto) t = setAutoRun(t.id, true);
+  if (auto) t = setAutoRun(t.id, true, when);
   return { idea: save(id, { status: 'building', task_id: t.id }), task: t };
 }
 
@@ -156,7 +177,7 @@ export async function checkReminders(nowMs = Date.now()) {
     order by case urgency when 'today' then 0 when 'week' then 1 when 'month' then 2 else 3 end, created_at`).all(at(nowMs)) as Idea[]);
   if (!due.length) return [];
   for (const i of due) save(i.id, { reminded_at: at(nowMs), reminders: i.reminders + 1,
-    remind_at: i.urgency ? at(nextReminder(i.urgency, nowMs, false)) : null }, false);
+    remind_at: i.urgency ? at(nextReminder(i.urgency, nowMs, false)) : null, remind_by: null }, false);
   const line = (i: Idea) => `${i.project === GENERAL ? '' : `${i.project}: `}${i.title}${i.status === 'built' ? ' (built, not deployed)' : ''}`;
   const body = due.length === 1 ? line(due[0]) : `${due.length} ideas: ${due.map(line).join('; ')}`;
   if (pushConfigured()) await notify(due.length === 1 ? 'A note to look at' : 'Notes to look at', body.slice(0, 230), { screen: 'ideas' }, 'ideas').catch(() => 0);

@@ -90,9 +90,46 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   DateTime? _lastMsg, _lastTry, lostSince;
   Timer? _timer;
 
+  // ---- Notifications (the bell, asked 2026-12-16): everything the Mac notified, newest first. The newest one also pops
+  // up at the top while the app is open. "Seen" is kept on this phone. ----
+  List<Json> notices = [];
+  int seenNotice = 0;
+  int get unseenNotices => notices.where((n) => (n['id'] as int) > seenNotice).length;
+  /// The notification to pop up now (set when one arrives live, not from a reconnect's replay).
+  final popup = ValueNotifier<Json?>(null);
+  bool _replaying = true;
+
+  Future<void> refreshNotices() async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/notices?limit=100'), headers: _headers).timeout(const Duration(seconds: 15));
+    if (r.statusCode != 200) return;
+    notices = List<Json>.from((jsonDecode(r.body) as Json)['notices'] as List);
+    notifyListeners();
+  }
+
+  /// Swiped away: gone here at once, then on the Mac.
+  Future<void> removeNotice(int id) async {
+    notices = notices.where((n) => n['id'] != id).toList();
+    notifyListeners();
+    await _post('/api/notices/$id/remove');
+  }
+
+  Future<void> clearNotices() async {
+    notices = [];
+    notifyListeners();
+    await _post('/api/notices/clear');
+  }
+
+  Future<void> markNoticesSeen() async {
+    if (notices.isEmpty) return;
+    seenNotice = notices.map((n) => n['id'] as int).reduce(max);
+    notifyListeners();
+    (await SharedPreferences.getInstance()).setInt('seen_notice', seenNotice);
+  }
+
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
     pairing = Pairing.parse(prefs.getString('pairing') ?? '');
+    seenNotice = prefs.getInt('seen_notice') ?? 0;
     loaded = true;
     notifyListeners();
     if (pairing != null) _start();
@@ -155,6 +192,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     _lastTry = DateTime.now();
     _sub?.cancel();
     _ch?.sink.close();
+    _replaying = true;   // what arrives before "caught_up" happened while away: listed, not popped up
     final ch = WebSocketChannel.connect(Uri.parse('ws://${p.host}:${p.port}/ws?t=${p.token}&since=$lastId'));
     _ch = ch;
     void lost([Object? _]) {
@@ -206,6 +244,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     // The replay of missed events is done: now ask for the current state, so an old replayed event (a note deleted
     // since, say) can't bring anything back.
     if (m['type'] == 'caught_up') {
+      _replaying = false;
+      refreshNotices().catchError((_) {});
       refreshUsage().catchError((_) {});
       refreshIdeas().catchError((_) {});
       refreshInbox().catchError((_) {});
@@ -268,6 +308,14 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
         refreshProjects();
       case 'work':
         refreshWork().catchError((_) {});
+      case 'notice':
+        final n = data as Json;
+        if (!notices.any((x) => x['id'] == n['id'])) notices = [n, ...notices].take(100).toList();
+        if (!_replaying) popup.value = n;
+      case 'notice_removed':
+        notices = notices.where((n) => n['id'] != (data as Json)['id']).toList();
+      case 'notices_cleared':
+        notices = [];
       case 'live':
         liveSessions = List<Json>.from(((data as Json)['sessions'] ?? const []) as List);
       case 'inbox':

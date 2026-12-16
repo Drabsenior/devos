@@ -12,7 +12,7 @@
 import { WORKTREES_DIR } from './config.ts';
 import { db, now, type Task } from './db.ts';
 import { emit, subscribe } from './events.ts';
-import { notify, pushConfigured } from './push.ts';
+import { notify } from './push.ts';
 import { usageStatus } from './usage.ts';
 import { status as macStatus } from './power.ts';
 import { proposeRules, danger } from './memory.ts';
@@ -146,7 +146,7 @@ function start(t: Task, d: Decision): Task {
   emit(t.id, 'autorun_started', { window: d.window, resets_at: d.resets_at, why: d.why, list: t.auto_when });
   const verb = t.status === 'queued' ? 'started' : 'continued';
   const when = t.auto_when === 'reset' ? 'now that your session has room' : d.window === 'five_hour' ? 'before your 5-hour window resets' : 'before your weekly usage resets';
-  if (pushConfigured()) void notify('DevOS', `${t.project}: ${verb} automatically ${when}: ${short(t.prompt)}`, { task_id: t.id }, t.id).catch(() => {});
+  void notify('DevOS', `${t.project}: ${verb} automatically ${when}: ${short(t.prompt)}`, { task_id: t.id }, t.id).catch(() => {});
   return task;
 }
 
@@ -203,7 +203,7 @@ export function startAutorun() {
         emit(d.id, 'paused', { reason: 'usage_limit' });
         const at = decideReset().opens_at;
         const when = at ? new Date(at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : 'it resets';
-        if (pushConfigured()) void notify('DevOS', `${d.project}: stopped by your session limit. It continues when the session resets${at ? ` at ${when}` : ''}.`, { task_id: d.id }, d.id).catch(() => {});
+        void notify('DevOS', `${d.project}: stopped by your session limit. It continues when the session resets${at ? ` at ${when}` : ''}.`, { task_id: d.id }, d.id).catch(() => {});
       } catch { /* not resumable: leave it for the developer */ }
     }
     // When an automatic run ends, or usage or a list changes, look again (the next one may start).

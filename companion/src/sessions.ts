@@ -13,7 +13,7 @@ import { basename, join, sep } from 'node:path';
 import { CLAUDE_BIN, PROJECTS_DIR, agentEnv } from './config.ts';
 import { db, now } from './db.ts';
 import { emit } from './events.ts';
-import { notify, pushConfigured } from './push.ts';
+import { notify } from './push.ts';
 import { PROTECTED } from './folders.ts';
 import { GENERAL, createIdea, projectName, outOfQuiet } from './ideas.ts';
 
@@ -229,7 +229,7 @@ export async function digestIfDue(nowMs = Date.now()) {
   if (!items.length) return 0;
   const line = (i: typeof items[number]) => `${i.project === GENERAL ? '' : `${i.project}: `}${i.title} (${STATE_WORDS[i.state] ?? i.state})`;
   const body = items.length === 1 ? line(items[0]) : `${items.length} to finish: ${items.slice(0, 4).map(line).join('; ')}${items.length > 4 ? '; …' : ''}`;
-  if (pushConfigured()) await notify(items.length === 1 ? 'Unfinished work' : 'Unfinished work to pick up', body.slice(0, 230), { screen: 'work' }, 'work', true).catch(() => 0);
+  await notify(items.length === 1 ? 'Unfinished work' : 'Unfinished work to pick up', body.slice(0, 230), { screen: 'work' }, 'work', true).catch(() => 0);
   return items.length;
 }
 

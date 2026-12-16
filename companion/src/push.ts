@@ -5,10 +5,20 @@ import { createSign } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { DATA } from './config.ts';
 import { db, now, getTask } from './db.ts';
-import { subscribe } from './events.ts';
+import { emit, subscribe } from './events.ts';
 
 const KEY_FILE = `${DATA}fcm-service-account.json`;
 db.exec('create table if not exists push_tokens (token text primary key, created_at text not null, last_ok text, last_error text)');
+// Every notification is also kept here, for the phone's bell (asked 2026-12-16): the list of what happened, with or
+// without push set up, and a notification missed or swiped away can still be found.
+db.exec(`create table if not exists notices (id integer primary key autoincrement, title text not null, body text not null,
+  data text not null, sound text not null, at text not null)`);
+export const listNotices = (limit = 100) => (db.prepare('select * from notices order by id desc limit ?').all(Math.min(Math.max(1, limit), 300)) as any[])
+  .map(n => ({ ...n, data: JSON.parse(n.data) }));
+/** Swiped away, or Clear all, on the phone: gone from the list for good. */
+export function removeNotice(id: number) { db.prepare('delete from notices where id = ?').run(id); emit(null, 'notice_removed', { id }); }
+export function clearNotices() { db.prepare('delete from notices').run(); emit(null, 'notices_cleared', {}); }
+setInterval(() => db.prepare("delete from notices where at < ?").run(new Date(Date.now() - 30 * 86_400_000).toISOString()), 6 * 3_600_000).unref();
 
 type Account = { project_id: string; client_email: string; private_key: string; token_uri?: string };
 const account = (): Account | null => (existsSync(KEY_FILE) ? JSON.parse(readFileSync(KEY_FILE, 'utf8')) : null);
@@ -35,19 +45,30 @@ async function accessToken(sa: Account): Promise<string> {
   return cached.token;
 }
 
-/** Send to every registered phone. `tag` collapses notifications for the same task into one. Returns sends that worked. */
-export async function notify(title: string, body: string, data: Record<string, string> = {}, tag?: string, loud = false): Promise<number> {
+/** How it sounds on the phone (an Android channel each): 'quiet' (Updates), 'loud' (Reminders and approvals: pops up
+ *  with the phone's sound), 'done' (Task finished: pops up with DevOS's own chime, even with the screen off). */
+type Sound = 'quiet' | 'loud' | 'done';
+const CHANNEL: Record<Sound, string> = { quiet: 'updates', loud: 'reminders', done: 'task_done' };
+
+/** Keep it for the bell, then send to every registered phone. `tag` collapses notifications for the same task into one.
+ *  Returns sends that worked. `loud`: true for 'loud' (older callers), or the sound by name. */
+export async function notify(title: string, body: string, data: Record<string, string> = {}, tag?: string, loud: boolean | Sound = false): Promise<number> {
+  const sound: Sound = loud === true ? 'loud' : loud === false ? 'quiet' : loud;
+  const at = now();
+  const id = Number(db.prepare('insert into notices (title, body, data, sound, at) values (?, ?, ?, ?, ?)').run(title, body, JSON.stringify(data), sound, at).lastInsertRowid);
+  emit(null, 'notice', { id, title, body, data, sound, at });
   const sa = account(); if (!sa) return 0;
   const tokens = db.prepare('select token from push_tokens').all() as { token: string }[];
   if (!tokens.length) return 0;
-  const at = await accessToken(sa); let ok = 0;
+  const bearer = await accessToken(sa); let ok = 0;
   for (const { token } of tokens) {
     const r = await fetch(`https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`, {
-      method: 'POST', headers: { authorization: `Bearer ${at}`, 'content-type': 'application/json' },
+      method: 'POST', headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
       body: JSON.stringify({ message: { token, notification: { title, body }, data,
-        // Reminders and approvals: the phone's "Reminders and approvals" channel, which pops up with a sound.
-        android: { priority: 'HIGH', notification: { tag: tag ?? 'devos', channel_id: loud ? 'reminders' : 'updates',
-          ...(loud ? { default_sound: true, default_vibrate_timings: true, notification_priority: 'PRIORITY_HIGH' } : {}) } } } }) });
+        // The channel sets the sound and the pop-up (Android 8+); the rest is for older phones.
+        android: { priority: 'HIGH', notification: { tag: tag ?? 'devos', channel_id: CHANNEL[sound],
+          ...(sound === 'loud' ? { default_sound: true, default_vibrate_timings: true, notification_priority: 'PRIORITY_HIGH' } : {}),
+          ...(sound === 'done' ? { sound: 'devos_done', default_vibrate_timings: true, notification_priority: 'PRIORITY_HIGH' } : {}) } } } }) });
     if (r.ok) { ok++; db.prepare('update push_tokens set last_ok = ? where token = ?').run(now(), token); continue; }
     const err = await r.text();
     // A phone that uninstalled the app or reset its token: forget it.
@@ -68,6 +89,8 @@ export function startPush() {
     else if (e.kind === 'task' && d.status === 'needs_you') text = `${project}: a task couldn't resume after a network drop`;
     else if (e.kind === 'stuck') text = `${project}: a task may be stuck`;
     if (!text || !e.task_id) return;
-    notify('DevOS', text, { task_id: e.task_id }, e.task_id, e.kind === 'approval' || d.status === 'needs_you').catch(err => console.error(`push: ${(err as Error).message}`));
+    // A finished or failed task rings with DevOS's own sound (asked 2026-12-16); questions use the loud channel.
+    const sound: Sound = e.kind === 'approval' || d.status === 'needs_you' ? 'loud' : e.kind === 'task' && (d.status === 'done' || d.status === 'failed') ? 'done' : 'quiet';
+    notify('DevOS', text, { task_id: e.task_id }, e.task_id, sound).catch(err => console.error(`push: ${(err as Error).message}`));
   });
 }

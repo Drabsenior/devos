@@ -4,14 +4,15 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.media.AudioAttributes
 import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Bundle
 import io.flutter.embedding.android.FlutterActivity
 
 class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Two notification channels (Android sets sound and pop-up per channel, and the user can change them in Settings):
-        // "Reminders and approvals" pops up with a sound; "Updates" (finished, failed, usage) is quieter.
+        // Notification channels (Android sets sound and pop-up per channel, and the user can change them in Settings):
+        // "Reminders and approvals" pops up with the phone's sound; "Task finished" with DevOS's chime; "Updates" is quieter.
         val nm = getSystemService(NotificationManager::class.java)
         val sound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
         val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build()
@@ -21,7 +22,16 @@ class MainActivity : FlutterActivity() {
             enableVibration(true)
         })
         nm.createNotificationChannel(NotificationChannel("updates", "Updates", NotificationManager.IMPORTANCE_DEFAULT).apply {
-            description = "Tasks finished or failed, usage warnings"
+            description = "Automatic runs, usage warnings"
+        })
+        // A task finished or failed: DevOS's own chime (res/raw/devos_done.ogg), so it's told apart from other apps even
+        // with the screen off (asked 2026-12-16). A channel's sound is fixed once made: a new sound needs a new channel id.
+        val chime = Uri.parse("android.resource://$packageName/raw/devos_done")
+        nm.createNotificationChannel(NotificationChannel("task_done", "Task finished", NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "A task finished or failed: plays DevOS's chime"
+            setSound(chime, attrs)
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0, 180, 120, 180)
         })
     }
 }

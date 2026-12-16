@@ -300,3 +300,10 @@ From the first day on real projects:
   and their steps could be missing on the phone, and a task removed on the Mac stayed there. Now the phone reloads the
   Mac's tasks and open questions on every reconnect and when it wakes, and a task's whole log loads when it's opened
   (`GET /api/tasks/:id/events`). Tested: `scripts/sync-test.ts` (7/7).
+- **Notifications in the app:** every notification is also kept on the Mac (`notices`, 30 days, `GET /api/notices`)
+  and sent as an event. A bell beside the connection chip shows them, with a badge for ones not seen yet (kept on the
+  phone); a new one pops up at the top over any page for 5 s, and tapping opens what it's about.
+  Swipe one to remove it, or Clear all (confirmed): both remove them on the Mac too.
+- **A finished or failed task rings with DevOS's own chime** (`res/raw/devos_done.ogg`, made with ffmpeg) on a new
+  "Task finished" channel (high importance: pops up and sounds with the screen off). Questions keep the phone's own
+  sound; automatic runs and usage stay quiet. `POST /api/push-test {sound: 'done'}` plays it.

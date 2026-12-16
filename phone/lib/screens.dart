@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import 'note_screen.dart' show replyStyle;
+import 'notices.dart' show NoticeBell;
 
 import 'project_screen.dart' show showProject;
 import 'terminal_screen.dart';
@@ -53,15 +54,19 @@ class ConnectionChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final (color, word) = store.live ? (Colors.green, 'live') : (store.lostSince != null ? (Colors.red, 'offline') : (Colors.amber, 'connecting'));
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4),
-      child: ActionChip(
-        avatar: Icon(Icons.circle, size: 10, color: color),
-        label: Text(word, style: const TextStyle(fontSize: 12)),
-        visualDensity: VisualDensity.compact,
-        onPressed: () => showConnection(context, store),
+    // The bell sits beside it on every page that shows the connection.
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      NoticeBell(store: store),
+      Padding(
+        padding: const EdgeInsets.only(right: 4),
+        child: ActionChip(
+          avatar: Icon(Icons.circle, size: 10, color: color),
+          label: Text(word, style: const TextStyle(fontSize: 12)),
+          visualDensity: VisualDensity.compact,
+          onPressed: () => showConnection(context, store),
+        ),
       ),
-    );
+    ]);
   }
 }
 

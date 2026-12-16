@@ -9,7 +9,7 @@ import { db, now } from './db.ts';
 import { emit, subscribe } from './events.ts';
 import { listProjects, startTask } from './agent.ts';
 import { setAutoRun } from './autorun.ts';
-import { notify, pushConfigured } from './push.ts';
+import { notify } from './push.ts';
 import { linkedFolder } from './folders.ts';
 
 db.exec(`
@@ -194,7 +194,7 @@ export async function checkReminders(nowMs = Date.now()) {
     remind_at: i.urgency ? at(nextReminder(i.urgency, nowMs, false)) : null, remind_by: null }, false);
   const line = (i: Idea) => `${i.project === GENERAL ? '' : `${i.project}: `}${i.title}${i.status === 'built' ? ' (built, not deployed)' : ''}`;
   const body = due.length === 1 ? line(due[0]) : `${due.length} ideas: ${due.map(line).join('; ')}`;
-  if (pushConfigured()) await notify(due.length === 1 ? 'A note to look at' : 'Notes to look at', body.slice(0, 230), { screen: 'ideas' }, 'ideas', true).catch(() => 0);
+  await notify(due.length === 1 ? 'A note to look at' : 'Notes to look at', body.slice(0, 230), { screen: 'ideas' }, 'ideas', true).catch(() => 0);
   return due.map(i => i.id);
 }
 

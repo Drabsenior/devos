@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 
 import 'home.dart';
+import 'notices.dart';
 import 'push.dart';
 import 'screens.dart';
 import 'store.dart';
@@ -25,6 +26,8 @@ class DevOSApp extends StatelessWidget {
     return MaterialApp(
       navigatorKey: navigatorKey,
       title: 'DevOS',
+      // The newest notification pops up over any page.
+      builder: (context, child) => NoticePopup(store: store, navigator: navigatorKey, child: child ?? const SizedBox.shrink()),
       theme: roundedTheme(Brightness.light),
       darkTheme: roundedTheme(Brightness.dark),
       home: ListenableBuilder(

@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The task-finished chime is used by name (a notification channel's sound), not from code: keep it in release builds. -->
+<resources xmlns:tools="http://schemas.android.com/tools" tools:keep="@raw/devos_done" />

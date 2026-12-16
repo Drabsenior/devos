@@ -4,10 +4,7 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 
-import 'ideas_screen.dart';
-import 'screens.dart';
-import 'usage_screen.dart';
-import 'work_screen.dart';
+import 'notices.dart';
 import 'store.dart';
 
 class Push {
@@ -38,20 +35,7 @@ class Push {
   }
 
   void _open(RemoteMessage msg) {
-    if (msg.data['screen'] == 'ideas' && store.pairing != null) {
-      navigator.currentState?.push(MaterialPageRoute(builder: (_) => NotesScreen(store: store)));
-      return;
-    }
-    if (msg.data['screen'] == 'work' && store.pairing != null) {
-      navigator.currentState?.push(MaterialPageRoute(builder: (_) => WorkScreen(store: store)));
-      return;
-    }
-    if (msg.data['screen'] == 'usage' && store.pairing != null) {
-      navigator.currentState?.push(MaterialPageRoute(builder: (_) => UsageScreen(store: store)));
-      return;
-    }
-    final id = msg.data['task_id'] as String?;
-    if (id == null || store.pairing == null) return;
-    navigator.currentState?.push(MaterialPageRoute(builder: (_) => TaskScreen(store: store, taskId: id)));
+    final nav = navigator.currentState;
+    if (nav != null) openNotice(nav, store, msg.data);
   }
 }

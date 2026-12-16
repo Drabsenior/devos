@@ -3,7 +3,7 @@
 // ADR's fallback for a native assertion. -s keeps a closed Mac running on power, -i covers battery; -w ends it if the
 // companion dies. Sleep is noticed from gaps in a 5 s tick (spike 06), since Node gets no IOKit notifications.
 import { spawn, execFile, execFileSync, type ChildProcess } from 'node:child_process';
-import { notify, pushConfigured } from './push.ts';
+import { notify } from './push.ts';
 import { tailnetBrief } from './tailnet.ts';
 import { emit } from './events.ts';
 import { embeddedTailnet, missingTools } from './config.ts';
@@ -82,7 +82,7 @@ export function publish() {
   if (key !== lastPublished) { lastPublished = key; emit(null, 'mac', s); }
 }
 
-const push = (text: string) => { if (pushConfigured()) void notify('DevOS', text, { screen: 'home' }, 'power', true).catch(() => 0); };
+const push = (text: string) => { void notify('DevOS', text, { screen: 'home' }, 'power', true).catch(() => 0); };
 
 /** While away: the charger coming and going, and the battery running down. */
 function onBattery() {

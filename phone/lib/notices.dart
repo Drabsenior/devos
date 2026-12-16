@@ -1,0 +1,231 @@
+// Notifications inside the app (asked 2026-12-16): a bell beside the connection chip with what the Mac notified (task
+// finished, waiting for your Allow, reminders, usage, power), and the newest popping up at the top while the app is
+// open. Tapping one opens what it's about, the same as tapping the phone's notification.
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import 'ideas_screen.dart';
+import 'screens.dart';
+import 'store.dart';
+import 'usage_screen.dart';
+import 'work_screen.dart';
+
+/// Where a notification leads: its task, Notes, Unfinished work, usage, or nowhere (Home).
+void openNotice(NavigatorState nav, Store store, Json data) {
+  if (store.pairing == null) return;
+  final Widget? page = switch (data['screen']) {
+    'ideas' => NotesScreen(store: store),
+    'work' => WorkScreen(store: store),
+    'usage' => UsageScreen(store: store),
+    _ => data['task_id'] is String ? TaskScreen(store: store, taskId: data['task_id'] as String) : null,
+  };
+  if (page != null) nav.push(MaterialPageRoute(builder: (_) => page));
+}
+
+IconData noticeIcon(Json n) => switch (n['sound']) {
+      'done' => Icons.task_alt,
+      'loud' => Icons.front_hand_outlined,
+      _ => (n['data'] as Json?)?['screen'] == 'usage' ? Icons.speed : Icons.notifications_none,
+    };
+
+String _when(String? at) {
+  final t = DateTime.tryParse(at ?? '')?.toLocal();
+  if (t == null) return '';
+  final d = DateTime.now().difference(t);
+  if (d.inMinutes < 1) return 'just now';
+  if (d.inHours < 1) return '${d.inMinutes} min ago';
+  if (d.inDays < 1) return '${d.inHours} h ago';
+  return '${t.day}/${t.month} ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+}
+
+/// The bell: a badge with how many arrived since you last looked.
+class NoticeBell extends StatelessWidget {
+  const NoticeBell({super.key, required this.store});
+  final Store store;
+
+  @override
+  Widget build(BuildContext context) {
+    final n = store.unseenNotices;
+    return IconButton(
+      tooltip: 'Notifications',
+      visualDensity: VisualDensity.compact,
+      onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => NoticesScreen(store: store))),
+      icon: Badge(
+        isLabelVisible: n > 0,
+        label: Text(n > 99 ? '99+' : '$n'),
+        child: Icon(n > 0 ? Icons.notifications : Icons.notifications_none),
+      ),
+    );
+  }
+}
+
+class NoticesScreen extends StatefulWidget {
+  const NoticesScreen({super.key, required this.store});
+  final Store store;
+
+  @override
+  State<NoticesScreen> createState() => _NoticesScreenState();
+}
+
+class _NoticesScreenState extends State<NoticesScreen> {
+  late final int _seenBefore = widget.store.seenNotice;   // what was new when the page opened stays marked
+
+  @override
+  void initState() {
+    super.initState();
+    widget.store.refreshNotices().catchError((_) {}).whenComplete(widget.store.markNoticesSeen);
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: widget.store,
+        builder: (context, _) {
+          final theme = Theme.of(context);
+          final list = widget.store.notices;
+          return Scaffold(
+            appBar: AppBar(title: const Text('Notifications'), actions: [
+              if (list.isNotEmpty)
+                TextButton(
+                  onPressed: () async {
+                    final ok = await showDialog<bool>(
+                      context: context,
+                      builder: (ctx) => AlertDialog(
+                        title: const Text('Clear all notifications?'),
+                        content: Text('All ${list.length} are removed from the list on your phone and your Mac.'),
+                        actions: [
+                          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+                          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Clear all')),
+                        ],
+                      ),
+                    );
+                    if (ok != true || !context.mounted) return;
+                    final m = ScaffoldMessenger.of(context);
+                    widget.store.clearNotices().catchError((e) => m.showSnackBar(SnackBar(content: Text('$e'.replaceFirst('Exception: ', '')))));
+                  },
+                  child: const Text('Clear all'),
+                ),
+            ]),
+            body: list.isEmpty
+                ? const Center(child: Text('Nothing yet.'))
+                : RefreshIndicator(
+                    onRefresh: widget.store.refreshNotices,
+                    child: ListView.separated(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      itemCount: list.length,
+                      separatorBuilder: (_, _) => const Divider(height: 1, indent: 72),
+                      itemBuilder: (context, i) {
+                        final n = list[i];
+                        final fresh = (n['id'] as int) > _seenBefore;
+                        // Swipe either way to remove it.
+                        return Dismissible(
+                          key: ValueKey('notice-${n['id']}'),
+                          background: Container(color: theme.colorScheme.errorContainer, alignment: Alignment.centerLeft,
+                              padding: const EdgeInsets.symmetric(horizontal: 24), child: Icon(Icons.delete_outline, color: theme.colorScheme.onErrorContainer)),
+                          secondaryBackground: Container(color: theme.colorScheme.errorContainer, alignment: Alignment.centerRight,
+                              padding: const EdgeInsets.symmetric(horizontal: 24), child: Icon(Icons.delete_outline, color: theme.colorScheme.onErrorContainer)),
+                          onDismissed: (_) => widget.store.removeNotice(n['id'] as int).catchError((_) {}),
+                          child: ListTile(
+                          leading: CircleAvatar(
+                            backgroundColor: fresh ? theme.colorScheme.primaryContainer : theme.colorScheme.surfaceContainerHighest,
+                            child: Icon(noticeIcon(n), size: 20),
+                          ),
+                          title: Text(n['body'] as String, style: fresh ? const TextStyle(fontWeight: FontWeight.w600) : null),
+                          subtitle: Text('${n['title'] == 'DevOS' ? '' : '${n['title']} · '}${_when(n['at'] as String?)}'),
+                          onTap: () => openNotice(Navigator.of(context), widget.store, (n['data'] as Json?) ?? const {}),
+                        ));
+                      },
+                    ),
+                  ),
+          );
+        },
+      );
+}
+
+/// The newest notification, popping up at the top over whatever page is open for a few seconds. Tap to open it,
+/// swipe it up to hide it.
+class NoticePopup extends StatefulWidget {
+  const NoticePopup({super.key, required this.store, required this.navigator, required this.child});
+  final Store store;
+  final GlobalKey<NavigatorState> navigator;
+  final Widget child;
+
+  @override
+  State<NoticePopup> createState() => _NoticePopupState();
+}
+
+class _NoticePopupState extends State<NoticePopup> {
+  Json? _shown;
+  bool _visible = false;
+  Timer? _hide;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.store.popup.addListener(_arrived);
+  }
+
+  @override
+  void dispose() {
+    widget.store.popup.removeListener(_arrived);
+    _hide?.cancel();
+    super.dispose();
+  }
+
+  void _arrived() {
+    final n = widget.store.popup.value;
+    if (n == null) return;
+    setState(() {
+      _shown = n;
+      _visible = true;
+    });
+    _hide?.cancel();
+    _hide = Timer(const Duration(seconds: 5), _close);
+  }
+
+  void _close() {
+    if (mounted) setState(() => _visible = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final n = _shown;
+    return Stack(children: [
+      widget.child,
+      if (n != null)
+        AnimatedPositioned(
+          duration: const Duration(milliseconds: 280),
+          curve: Curves.easeOutCubic,
+          left: 12,
+          right: 12,
+          top: _visible ? MediaQuery.paddingOf(context).top + 8 : -140,
+          child: GestureDetector(
+            onVerticalDragEnd: (d) => (d.primaryVelocity ?? 0) < 0 ? _close() : null,
+            onTap: () {
+              _close();
+              final nav = widget.navigator.currentState;
+              if (nav != null) openNotice(nav, widget.store, (n['data'] as Json?) ?? const {});
+              widget.store.markNoticesSeen();
+            },
+            child: Material(
+              elevation: 6,
+              color: theme.colorScheme.secondaryContainer,
+              borderRadius: BorderRadius.circular(20),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                child: Row(children: [
+                  Icon(noticeIcon(n), color: theme.colorScheme.onSecondaryContainer),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(n['body'] as String,
+                        maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: theme.colorScheme.onSecondaryContainer)),
+                  ),
+                ]),
+              ),
+            ),
+          ),
+        ),
+    ]);
+  }
+}

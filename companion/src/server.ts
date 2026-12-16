@@ -12,7 +12,7 @@ import { listWork, scan, actOnWork } from './sessions.ts';
 import { liveSessions, sessionActivity } from './live.ts';
 import { changes, merge, discard } from './review.ts';
 import { leaveCheck, approveLeave } from './leave.ts';
-import { addToken, notify, pushConfigured } from './push.ts';
+import { addToken, notify, pushConfigured, listNotices, removeNotice, clearNotices } from './push.ts';
 import { startQueued } from './agent.ts';
 import { autoStatus, setAutoSettings, setAutoRun } from './autorun.ts';
 import { recentPrompts, promptProjects, promptsOf } from './prompts.ts';
@@ -59,8 +59,10 @@ export function makeServer(token: string) {
       if (req.method === 'POST' && url.pathname === '/api/push-token') { addToken(String((await body(req)).token ?? '')); return send(res, 200, { ok: true, configured: pushConfigured() }); }
       if (req.method === 'POST' && url.pathname === '/api/push-test') {
         if (!pushConfigured()) return send(res, 400, { error: 'push is not set up on the Mac (no Firebase key)' });
-        const tid = String((await body(req)).task_id ?? '');   // optional: a task the notification opens when tapped
-        return send(res, 200, { sent: await notify('DevOS', 'Test notification: push works.', /^[0-9a-f]{8}$/.test(tid) ? { task_id: tid } : {}, 'test') });
+        const b = await body(req); const tid = String(b.task_id ?? '');   // optional: a task the notification opens when tapped
+        const sound = (['quiet', 'loud', 'done'] as const).find(x => x === b.sound) ?? 'quiet';   // try each channel's sound
+        return send(res, 200, { sent: await notify('DevOS', sound === 'done' ? 'Test: this is how a finished task sounds.' : 'Test notification: push works.',
+          /^[0-9a-f]{8}$/.test(tid) ? { task_id: tid } : {}, 'test', sound) });
       }
       if (req.method === 'GET' && url.pathname === '/api/projects') return send(res, 200, { projects: listProjects(), details: projectsWithDescriptions() });
       const pm = url.pathname.match(/^\/api\/projects\/([\w.-]+)$/);
@@ -196,6 +198,10 @@ export function makeServer(token: string) {
       }
       // The phone's whole picture of tasks after a reconnect (it can't rely on replayed events alone: the replay holds the
       // latest 2,000, and a task removed here never sends one).
+      if (req.method === 'POST' && url.pathname === '/api/notices/clear') { clearNotices(); return send(res, 200, { ok: true }); }
+      const nd = url.pathname.match(/^\/api\/notices\/(\d+)\/remove$/);
+      if (req.method === 'POST' && nd) { removeNotice(Number(nd[1])); return send(res, 200, { ok: true }); }
+      if (req.method === 'GET' && url.pathname === '/api/notices') return send(res, 200, { notices: listNotices(Number(url.searchParams.get('limit') ?? 100)) });
       if (req.method === 'GET' && url.pathname === '/api/tasks') return send(res, 200, { tasks: listTasks(Number(url.searchParams.get('limit') ?? 50)), approvals: pendingApprovals(), last_event_id: lastEventId() });
       const te = url.pathname.match(/^\/api\/tasks\/([0-9a-f]+)\/events$/);   // one task's whole log, for opening an older task
       if (req.method === 'GET' && te) return send(res, 200, { events: taskEvents(te[1]) });

@@ -12,6 +12,7 @@ import 'terminal_screen.dart';
 import 'usage_screen.dart';
 import 'work_screen.dart';
 import 'live_screen.dart';
+import 'activities_screen.dart';
 
 /// The dashboard: status tiles (connection, Mac, session, week, tasks, automatic runs), then only what's due.
 /// The "+" adds a note or a task; everything else is in the menu.
@@ -512,6 +513,16 @@ class AppMenu extends StatelessWidget {
           'Ideas and plans, by project',
           () => go(NotesScreen(store: store)),
           badge: store.ideasDue + store.inboxWaiting,
+        ),
+        item(
+          Icons.inbox_outlined,
+          'Activities',
+          store.activities.isEmpty
+              ? 'Work from your CRM and other systems'
+              : '${store.activities.values.where((a) => a['status'] != 'done').length} open · ${store.sources.map((s) => s['name']).toSet().join(', ')}',
+          () => go(ActivitiesScreen(store: store)),
+          // Built and waiting for your review and merge.
+          badge: store.activities.values.where((a) => a['status'] == 'built').length,
         ),
         item(
           Icons.pending_actions,

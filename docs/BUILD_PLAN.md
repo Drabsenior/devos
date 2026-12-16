@@ -307,3 +307,32 @@ From the first day on real projects:
 - **A finished or failed task rings with DevOS's own chime** (`res/raw/devos_done.ogg`, made with ffmpeg) on a new
   "Task finished" channel (high importance: pops up and sounds with the screen off). Questions keep the phone's own
   sound; automatic runs and usage stay quiet. `POST /api/push-test {sound: 'done'}` plays it.
+
+## Milestone 16: the ingestor (asked 2026-12-16)
+Work that lives in another system comes into a DevOS project by itself. A **source** is an adapter with a schedule
+and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`). CutCRM is the first.
+
+- **CutCRM** (read from the CutCrm-Frontend code): sign in with `POST /api/TokenAuth/Authenticate` and an
+  `Abp-TenantId` header (the organization comes from the email); open activities assigned to you from
+  `Activity/GetAll?AssignedToUserId=&ActivityStatus=0`; `@Name` mentions in an activity's notes from
+  `/api/notifications?type=activitycomment`; the notes thread from `ActivityComment/GetListByActivityId`. The deadline is
+  `originalDueDate` (the CRM moves an overdue activity's `date` to today every day). The login is in the Keychain
+  (`dev.devos.cutcrm`, account = email); the token only in memory.
+- **Every 4 hours** (and "Pull now"): new activities in, changed ones updated (their assessment redone), ones no longer
+  open there closed here. Only the chosen types (Dev, Support) come in.
+- **Each new activity is assessed** by Claude reading the project's code (read-only, the chat's code guard), one at a
+  time, soonest deadline first: what's asked, built / partly / not built, what's wrong, how to fix it, effort, and a
+  priority. The deadline sets the priority (overdue or today 1, under 3 days 2, under 2 weeks 3); Claude's reading
+  breaks ties and may raise it. A real assessment took 78 s and about $0.016 (SDK estimate).
+- **On the phone:** the project page has Activities (open, urgent, to assess). The list is sorted by priority and
+  deadline; long-press selects (Select all) to build, background, assess again or mark done. An activity's page shows
+  what was asked, the CRM notes, the assessment, the build's live progress, a background switch, Build now, Mark done,
+  and "Done in CutCRM" (confirmed: it sends the activity back with status 1 and its project stages unchanged).
+- **Background:** the build waits for an automatic run (when usage has room) and asks on the phone when it needs you.
+  A finished build moves the activity to review; merging marks it done in DevOS and asks whether to mark it done in
+  the CRM too. Tested: `scripts/ingest-test.ts` (13/13).
+- **Talk it through** (asked 2026-12-16): each activity has a conversation (a chat with `activity_id`) where the
+  developer adds detail or disagrees with the assessment, by text or voice. Claude starts from the activity, its CRM
+  notes and the assessment, can look in the code (read-only), takes the developer's word on intent and restates what's
+  settled as "**Agreed:**". "Update the assessment with this" redoes the assessment with the conversation; the build
+  gets the whole conversation (the latest word wins).

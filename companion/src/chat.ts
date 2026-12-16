@@ -17,6 +17,7 @@ import { db, now } from './db.ts';
 import { emit, flash } from './events.ts';
 import { GENERAL, createIdea, listIdeas, getIdea, linkChat, touchIdea, addToIdea, hasCode } from './ideas.ts';
 import { projectsWithDescriptions } from './inbox.ts';
+import { getActivity } from './ingest.ts';
 import { geminiKey } from './voice.ts';
 import { linkedFolder, repoDir, SECRET } from './folders.ts';
 
@@ -26,7 +27,7 @@ const GEMINI_CHAT = process.env.DEVOS_GEMINI_CHAT_MODEL ?? 'gemini-3.5-flash';
 const MODEL = process.env.DEVOS_CHAT_MODEL ?? 'sonnet';
 const HISTORY = 30;   // messages of the chat sent back each turn
 
-export type Chat = { id: string; project: string | null; title: string; created_at: string; updated_at: string; idea_id: string | null };
+export type Chat = { id: string; project: string | null; title: string; created_at: string; updated_at: string; idea_id: string | null; activity_id?: string | null };
 export type Msg = { id: string; chat_id: string; role: 'you' | 'claude'; text: string; status: 'writing' | 'done' | 'error'; error: string | null; cost_usd: number | null; at: string; looked?: string | null };
 
 const id = () => randomBytes(4).toString('hex');
@@ -118,8 +119,9 @@ function recentActivity(): string {
   return lines.join('\n');
 }
 
-function system(project: string | null, ideaId: string | null = null, code = false, web = false) {
+function system(project: string | null, ideaId: string | null = null, code = false, web = false, activityId: string | null = null) {
   const note = ideaId ? getIdea(ideaId) : undefined;
+  const act = activityId ? getActivity(activityId) : undefined;
   const projects = projectsWithDescriptions().filter(p => p.name !== GENERAL)
     .map(p => `- ${p.name}${p.description ? `: ${p.description}` : ''}${p.has_code ? '' : ' (notes only)'}`).join('\n');
   const notes = project ? listIdeas().filter(i => i.project === project && i.id !== ideaId && !['deployed', 'dropped'].includes(i.status as string)).slice(0, 40)
@@ -153,7 +155,28 @@ ${projects || '(none listed yet)'}
 ${recent ? `\nWhat they've been doing lately (newest first):\n${recent}\n` : ''}${note ? `\nThis conversation is about their note in ${note.project === GENERAL ? 'no particular project' : `"${note.project}"`} (${note.status}, ${note.urgency ?? 'no urgency'}):
 "${note.title}"
 ${note.text}` : ''}
-${project && project !== GENERAL ? `\nOther open notes in "${project}":\n${notes || '(none)'}` : ''}`;
+${project && project !== GENERAL ? `\nOther open notes in "${project}":\n${notes || '(none)'}` : ''}${act ? activityContext(act) : ''}`;
+}
+
+/** An activity's conversation: Claude starts from what was asked and what the assessment found, and the developer
+ *  refines it (more detail, or "no, that's not what I want"). What they settle here goes into the build. */
+function activityContext(a: NonNullable<ReturnType<typeof getActivity>>) {
+  const r = a.assessment as any;
+  return `
+
+This conversation is about an activity from ${a.source_name} (${a.type ?? 'activity'}${a.assigned_by ? `, assigned by ${a.assigned_by}` : ''}${a.deadline ? `, due ${a.deadline.slice(0, 10)}` : ''}):
+"${a.title}"
+${a.description}${a.notes ? `\n\nNotes on it in ${a.source_name}:\n${a.notes}` : ''}
+${r ? `\nAn assessment of the code found (read-only, before this conversation):
+- Built: ${r.built}; effort: ${r.effort}
+- Today: ${r.state}${r.wrong ? `\n- Likely wrong: ${r.wrong}` : ''}
+- How: ${r.fix}` : '\nIt hasn\'t been assessed yet.'}
+
+The developer is here to refine this: to add detail, correct what the request means, or disagree with the assessment.
+Their word on what they want wins over the assessment and over your own reading. Check the code when it matters, then say
+plainly what changes: the scope, the approach, the files, the size of the job. Keep it short. When they've settled
+something, restate it in one line starting with "**Agreed:**" so it's clear what the build will do. The build (the
+"Build now" button on this activity) gets this whole conversation.`;
 }
 
 function update(mid: string, f: Partial<Msg>) {
@@ -162,12 +185,12 @@ function update(mid: string, f: Partial<Msg>) {
 }
 
 /** Add your message, then stream Claude's answer to the phone ('chat' events). Returns at once with both messages. */
-export function say(cid: string | null, text: string, project: string | null = null, ideaId: string | null = null, code = false) {
+export function say(cid: string | null, text: string, project: string | null = null, ideaId: string | null = null, code = false, activityId: string | null = null) {
   text = text.trim(); if (!text) throw new Error('say something first');
   const t = now();
   if (!cid) {
     cid = id();
-    db.prepare('insert into chats (id, project, title, created_at, updated_at, idea_id) values (?, ?, ?, ?, ?, ?)').run(cid, project || null, text.slice(0, 80), t, t, ideaId);
+    db.prepare('insert into chats (id, project, title, created_at, updated_at, idea_id, activity_id) values (?, ?, ?, ?, ?, ?, ?)').run(cid, project || null, text.slice(0, 80), t, t, ideaId, activityId);
     if (ideaId) linkChat(ideaId, cid);
   }
   const c = getChat(cid); if (!c) throw new Error('no such chat');
@@ -287,7 +310,7 @@ async function answer(c: Chat, reply: Msg, code = false) {
     const options = root
       ? { tools: ['Read', 'Grep', 'Glob', 'Bash'], canUseTool: guard, hooks: { PreToolUse: [{ hooks: [hook] }] }, permissionMode: 'default', maxTurns: 24, cwd: root }
       : { tools: ['WebSearch', 'WebFetch'], canUseTool: webOnly, permissionMode: 'default', maxTurns: 8, cwd: DATA };
-    for await (const m of query({ prompt, options: { pathToClaudeCodeExecutable: CLAUDE_BIN, model: MODEL, systemPrompt: system(c.project, c.idea_id, !!root, !root),
+    for await (const m of query({ prompt, options: { pathToClaudeCodeExecutable: CLAUDE_BIN, model: MODEL, systemPrompt: system(c.project, c.idea_id, !!root, !root, c.activity_id ?? null),
       settingSources: [], persistSession: false, includePartialMessages: true, env: agentEnv(), ...options } as any })) {
       const ev = (m as any).event;
       if (m.type === 'stream_event' && ev?.type === 'content_block_delta' && ev.delta?.type === 'text_delta') { text += ev.delta.text; push(); }

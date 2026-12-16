@@ -5,6 +5,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'activities_screen.dart';
 import 'ideas_screen.dart';
 import 'screens.dart';
 import 'store.dart';
@@ -18,6 +19,8 @@ void openNotice(NavigatorState nav, Store store, Json data) {
     'ideas' => NotesScreen(store: store),
     'work' => WorkScreen(store: store),
     'usage' => UsageScreen(store: store),
+    'activities' => data['project'] is String ? ActivitiesScreen(store: store, project: data['project'] as String) : null,
+    'activity' => data['activity_id'] is String ? ActivityScreen(store: store, id: data['activity_id'] as String) : null,
     _ => data['task_id'] is String ? TaskScreen(store: store, taskId: data['task_id'] as String) : null,
   };
   if (page != null) nav.push(MaterialPageRoute(builder: (_) => page));

@@ -255,6 +255,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       refreshWork().catchError((_) {});
       refreshLive().catchError((_) {});
       refreshTasks().catchError((_) {});
+      refreshActivities().catchError((_) {});
     }
     notifyListeners();
   }
@@ -317,6 +318,10 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
         final n = data as Json;
         if (!notices.any((x) => x['id'] == n['id'])) notices = [n, ...notices].take(100).toList();
         if (!_replaying) popup.value = n;
+      case 'activity':
+        if (data is Json && data['id'] is String) activities[data['id'] as String] = data;
+      case 'sources':
+        sources = List<Json>.from(((data as Json)['sources'] ?? const []) as List);
       case 'notice_removed':
         notices = notices.where((n) => n['id'] != (data as Json)['id']).toList();
       case 'notices_cleared':
@@ -699,6 +704,57 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     } catch (_) {
       _logLoaded.remove(taskId);   // try again next time it's opened
     }
+  }
+
+  // ---- The ingestor: sources (CutCRM, …) and the activities they bring into projects. ----
+  final Map<String, Json> activities = {};
+  List<Json> sources = [];
+
+  Future<void> refreshActivities() async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/activities'), headers: _headers).timeout(const Duration(seconds: 20));
+    if (r.statusCode != 200) return;
+    final j = jsonDecode(r.body) as Json;
+    activities
+      ..clear()
+      ..addEntries((j['activities'] as List).cast<Json>().map((a) => MapEntry(a['id'] as String, a)));
+    sources = List<Json>.from(j['sources'] as List);
+    notifyListeners();
+  }
+
+  /// One project's activities, or every project's (null).
+  List<Json> activitiesOf(String? project) => activities.values.where((a) => project == null || a['project'] == project).toList();
+
+  Future<Json> activityAction(String id, String action, [Json? body]) async {
+    final j = await _post('/api/activities/${Uri.encodeComponent(id)}/$action', body);
+    final a = j['activity'] as Json;
+    activities[a['id'] as String] = a;
+    notifyListeners();
+    return a;
+  }
+
+  /// Several at once: assess, build, background (on), done (on). Returns the errors, if any.
+  Future<List<String>> activitiesBulk(List<String> ids, String action, {bool on = true}) async {
+    final j = await _post('/api/activities/bulk', {'ids': ids, 'action': action, 'on': on});
+    final errors = <String>[];
+    for (final r in (j['results'] as List).cast<Json>()) {
+      if (r['error'] != null) {
+        errors.add('${activities[r['id']]?['title'] ?? r['id']}: ${r['error']}');
+      } else {
+        activities[r['id'] as String] = r;
+      }
+    }
+    notifyListeners();
+    return errors;
+  }
+
+  Future<Json> pullSource(String id) => _post('/api/sources/$id/pull');
+
+  /// Talk about an activity: more detail, or disagreeing with its assessment. Claude's answer streams in.
+  Future<void> activitySay(String id, String text) async {
+    final j = await _post('/api/activities/${Uri.encodeComponent(id)}/say', {'text': text});
+    _applyChat(j);
+    if (j['activity'] is Json) activities[id] = j['activity'] as Json;
+    notifyListeners();
   }
 
   Future<void> refreshLive() async {

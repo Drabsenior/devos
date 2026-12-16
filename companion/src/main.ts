@@ -1,4 +1,5 @@
 // DevOS companion. Starts the phone server on the Tailscale address once the interface has it, retrying until then.
+import { startIngest } from './ingest.ts';
 import { PORT, bindHost, embeddedTailnet, token } from './config.ts';
 import { startTailnet } from './tailnet.ts';
 import { markInterrupted } from './db.ts';
@@ -28,6 +29,7 @@ startIdeas();
 startAutorun();
 startPrompts();
 startWork();
+startIngest();
 startLive();
 void canReachApi().then(ok => { setOnline(ok); publish(); });
 const tok = token();

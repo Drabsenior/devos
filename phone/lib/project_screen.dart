@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'ideas_screen.dart' show NoteTile, noteRank, projectLabel, statusLabels, general;
 import 'screens.dart' as s show TaskScreen, statusLabel, taskStatusIcon, newTask, ConnectionChip;
+import 'activities_screen.dart';
 import 'store.dart';
 
 void showProject(BuildContext context, Store store, String project) =>
@@ -81,6 +82,28 @@ class ProjectScreen extends StatelessWidget {
                     : hasCode ? 'Code here: DevOS can run tasks in it.' : 'Notes only: DevOS never runs tasks in it.', style: theme.textTheme.bodySmall),
               ),
               if ((!hasCode || works) && project != general) _FolderRow(store: store, project: project, folder: folder, works: works),
+              // Work from other systems (CutCRM, …) that lands in this project.
+              if (store.activitiesOf(project).isNotEmpty || store.sources.any((s) => s['project'] == project))
+                Builder(builder: (context) {
+                  final acts = store.activitiesOf(project);
+                  final open = acts.where((a) => a['status'] != 'done').length;
+                  final waiting = acts.where((a) => a['status'] == 'new' || a['status'] == 'assessing').length;
+                  final urgent = acts.where((a) => a['status'] != 'done' && a['priority'] == 1).length;
+                  return Card(
+                    margin: const EdgeInsets.only(top: 12),
+                    child: ListTile(
+                      leading: const Icon(Icons.inbox_outlined),
+                      title: Text('Activities · $open open'),
+                      subtitle: Text([
+                        store.sources.where((s) => s['project'] == project).map((s) => s['name']).join(', '),
+                        if (urgent > 0) '$urgent urgent',
+                        if (waiting > 0) '$waiting to assess',
+                      ].where((x) => x.isNotEmpty).join(' · ')),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ActivitiesScreen(store: store, project: project))),
+                    ),
+                  );
+                }),
               Padding(padding: const EdgeInsets.fromLTRB(4, 20, 4, 0), child: Text('Tasks', style: theme.textTheme.titleLarge)),
               if (tasks.length == finished.length)
                 Padding(padding: const EdgeInsets.all(8), child: Text('Nothing open.', style: theme.textTheme.bodyMedium)),

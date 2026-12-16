@@ -1,6 +1,7 @@
 // The phone's way in: a small HTTP API plus one WebSocket for live events. Bound only to the Tailscale address
 // (or 127.0.0.1), and every request needs the token (ADR 0010). Liveness comes from heartbeats, and the phone
 // catches up from its last event id after any reconnect.
+import { listSources, upsertSource, pull, listActivities, getActivity, bulk, reassess, startBuild, setBackground, markDone, markDoneThere, activitySay } from './ingest.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -201,6 +202,27 @@ export function makeServer(token: string) {
       if (req.method === 'POST' && url.pathname === '/api/notices/clear') { clearNotices(); return send(res, 200, { ok: true }); }
       const nd = url.pathname.match(/^\/api\/notices\/(\d+)\/remove$/);
       if (req.method === 'POST' && nd) { removeNotice(Number(nd[1])); return send(res, 200, { ok: true }); }
+      // The ingestor (ingest.ts): sources like CutCRM, and the activities they bring into a project.
+      if (req.method === 'GET' && url.pathname === '/api/sources') return send(res, 200, { sources: listSources() });
+      if (req.method === 'POST' && url.pathname === '/api/sources') { const b = await body(req);
+        return send(res, 200, { source: upsertSource({ id: String(b.id ?? ''), kind: String(b.kind ?? ''), name: String(b.name ?? ''), project: String(b.project ?? ''),
+          config: b.config ?? {}, every_hours: Number(b.every_hours ?? 4), enabled: b.enabled !== false }) }); }
+      const sp = url.pathname.match(/^\/api\/sources\/([a-z0-9-]+)\/pull$/);
+      if (req.method === 'POST' && sp) { try { return send(res, 200, await pull(sp[1])); } catch (e) { return send(res, 502, { error: (e as Error).message }); } }
+      if (req.method === 'GET' && url.pathname === '/api/activities') return send(res, 200, { activities: listActivities(url.searchParams.get('project') ?? undefined), sources: listSources() });
+      if (req.method === 'POST' && url.pathname === '/api/activities/bulk') { const b = await body(req);
+        return send(res, 200, { results: await bulk((b.ids as string[] ?? []).map(String), String(b.action ?? ''), b.on !== false) }); }
+      const am = url.pathname.match(/^\/api\/activities\/([a-z0-9-]+:[0-9a-zA-Z-]+)(?:\/(assess|build|background|done|crm-done|say))?$/);
+      if (am && req.method === 'GET' && !am[2]) { const a = getActivity(am[1]); return a ? send(res, 200, { activity: a }) : send(res, 404, { error: 'no such activity' }); }
+      if (am && req.method === 'POST' && am[2]) {
+        const b = await body(req); const id = am[1];
+        if (am[2] === 'assess') return send(res, 200, { activity: reassess(id) });
+        if (am[2] === 'say') { const r = activitySay(id, String(b.text ?? '')); return send(res, 200, { ...r, activity: getActivity(id) }); }
+        if (am[2] === 'build') return send(res, 200, { activity: startBuild(id, b.background === true) });
+        if (am[2] === 'background') return send(res, 200, { activity: setBackground(id, b.on !== false) });
+        if (am[2] === 'done') return send(res, 200, { activity: markDone(id, b.on !== false) });
+        try { return send(res, 200, { activity: await markDoneThere(id) }); } catch (e) { return send(res, 502, { error: (e as Error).message }); }
+      }
       if (req.method === 'GET' && url.pathname === '/api/notices') return send(res, 200, { notices: listNotices(Number(url.searchParams.get('limit') ?? 100)) });
       if (req.method === 'GET' && url.pathname === '/api/tasks') return send(res, 200, { tasks: listTasks(Number(url.searchParams.get('limit') ?? 50)), approvals: pendingApprovals(), last_event_id: lastEventId() });
       const te = url.pathname.match(/^\/api\/tasks\/([0-9a-f]+)\/events$/);   // one task's whole log, for opening an older task

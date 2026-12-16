@@ -270,8 +270,13 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     final id = e['id'] as int;
-    if (id <= lastId) return; // already seen (replay overlaps live events)
-    lastId = id;
+    // Stored events have an id: skip ones already seen (a replay overlaps live events). Passing ones (id 0: which Claude
+    // Code sessions are open, and what they're doing) aren't stored or replayed: always apply them. (2026-12-16: they
+    // were all dropped here, so a session's spinner only changed when the phone reconnected.)
+    if (id != 0) {
+      if (id <= lastId) return;
+      lastId = id;
+    }
     final data = e['data'];
     final taskId = e['task_id'] as String?;
     switch (e['kind']) {

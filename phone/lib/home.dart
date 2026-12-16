@@ -11,6 +11,7 @@ import 'store.dart';
 import 'terminal_screen.dart';
 import 'usage_screen.dart';
 import 'work_screen.dart';
+import 'live_screen.dart';
 
 /// The dashboard: status tiles (connection, Mac, session, week, tasks, automatic runs), then only what's due.
 /// The "+" adds a note or a task; everything else is in the menu.
@@ -52,7 +53,6 @@ class HomeScreen extends StatelessWidget {
       Json? w(String n) => ws.where((x) => x['window'] == n).firstOrNull;
       final m = store.mac;
       final a = store.autorun;
-      final dec = (a?['decision'] as Json?) ?? const {};
       final waiting = ((a?['waiting'] as List?) ?? const []).length;
 
       final (connColor, connWord) = store.live
@@ -62,26 +62,19 @@ class HomeScreen extends StatelessWidget {
                 : (Colors.amber, 'Connecting'));
       final tiles = [
         _Tile(
-          icon: Icons.circle,
-          iconColor: connColor,
-          label: 'Connection',
-          value: connWord,
-          sub: store.live
-              ? 'Updates arrive live'
-              : store.lostSince != null
-              ? 'Since ${_hm(store.lostSince!)}'
-              : 'Reaching your Mac…',
-          onTap: () => showConnection(context, store),
-        ),
-        _Tile(
-          icon: m?['power'] == 'ac' ? Icons.power : Icons.battery_std,
+          icon: store.live ? (m?['power'] == 'ac' ? Icons.power : Icons.battery_std) : Icons.circle,
+          iconColor: store.live ? null : connColor,
           label: 'Mac',
-          value: m == null
+          value: !store.live
+              ? connWord
+              : m == null
               ? '–'
               : (m['power'] == 'ac'
                     ? 'On power'
                     : 'Battery ${m['battery'] ?? ''}%'),
-          sub: m == null
+          sub: !store.live
+              ? (store.lostSince != null ? 'Since ${_hm(store.lostSince!)}' : 'Reaching your Mac…')
+              : m == null
               ? 'No word yet'
               : m['online'] == false
               ? 'No internet'
@@ -94,11 +87,14 @@ class HomeScreen extends StatelessWidget {
               m != null &&
               (m['online'] == false ||
                   ((m['missing_tools'] as List?)?.isNotEmpty ?? false)),
-          onTap: () => showModalBottomSheet(
-            context: context,
-            showDragHandle: true,
-            builder: (_) => MacSheet(store: store),
-          ),
+          onTap: () => store.live
+              ? showModalBottomSheet(
+                  context: context,
+                  showDragHandle: true,
+                  isScrollControlled: true,
+                  builder: (_) => MacSheet(store: store),
+                )
+              : showConnection(context, store),
         ),
         _usageTile(
           context,
@@ -117,12 +113,13 @@ class HomeScreen extends StatelessWidget {
           label: 'Tasks',
           value: running > 0
               ? '$running running'
-              : (review > 0 ? '$review to review' : 'None running'),
+              : (review > 0 ? '$review to review' : 'None'),
           sub:
               [
                     if (approvals.isNotEmpty) '${approvals.length} need you',
                     if (running > 0 && review > 0) '$review to review',
                     if (queued > 0) '$queued queued',
+                    if (waiting > 0) '$waiting automatic',
                   ]
                   .join(' · ')
                   .ifEmpty(
@@ -130,17 +127,6 @@ class HomeScreen extends StatelessWidget {
                   ),
           warn: approvals.isNotEmpty,
           onTap: () => go(TasksScreen(store: store)),
-        ),
-        _Tile(
-          icon: Icons.schedule,
-          label: 'Automatic runs',
-          value: a?['running'] != null ? 'Running' : '$waiting waiting',
-          sub: dec['go'] == true
-              ? 'Can run now'
-              : dec['opens_at'] != null
-              ? 'Next ${whenText(dec['opens_at'] as String?)}'
-              : 'Before usage resets',
-          onTap: () => go(AutoRunScreen(store: store)),
         ),
       ];
 
@@ -154,8 +140,11 @@ class HomeScreen extends StatelessWidget {
         body: ListView(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
           children: [
+            // Four tiles at full size (asked 2026-12-16): the Mac (with the connection), this session's and this week's
+            // usage, and tasks. The connection's details and automatic runs are a tap away (the chip, the menu).
             GridView.count(
               crossAxisCount: 2,
+              padding: EdgeInsets.zero,   // not the system bars' padding: it left a gap under the tiles
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
               mainAxisSpacing: 12,
@@ -240,7 +229,7 @@ class HomeScreen extends StatelessWidget {
                 TextButton(onPressed: () => go(WorkScreen(store: store)), child: Text('See all ${store.work.length}')),
               ]),
               const SizedBox(height: 4),
-              for (final w in store.work.take(4)) WorkRow(store: store, item: w),
+              for (final w in store.work.take(2)) WorkRow(store: store, item: w),
             ],
           ],
         ),
@@ -248,8 +237,8 @@ class HomeScreen extends StatelessWidget {
     },
   );
 
-  /// Work in progress, to open and carry on from the phone: running tasks, conversations from the last day, and
-  /// projects you used Claude Code in on the Mac in the last 12 hours.
+  /// Work in progress, to open and carry on from the phone: Claude Code sessions open on the Mac now, running tasks,
+  /// conversations from the last day, and projects you used Claude Code in on the Mac in the last 12 hours.
   List<Widget> _active(BuildContext context, Store store) {
     final theme = Theme.of(context);
     void go(Widget w) => Navigator.push(context, MaterialPageRoute(builder: (_) => w));
@@ -259,16 +248,25 @@ class HomeScreen extends StatelessWidget {
       return t != null && now.difference(t) < d;
     }
 
-    final running = store.sortedTasks.where((t) => const {'running', 'paused_offline', 'queued'}.contains(t['status'])).take(5).toList();
-    final talks = store.ideas.values.where((i) => i['chat_id'] != null && within(i['touched_at'], const Duration(days: 1))).toList()
+    // Only the most recent few of each kind (asked 2026-12-16): the rest are on their own pages.
+    final allRunning = store.sortedTasks.where((t) => const {'running', 'paused_offline', 'queued'}.contains(t['status'])).toList();
+    final running = allRunning.take(3).toList();
+    final allTalks = store.ideas.values.where((i) => i['chat_id'] != null && within(i['touched_at'], const Duration(days: 1))).toList()
       ..sort((a, b) => '${b['touched_at']}'.compareTo('${a['touched_at']}'));
-    final mac = (store.promptProjects ?? const <Json>[]).where((p) => within(p['last_at'], const Duration(hours: 12))).take(4).toList();
+    final talks = allTalks.take(2).toList();
+    // Claude Code sessions open on the Mac right now; a project already shown by one isn't repeated as "used recently".
+    // Idle ones (an editor tab left open, quiet for half an hour) aren't shown here: they're under Unfinished work.
+    final live = store.liveSessions.where((l) => l['status'] != 'idle').take(3).toList();
+    final liveFolders = store.liveSessions.map((l) => '${l['folder']}'.split('/').last).toSet();
+    final mac = (store.promptProjects ?? const <Json>[])
+        .where((p) => within(p['last_at'], const Duration(hours: 12)) && !liveFolders.contains(p['name'])).take(2).toList();
+    final shown = running.length, total = allRunning.length;
     // Notes DevOS reads as a task or a fix, in a project with code: one tap from starting (nothing starts by itself).
     final ready = store.ideas.values
         .where((i) => const {'task', 'fix'}.contains(i['kind']) && i['status'] == 'idea' && i['has_code'] == true)
         .toList()
       ..sort((a, b) => noteRank(a).compareTo(noteRank(b)));
-    if (running.isEmpty && talks.isEmpty && mac.isEmpty && ready.isEmpty) return const [];
+    if (running.isEmpty && live.isEmpty && talks.isEmpty && mac.isEmpty && ready.isEmpty) return const [];
     Widget row(IconData icon, String title, String sub, VoidCallback onTap, {Widget? trailing}) => Card(
           margin: const EdgeInsets.only(bottom: 8),
           child: ListTile(
@@ -281,12 +279,17 @@ class HomeScreen extends StatelessWidget {
         );
     return [
       const SizedBox(height: 24),
-      Text('Active', style: theme.textTheme.titleLarge),
+      Row(children: [
+        Text('Active', style: theme.textTheme.titleLarge),
+        const Spacer(),
+        if (shown < total) TextButton(onPressed: () => go(TasksScreen(store: store)), child: const Text('All tasks')),
+      ]),
       const SizedBox(height: 8),
+      for (final l in live) LiveRow(store: store, session: l),
       for (final t in running)
         row(Icons.play_circle_outline, t['prompt'] as String, '${t['project']} · ${statusLabel(t)}',
             () => go(TaskScreen(store: store, taskId: t['id'] as String)), trailing: taskStatusIcon(t['status'] as String)),
-      for (final i in talks.take(4))
+      for (final i in talks)
         row(Icons.forum_outlined, i['title'] as String, '${projectLabel(i['project'])} · conversation · ${ago(i['touched_at'] as String?)}',
             () => showNote(context, store, i['id'] as String)),
       for (final p in mac)
@@ -294,9 +297,13 @@ class HomeScreen extends StatelessWidget {
             () => go(ProjectPromptsScreen(store: store, project: p['name'] as String))),
       if (ready.isNotEmpty) ...[
         const SizedBox(height: 16),
-        Text('Ready to start', style: theme.textTheme.titleMedium),
+        Row(children: [
+          Text('Ready to start', style: theme.textTheme.titleMedium),
+          const Spacer(),
+          if (ready.length > 2) TextButton(onPressed: () => go(NotesScreen(store: store)), child: Text('See all ${ready.length}')),
+        ]),
         const SizedBox(height: 8),
-        for (final i in ready.take(5))
+        for (final i in ready.take(2))
           row(i['kind'] == 'fix' ? Icons.build_outlined : Icons.task_alt, i['title'] as String,
               '${projectLabel(i['project'])} · ${i['kind']} · open to start it', () => showNote(context, store, i['id'] as String)),
       ],
@@ -388,13 +395,16 @@ class _Tile extends StatelessWidget {
                 ],
               ),
               const Spacer(),
-              Text(
-                value,
-                style: theme.textTheme.titleLarge?.copyWith(
-                  fontWeight: FontWeight.w600,
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  value,
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                  maxLines: 1,
                 ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
               ),
               if (progress != null) ...[
                 const SizedBox(height: 6),

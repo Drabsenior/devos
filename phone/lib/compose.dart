@@ -4,9 +4,11 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:record/record.dart';
 
+import 'ideas_screen.dart' show projectLabel;
 import 'inbox_screen.dart' show kMemoConfig;
 import 'screens.dart' show TaskScreen;
 import 'note_screen.dart';
+import 'live_memo.dart';
 import 'store.dart';
 
 /// The one "+" button. Tapped, it shows two choices beside it, Note and Task; each opens [showCompose].
@@ -50,7 +52,11 @@ class _Compose extends StatefulWidget {
 
 class _ComposeState extends State<_Compose> {
   final _text = TextEditingController();
+  final _focus = FocusNode();
   final _rec = AudioRecorder();
+  LiveMemo? _live;
+  /// A voice memo sent "on hold": the sheet stays open with its words and what DevOS thinks it is, until you pick.
+  String? _held;
   DateTime? _recStart;
   Timer? _tick;
 
@@ -60,10 +66,19 @@ class _ComposeState extends State<_Compose> {
   bool get _task => widget.kind == 'task';
 
   @override
+  void initState() {
+    super.initState();
+    _focus.addListener(() => setState(() {}));
+    _text.addListener(() => setState(() {}));
+  }
+
+  @override
   void dispose() {
     _tick?.cancel();
     _rec.dispose();
+    _live?.cancel().whenComplete(() {});
     _text.dispose();
+    _focus.dispose();
     super.dispose();
   }
 
@@ -74,7 +89,12 @@ class _ComposeState extends State<_Compose> {
       return;
     }
     focus.unfocus();
-    await _rec.start(kMemoConfig, path: await widget.store.recordingPath());
+    if (_task) {
+      await _rec.start(kMemoConfig, path: await widget.store.recordingPath());
+    } else {
+      _live = LiveMemo(widget.store);   // a note streams while you talk: the words come as you go
+      await _live!.start();
+    }
     setState(() {
       _recStart = DateTime.now();
       _error = null;
@@ -91,6 +111,33 @@ class _ComposeState extends State<_Compose> {
 
   Future<void> _stop({bool cancel = false}) async {
     _tick?.cancel();
+    final live = _live;
+    if (live != null) {
+      _live = null;
+      setState(() {
+        _recStart = null;
+        _busy = !cancel;
+      });
+      try {
+        if (cancel) {
+          await live.cancel();
+          return;
+        }
+        final id = await live.stop();
+        if (!mounted) return;
+        if (id == null) {
+          _done('Saved on your phone. DevOS sends it as soon as the Mac answers.');
+        } else {
+          setState(() => _held = id);
+        }
+      } catch (e) {
+        if (mounted) setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+      } finally {
+        live.dispose();
+        if (mounted) setState(() => _busy = false);
+      }
+      return;
+    }
     final path = await _rec.stop();
     setState(() => _recStart = null);
     if (path == null) return;
@@ -119,12 +166,13 @@ class _ComposeState extends State<_Compose> {
         }
         _text.text = [_text.text.trim(), words].where((s) => s.isNotEmpty).join(' ');
       } else {
-        final id = await widget.store.sendRecording(path);
+        // Stay here: the words come back, then what it looks like (a fix, a task, a question), and you pick.
+        final id = await widget.store.sendRecording(path, hold: true);
         if (!mounted) return;
         if (id == null) {
           _done('Saved on your phone. DevOS sends it as soon as the Mac answers.');
         } else {
-          _open(id);
+          setState(() => _held = id);
         }
       }
     } catch (e) {
@@ -159,6 +207,124 @@ class _ComposeState extends State<_Compose> {
     }
   }
 
+  /// Act on the held memo: start or continue a task, chat about it, keep it as a note, or throw it away.
+  Future<void> _act(Json choice) async {
+    final store = widget.store;
+    final nav = Navigator.of(context);
+    final m = ScaffoldMessenger.of(context);
+    setState(() => _busy = true);
+    try {
+      await store.actOnThought(_held!, choice);
+      final item = store.inbox[_held!] ?? const {};
+      nav.pop();
+      switch (choice['action']) {
+        case 'start' || 'queue' || 'follow_up' || 'new_project':
+          final tid = item['task_id'] as String?;
+          if (tid != null && choice['action'] != 'queue') nav.push(MaterialPageRoute(builder: (_) => TaskScreen(store: store, taskId: tid)));
+          if (choice['action'] == 'queue') m.showSnackBar(const SnackBar(content: Text('Queued. It runs after your "before you leave" check.')));
+        case 'chat':
+          final iid = item['idea_id'] as String?;
+          if (iid != null) nav.push(MaterialPageRoute(builder: (_) => NoteScreen(store: store, ideaId: iid)));
+        case 'idea':
+          final iid = item['idea_id'] as String?;
+          m.showSnackBar(SnackBar(
+            content: const Text('Kept as a note'),
+            action: iid == null ? null : SnackBarAction(label: 'Open', onPressed: () => nav.push(MaterialPageRoute(builder: (_) => NoteScreen(store: store, ideaId: iid)))),
+          ));
+        case 'dismiss':
+          m.showSnackBar(const SnackBar(content: Text('Discarded')));
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// Pick the project for a task when DevOS didn't name one that has code.
+  Future<String?> _pickProject(String? guess) async {
+    final projects = widget.store.projects;
+    if (guess != null && projects.contains(guess)) return guess;
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => SimpleDialog(title: const Text('Start it in'), children: [
+        for (final p in projects) SimpleDialogOption(onPressed: () => Navigator.pop(ctx, p), child: Text(projectLabel(p))),
+      ]),
+    );
+  }
+
+  Widget _heldView(ThemeData theme) {
+    final item = widget.store.inbox[_held!];
+    final status = item?['status'] as String? ?? 'transcribing';
+    final words = (item?['text'] as String?) ?? '';
+    final s = item?['suggestion'] == null ? null : Store.decode(item!['suggestion'] as String);
+    final waiting = status == 'transcribing' || status == 'routing' || status == 'recording';
+    final small = theme.textTheme.bodySmall;
+    final project = s?['project'] as String?;
+    final kind = s?['kind'] as String?;
+    final decision = s?['decision'] as String?;
+    final chatFirst = s?['answer_now'] == true || kind == 'question';
+    // The button for what it looks like comes first and filled; the others follow.
+    final taskLabel = kind == 'fix' ? 'Fix it' : 'Start task';
+    final onProject = project != null && widget.store.projects.contains(project) ? ' · ${projectLabel(project)}' : '';
+    Future<void> start() async {
+      final p = await _pickProject(project);
+      if (p != null) await _act({'action': 'start', 'project': p});
+    }
+    final buttons = <(String, IconData, Future<void> Function())>[
+      if (decision == 'follow_up' && (s?['task_id'] as String? ?? '').isNotEmpty)
+        ('Continue task', Icons.replay, () => _act({'action': 'follow_up', 'project': project, 'task_id': s!['task_id']})),
+      if (decision == 'new_project') ('Start new project', Icons.create_new_folder_outlined, () => _act({'action': 'new_project', 'project': project})),
+      if (decision == 'new_task' && !chatFirst) ('$taskLabel$onProject', kind == 'fix' ? Icons.build_outlined : Icons.play_arrow, start),
+      if (chatFirst) ('Chat', Icons.forum_outlined, () => _act({'action': 'chat'})),
+      if (!chatFirst && decision != 'new_task' && decision != 'follow_up' && decision != 'new_project') ('Keep as note', Icons.sticky_note_2_outlined, () => _act({'action': 'idea'})),
+    ];
+    final labels = buttons.map((b) => b.$1).toSet();
+    final more = <(String, IconData, Future<void> Function())>[
+      if (!labels.any((l) => l.startsWith('Start task') || l.startsWith('Fix it'))) ('$taskLabel$onProject', kind == 'fix' ? Icons.build_outlined : Icons.play_arrow, start),
+      if (!labels.contains('Chat')) ('Chat', Icons.forum_outlined, () => _act({'action': 'chat'})),
+      if (!labels.contains('Keep as note')) ('Keep as note', Icons.sticky_note_2_outlined, () => _act({'action': 'idea'})),
+    ];
+    return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+      if (words.isNotEmpty)
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 220),
+          child: SingleChildScrollView(child: Text(words, style: theme.textTheme.bodyLarge)),
+        ),
+      const SizedBox(height: 10),
+      if (waiting)
+        Row(children: [
+          const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+          const SizedBox(width: 8),
+          Text(status != 'routing' ? 'Turning speech into text…' : 'Working out what it is…', style: small),
+        ])
+      else ...[
+        if (item?['error'] != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(item!['error'] as String, style: small?.copyWith(color: theme.colorScheme.error))),
+        if (s != null && s['reason'] != null) Padding(padding: const EdgeInsets.only(bottom: 10), child: Text(s['reason'] as String, style: small)),
+        if (words.isEmpty && status == 'new')   // no words (silent, or it couldn't be transcribed): try again or throw away
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            if (item?['audio'] != null)
+              FilledButton.tonalIcon(
+                onPressed: _busy ? null : () => widget.store.retranscribe(_held!).catchError((e) => setState(() => _error = '$e')),
+                icon: const Icon(Icons.refresh),
+                label: const Text('Try again'),
+              ),
+            TextButton(onPressed: _busy ? null : () => _act({'action': 'dismiss'}), child: const Text('Discard')),
+          ]),
+        if (words.isNotEmpty)
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            for (final (i, b) in buttons.indexed)
+              i == 0
+                  ? FilledButton.icon(onPressed: _busy ? null : b.$3, icon: Icon(b.$2), label: Text(b.$1))
+                  : FilledButton.tonalIcon(onPressed: _busy ? null : b.$3, icon: Icon(b.$2), label: Text(b.$1)),
+            for (final b in more) OutlinedButton.icon(onPressed: _busy ? null : b.$3, icon: Icon(b.$2), label: Text(b.$1)),
+            TextButton(onPressed: _busy ? null : () => _act({'action': 'dismiss'}), child: const Text('Discard')),
+          ]),
+      ],
+      if (_error != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_error!, style: TextStyle(color: theme.colorScheme.error))),
+    ]);
+  }
+
   /// The note stays open after you add it: keep adding to it, chat about it, or start it as a task.
   void _open(String inboxId) {
     final nav = Navigator.of(context);
@@ -187,6 +353,16 @@ class _ComposeState extends State<_Compose> {
     final theme = Theme.of(context);
     final rec = _recStart != null;
     final d = rec ? DateTime.now().difference(_recStart!) : Duration.zero;
+    final typing = (_focus.hasFocus && MediaQuery.viewInsetsOf(context).bottom > 0) || _text.text.trim().isNotEmpty;
+    if (_held != null) {
+      return ListenableBuilder(
+        listenable: widget.store,
+        builder: (context, _) => Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          child: SafeArea(top: false, child: _heldView(theme)),
+        ),
+      );
+    }
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
       child: SafeArea(
@@ -222,6 +398,7 @@ class _ComposeState extends State<_Compose> {
                     )
                   : TextField(
                       controller: _text,
+                      focusNode: _focus,
                       minLines: 1,
                       maxLines: 6,
                       enabled: !_busy,
@@ -233,15 +410,47 @@ class _ComposeState extends State<_Compose> {
                     ),
             ),
             const SizedBox(width: 8),
-            IconButton.filledTonal(
-              tooltip: rec ? (_task ? 'Stop' : 'Stop and send') : 'Record',
-              iconSize: 26,
-              onPressed: _busy ? null : (rec ? _stop : _record),
-              icon: _busy
-                  ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                  : Icon(rec ? Icons.stop : Icons.mic_none),
+            // Mic when idle, Send while typing: the one leaving slides out sideways, the other slides in.
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 240),
+              switchInCurve: Curves.easeOutBack,
+              switchOutCurve: Curves.easeIn,
+              transitionBuilder: (child, anim) => SlideTransition(
+                position: Tween(begin: Offset(child.key == const ValueKey('send') ? 1.2 : -1.2, 0), end: Offset.zero).animate(anim),
+                child: FadeTransition(opacity: anim, child: ScaleTransition(scale: anim, child: child)),
+              ),
+              child: _busy
+                  ? const SizedBox(key: ValueKey('busy'), width: 52, height: 52,
+                      child: Center(child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))))
+                  : typing && !rec
+                  ? IconButton.filled(key: const ValueKey('send'), tooltip: 'Send', iconSize: 24, onPressed: _send, icon: const Icon(Icons.send))
+                  : IconButton.filledTonal(
+                      key: ValueKey(rec ? 'stop' : 'mic'),
+                      tooltip: rec ? (_task ? 'Stop' : 'Stop') : 'Record',
+                      iconSize: 26,
+                      onPressed: rec ? _stop : _record,
+                      icon: Icon(rec ? Icons.stop : Icons.mic_none),
+                    ),
             ),
           ]),
+          if (rec && _live != null)
+            ListenableBuilder(
+              listenable: widget.store,
+              builder: (context, _) {
+                final words = (widget.store.inbox[_live?.id]?['text'] as String?) ?? '';
+                return Padding(
+                  padding: const EdgeInsets.only(top: 12, left: 8, right: 8),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 160),
+                    child: SingleChildScrollView(
+                      reverse: true,
+                      child: Text(words.isEmpty ? 'Your words show here as you talk…' : words,
+                          style: words.isEmpty ? theme.textTheme.bodySmall : theme.textTheme.bodyLarge),
+                    ),
+                  ),
+                );
+              },
+            ),
           if (_error != null) Padding(padding: const EdgeInsets.only(top: 8, left: 8), child: Text(_error!, style: TextStyle(color: theme.colorScheme.error))),
         ]),
       ),

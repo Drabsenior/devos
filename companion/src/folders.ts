@@ -2,7 +2,7 @@
 // work in one too). Linking makes a folder readable by the code chat, inside its fence (no secret files, git's read
 // commands only). Only when the developer also turns on "Tasks can work here" do tasks run for it, each in its own git
 // worktree on its own branch: the developer's checkout is touched only by a merge they tap, and nothing is ever pushed.
-import { existsSync, realpathSync, statSync, type Dirent } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync, type Dirent } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, sep } from 'node:path';
@@ -103,3 +103,54 @@ export const isReal = (project: string) => !existsSync(join(PROJECTS_DIR, projec
 
 /** Secret files: never read or changed by the code chat or by tasks. */
 export const SECRET = /(^|\/)(\.env[^/]*|[^/]*\.env(\.[^/]*)?|.*\.(pem|key|p12|keystore|jks)|id_(rsa|ed25519)[^/]*|\.npmrc|\.netrc|credentials[^/]*|secrets?[^/]*|service-account[^/]*\.json|google-services\.json)$/i;
+
+/** Which repository a folder belongs to: a git worktree belongs to its main checkout; a clone to its origin
+ *  (owner/name). Read from the .git files, without running git. */
+function repoKey(dir: string): { key: string; main: string | null; origin: string | null } {
+  let gitDir = join(dir, '.git'), main: string | null = null;
+  try {
+    if (statSync(gitDir).isFile()) {   // a worktree: "gitdir: <main>/.git/worktrees/<name>"
+      const g = readFileSync(gitDir, 'utf8').match(/gitdir:\s*(.+)/)?.[1]?.trim();
+      const m = g?.match(/^(.*)\/\.git\/worktrees\/[^/]+$/);
+      if (m) { main = m[1]; gitDir = join(main, '.git'); }
+    }
+  } catch {}
+  let origin: string | null = null;
+  try {
+    const url = readFileSync(join(gitDir, 'config'), 'utf8').match(/\[remote "origin"\][^[]*?url\s*=\s*(\S+)/)?.[1];
+    if (url) origin = url.replace(/\.git$/, '').replace(/^.*[:/]([^/]+\/[^/]+)$/, '$1').toLowerCase();
+  } catch {}
+  return { key: origin ?? main ?? dir, main, origin };
+}
+/** Toolchains that are git repositories but not projects. */
+const TOOLS = new Set(['flutter/flutter']);
+
+/** Link every project folder on the Mac at once, with "Tasks can work here" on (asked 2026-12-16: "give all my projects
+ *  access"). Folders that are copies of the same repository (the same origin) become one project: the folder named like
+ *  the repository, else the one changed most recently. Folders already linked, and names already used by another
+ *  folder, are left alone. A project with a sandbox copy is linked read-only (its tasks use the sandbox). */
+export async function linkAll(): Promise<{ project: string; folder: string; works: boolean }[]> {
+  const repos = await findRepos(true);   // newest first
+  const linked = new Set((db.prepare('select folder from projects where folder is not null').all() as { folder: string }[]).map(r => r.folder));
+  const groups = new Map<string, { path: string; name: string; abs: string; worktree: boolean }[]>();
+  for (const r of repos) {
+    const abs = r.path.startsWith('~') ? join(HOME, r.path.slice(1)) : r.path;
+    const k = repoKey(abs);
+    if (k.origin && TOOLS.has(k.origin)) continue;
+    groups.set(k.key, [...(groups.get(k.key) ?? []), { ...r, abs, worktree: !!k.main }]);
+  }
+  const out: { project: string; folder: string; works: boolean }[] = [];
+  for (const [key, members] of groups) {
+    if (members.some(m => linked.has(m.abs))) continue;
+    const repoName = key.includes('/') && !key.startsWith('/') ? key.split('/')[1] : '';
+    const mains = members.filter(m => !m.worktree);   // a main checkout, not one of its worktrees
+    const pick = mains.find(m => m.name.toLowerCase() === repoName) ?? mains[0] ?? members.find(m => m.name.toLowerCase() === repoName) ?? members[0];
+    const name = pick.name.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+    if (!name) continue;
+    const taken = db.prepare('select folder from projects where name = ?').get(name) as { folder: string | null } | undefined;
+    if (taken?.folder) continue;
+    const works = !existsSync(join(PROJECTS_DIR, name, '.git'));
+    try { linkFolder(name, pick.path, works); out.push({ project: name, folder: pick.path, works }); } catch {}
+  }
+  return out;
+}

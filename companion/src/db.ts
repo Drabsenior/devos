@@ -41,13 +41,14 @@ if (!(db.prepare('select * from pragma_table_info(?)').all('chat_messages') as {
 if (!new Set((db.prepare('pragma table_info(chats)').all() as { name: string }[]).map(c => c.name)).has('idea_id')) db.exec('alter table chats add column idea_id text');
 const acols = new Set((db.prepare('pragma table_info(approvals)').all() as any[]).map(c => c.name));
 for (const c of ['suggested', 'reason']) if (!acols.has(c)) db.exec(`alter table approvals add column ${c} text`);
+if (!cols.has('folder')) db.exec('alter table tasks add column folder text');   // a Claude Code session continued from the phone: its own folder (never a worktree)
 if (!cols.has('resume_failures')) db.exec('alter table tasks add column resume_failures integer not null default 0');
 for (const f of readdirSync(DATA)) if (f.startsWith('devos.sqlite')) chmodSync(`${DATA}${f}`, 0o600);
 
 export type Task = { id: string; project: string; prompt: string; status: string; branch: string | null; worktree: string | null;
   session_id: string | null; result: string | null; cost_usd: number | null; created_at: string; updated_at: string;
   base_branch: string | null; base_commit: string | null; merged_commit: string | null; resume_failures: number; allowed_rules: string | null;
-  auto_run: number; auto_started_at: string | null; auto_when: 'leftover' | 'reset'; auto_added_at: string | null };
+  auto_run: number; auto_started_at: string | null; auto_when: 'leftover' | 'reset'; auto_added_at: string | null; folder: string | null };
 export type Approval = { id: string; task_id: string; tool: string; input: string; title: string; status: string;
   message: string | null; created_at: string; answered_at: string | null; suggested: string | null; reason: string | null };
 export type Event = { id: number; task_id: string | null; kind: string; data: unknown; at: string };

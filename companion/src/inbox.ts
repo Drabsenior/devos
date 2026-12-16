@@ -26,11 +26,12 @@ db.exec(`
   if (!ic.has('idea_id')) db.exec('alter table inbox add column idea_id text');
   if (!ic.has('ask')) db.exec('alter table inbox add column ask integer not null default 0');   // "Ask Claude" when jotting
   if (!ic.has('chat_id')) db.exec('alter table inbox add column chat_id text');                  // its conversation
+  if (!ic.has('hold')) db.exec('alter table inbox add column hold integer not null default 0');   // from the + sheet: suggest, then wait for a tap
 }
 
 export type InboxItem = { id: string; text: string; transcript?: string | null; clean?: string | null; source: string; status: string; suggestion: string | null; error: string | null;
   chosen: string | null; agreed: number | null; task_id: string | null; idea_id?: string | null; cost_usd: number | null; created_at: string; updated_at: string;
-  ask?: number; chat_id?: string | null };
+  ask?: number; chat_id?: string | null; hold?: number };
 type Suggestion = { decision: 'idea' | 'new_task' | 'follow_up' | 'new_project' | 'note'; project: string; task_id: string; title: string; confidence: number; reason: string; duplicate_of: string;
   urgency?: string };
 
@@ -178,7 +179,7 @@ export async function route(id: string) {
     update(id, { status: 'new', text, ...(clean && clean_text?.trim() ? { clean: text } : {}), ...(fixed ? { transcript: item.text } : {}), suggestion: JSON.stringify(s), cost_usd: (item.cost_usd ?? 0) + (res.total_cost_usd ?? 0) });   // adds to transcription
     // A note is filed straight away, with DevOS's guess of project and urgency (marked as guessed; the developer can change
     // both later). A repeat of an open note is filed on its own and linked, so the developer can merge it or keep both.
-    if (s.decision === 'idea') {
+    if (s.decision === 'idea' && !item.hold) {   // held (the + sheet): the developer picks from the buttons instead
       const it = get(id)!;
       const note = createIdea({ project: s.project, text: it.text, title: s.title, transcript: it.transcript && it.transcript !== it.text ? it.transcript : null,
         urgency: ['today', 'week', 'month', 'someday'].includes(String(s.urgency)) ? s.urgency : 'month', inbox_id: id,
@@ -195,10 +196,11 @@ export async function route(id: string) {
   }
 }
 
-export function addThought(text: string, source: 'typed' | 'voice' = 'typed', ask = false): InboxItem {
+export function addThought(text: string, source: 'typed' | 'voice' = 'typed', ask = false, hold = false): InboxItem {
   const t = text.trim(); if (!t) throw new Error('empty thought'); if (t.length > 4000) throw new Error('thought too long');
   const id = randomBytes(4).toString('hex'); const at = now();
   db.prepare('insert into inbox (id, text, source, status, ask, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?)').run(id, t, source, 'routing', ask ? 1 : 0, at, at);
+  if (hold) db.prepare('update inbox set hold = 1 where id = ?').run(id);
   const item = get(id)!; emit(null, 'inbox', item);
   void route(id);
   return item;
@@ -206,7 +208,7 @@ export function addThought(text: string, source: 'typed' | 'voice' = 'typed', as
 
 // ---- Acting on a thought: always the developer's choice. ----
 
-type Choice = { action: 'idea' | 'start' | 'queue' | 'follow_up' | 'new_project' | 'note' | 'dismiss'; project?: string; task_id?: string; queue?: boolean;
+type Choice = { action: 'idea' | 'chat' | 'start' | 'queue' | 'follow_up' | 'new_project' | 'note' | 'dismiss'; project?: string; task_id?: string; queue?: boolean;
   urgency?: string; merge_into?: string };
 
 /** A new, empty git repo in the projects folder, so a new idea gets its own place (spike 11's "new folder"). */
@@ -237,7 +239,7 @@ export function act(id: string, c: Choice): InboxItem {
   const agreed = s ? Number(s.decision === decided && (decided === 'note' || (s.project === c.project && (decided !== 'follow_up' || s.task_id === c.task_id)))) : null;
   const record = { chosen: JSON.stringify(c), agreed };
   if (c.action === 'dismiss') return update(id, { status: 'dismissed', ...record });
-  if (c.action === 'idea') {
+  if (c.action === 'idea' || c.action === 'chat') {   // chat: keep it as a note, and Claude answers it there
     const transcript = item.transcript && item.transcript !== item.text ? item.transcript : null;
     const guess = ['today', 'week', 'month', 'someday'].includes(String(s?.urgency)) ? s!.urgency! : 'month';
     const project = c.project ? String(c.project) : s?.decision === 'idea' ? s.project : GENERAL;
@@ -245,6 +247,7 @@ export function act(id: string, c: Choice): InboxItem {
       ? appendToIdea(c.merge_into, item.text, c.urgency ?? guess)
       : createIdea({ project, text: item.text, title: s?.title, transcript, urgency: c.urgency ?? guess, inbox_id: id,
           by: { project: c.project ? 'you' : 'ai', urgency: c.urgency ? 'you' : 'ai' } });
+    if (c.action === 'chat') void import('./chat.ts').then(m => m.askNote(idea.id)).catch(e => console.error(`[inbox] chat: ${(e as Error).message}`));
     return update(id, { status: 'filed', idea_id: idea.id, ...record });
   }
   if (c.action === 'note') return update(id, { status: 'note', ...record });

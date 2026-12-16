@@ -35,6 +35,17 @@ class CaptureBar extends StatefulWidget {
 
 class _CaptureBarState extends State<CaptureBar> {
   final _text = TextEditingController();
+  final _focus = FocusNode();
+  /// Typing (the keyboard is up, or there are words): the mic slides away and Send takes its place.
+  bool _typing(BuildContext context) =>
+      (_focus.hasFocus && MediaQuery.viewInsetsOf(context).bottom > 0) || _text.text.trim().isNotEmpty;
+
+  @override
+  void initState() {
+    super.initState();
+    _focus.addListener(() => setState(() {}));
+    _text.addListener(() => setState(() {}));
+  }
 
   bool _sending = false;
   final _rec = AudioRecorder();
@@ -105,11 +116,13 @@ class _CaptureBarState extends State<CaptureBar> {
     _recTick?.cancel();
     _rec.dispose();
     _text.dispose();
+    _focus.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final typing = _typing(context);
     return SafeArea(
       top: false,
       child: Padding(
@@ -135,6 +148,7 @@ class _CaptureBarState extends State<CaptureBar> {
                   Expanded(
                     child: TextField(
                       controller: _text,
+                      focusNode: _focus,
                       minLines: 1,
                       maxLines: 4,
                       enabled: !_sending,
@@ -146,12 +160,21 @@ class _CaptureBarState extends State<CaptureBar> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  IconButton.filledTonal(
-                    tooltip: 'Record a voice memo',
-                    onPressed: _sending ? null : _record,
-                    icon: _sending
-                        ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                        : const Icon(Icons.mic_none),
+                  // Mic when idle; Send while typing. The one leaving slides out sideways, the other slides in.
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 240),
+                    switchInCurve: Curves.easeOutBack,
+                    switchOutCurve: Curves.easeIn,
+                    transitionBuilder: (child, anim) => SlideTransition(
+                      position: Tween(begin: Offset(child.key == const ValueKey('send') ? 1.2 : -1.2, 0), end: Offset.zero).animate(anim),
+                      child: FadeTransition(opacity: anim, child: ScaleTransition(scale: anim, child: child)),
+                    ),
+                    child: _sending
+                        ? const SizedBox(key: ValueKey('busy'), width: 48, height: 48,
+                            child: Center(child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))))
+                        : typing
+                        ? IconButton.filled(key: const ValueKey('send'), tooltip: 'Send', onPressed: _add, icon: const Icon(Icons.send))
+                        : IconButton.filledTonal(key: const ValueKey('mic'), tooltip: 'Record a voice memo', onPressed: _record, icon: const Icon(Icons.mic_none)),
                   ),
                 ],
               ),
@@ -306,7 +329,7 @@ class _ThoughtCardState extends State<ThoughtCard> {
             const SizedBox(height: 8),
             if (_busy)
               const LinearProgressIndicator()
-            else if (status == 'transcribing')
+            else if (status == 'transcribing' || status == 'recording')
               Row(
                 children: [
                   const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),

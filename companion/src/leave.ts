@@ -19,7 +19,7 @@ export async function leaveCheck(): Promise<{ checks: Check[]; tasks: { task: Ta
   const tasks = queued();
   const m = macStatus(); const checks: Check[] = [];
   checks.push(m.power === 'ac' ? { id: 'power', level: 'ok', title: 'On power' }
-    : { id: 'power', level: 'warn', title: `On battery${m.battery !== null ? ` (${m.battery}%)` : ''}`, detail: 'Plug in the charger: on battery, work stops when the lid closes, and Away mode is off.' });
+    : { id: 'power', level: 'warn', title: `On battery${m.battery !== null ? ` (${m.battery}%)` : ''}`, detail: 'Plug in the charger if you can. On battery, Away mode keeps working only while the lid stays open, and ends at 20%.' });
   checks.push(m.missing_tools.length ? { id: 'tools', level: 'fail', title: `Missing on the Mac: ${m.missing_tools.join(', ')}`, detail: 'Agents can\'t run until this is fixed at the Mac.' }
     : { id: 'tools', level: 'ok', title: 'Claude Code and git found' });
   checks.push(await canReachApi() ? { id: 'online', level: 'ok', title: 'Internet: Claude is reachable' }

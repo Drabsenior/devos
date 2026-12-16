@@ -56,6 +56,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Json? autorun;   // automatic runs: settings, the list, and whether one may start now
   List<Json>? promptProjects;   // Claude Code prompts on the Mac, one row per project folder
   List<Json> recentPrompts = const [];   // the latest ones across every project, newest first
+  List<Json> liveSessions = const [];    // Claude Code sessions running on the Mac now (terminal or editor)
   List<Json> work = const [];            // unfinished work from Claude Code sessions on the Mac, newest first
   final Map<String, Json> chats = {};              // quick chats with Claude, by id
   final Map<String, List<Json>> chatMessages = {}; // their messages, oldest first (loaded when a chat is opened)
@@ -191,6 +192,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && (!_open || _age > const Duration(seconds: 6))) _connect();
+    // Which Claude Code sessions are open is only sent when it changes: a change while the app slept may be missed.
+    if (state == AppLifecycleState.resumed && _open && pairing != null) refreshLive().catchError((_) {});
   }
 
   void _onMessage(dynamic raw) {
@@ -207,6 +210,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       refreshPrompts().catchError((_) {});
       refreshChats().catchError((_) {});
       refreshWork().catchError((_) {});
+      refreshLive().catchError((_) {});
     }
     notifyListeners();
   }
@@ -260,6 +264,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
         refreshProjects();
       case 'work':
         refreshWork().catchError((_) {});
+      case 'live':
+        liveSessions = List<Json>.from(((data as Json)['sessions'] ?? const []) as List);
       case 'inbox':
         final item = data as Json;
         if (item['status'] == 'dismissed') {
@@ -413,7 +419,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     final recent = DateTime.now().subtract(const Duration(minutes: 10));
     return inboxItems
         .where((i) =>
-            ['transcribing', 'routing', 'new', 'note'].contains(i['status']) ||
+            ['recording', 'transcribing', 'routing', 'new', 'note'].contains(i['status']) ||
             (['filed', 'sent'].contains(i['status']) && (DateTime.tryParse(i['updated_at'] as String? ?? '')?.isAfter(recent) ?? false)))
         .toList();
   }
@@ -430,8 +436,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// Jot a note. `ask`: Claude answers it right away (the conversation joins the note once it's filed). Returns the item's id.
-  Future<String> addThought(String text, {bool ask = false}) async {
-    final j = await _post('/api/inbox', {'text': text, 'ask': ask});
+  Future<String> addThought(String text, {bool ask = false, bool hold = false}) async {
+    final j = await _post('/api/inbox', {'text': text, 'ask': ask, 'hold': hold});
     _upsertInbox(j);
     return (j['item'] as Json)['id'] as String;
   }
@@ -463,9 +469,10 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   /// A finished recording: into the outbox, then sent now if the Mac answers. `to` is 'note' (a new voice note) or an
   /// idea id (a spoken message in that note's chat). Returns the new inbox item's id for a voice note, '' for a chat
   /// message, or null when it stays on the phone to be sent later.
-  Future<String?> sendRecording(String recPath, {String? toNote, bool ask = false, bool code = false, bool add = false}) async {
+  Future<String?> sendRecording(String recPath, {String? toNote, bool ask = false, bool code = false, bool add = false, bool hold = false}) async {
     final cid = File(recPath).uri.pathSegments.last.split('.').first;
-    final name = [cid, toNote ?? 'note', if (ask) 'ask', if (code) 'code', if (add) 'add', 'm4a'].join('.');
+    final ext = recPath.endsWith('.wav') ? 'wav' : 'm4a';   // a streamed memo whose stream broke is a WAV
+    final name = [cid, toNote ?? 'note', if (ask) 'ask', if (code) 'code', if (add) 'add', if (hold) 'hold', ext].join('.');
     final f = await File(recPath).rename('${(await _outbox()).path}/$name');
     await _countOutbox();
     if (!live) {   // the Mac isn't answering now: keep it, and send it when it's back (no waiting here)
@@ -485,10 +492,11 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<String?> _sendOne(File f) async {
     final parts = f.uri.pathSegments.last.split('.');
-    final cid = parts[0], to = parts[1], ask = parts.contains('ask'), code = parts.contains('code'), add = parts.contains('add');
+    final cid = parts[0], to = parts[1], ask = parts.contains('ask'), code = parts.contains('code'), add = parts.contains('add'), hold = parts.contains('hold');
+    final ext = parts.last;
     final path = to == 'note'
-        ? '/api/inbox/voice?ext=m4a&cid=$cid${ask ? '&ask=1' : ''}'
-        : '/api/ideas/$to/voice?ext=m4a&cid=$cid${code ? '&code=1' : ''}${add ? '&add=1' : ''}';
+        ? '/api/inbox/voice?ext=$ext&cid=$cid${ask ? '&ask=1' : ''}${hold ? '&hold=1' : ''}'
+        : '/api/ideas/$to/voice?ext=$ext&cid=$cid${code ? '&code=1' : ''}${add ? '&add=1' : ''}';
     // Connecting gives up after 10 s (an unreachable Mac doesn't answer at all); a long memo may take minutes to upload.
     final client = IOClient(HttpClient()..connectionTimeout = const Duration(seconds: 10));
     final http.Response r;
@@ -530,7 +538,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _countOutbox() async {
-    voicePending = (await _outbox()).listSync().whereType<File>().where((f) => f.path.endsWith('.m4a')).length;
+    voicePending = (await _outbox()).listSync().whereType<File>().where((f) => f.path.endsWith('.m4a') || f.path.endsWith('.wav')).length;
     notifyListeners();
   }
 
@@ -540,7 +548,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     _flushing = true;
     _lastFlush = DateTime.now();
     try {
-      final files = (await _outbox()).listSync().whereType<File>().where((f) => f.path.endsWith('.m4a')).toList()
+      final files = (await _outbox()).listSync().whereType<File>().where((f) => f.path.endsWith('.m4a') || f.path.endsWith('.wav')).toList()
         ..sort((a, b) => a.path.compareTo(b.path));
       for (final f in files) {
         try {
@@ -601,6 +609,38 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     ideas.remove(id);
     notifyListeners();
   }
+  Future<void> refreshLive() async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/live'), headers: _headers).timeout(const Duration(seconds: 15));
+    if (r.statusCode != 200) throw Exception('live: HTTP ${r.statusCode}');
+    liveSessions = List<Json>.from((jsonDecode(r.body) as Json)['sessions'] as List);
+    notifyListeners();
+  }
+
+  /// One Claude Code session's recent activity: your prompts, Claude's answers, its tool calls and their results.
+  /// Continue one of your Claude Code sessions from the phone: it runs as a task in that session's folder. Returns the task id.
+  Future<String> continueSession(String sessionId, String message) async {
+    final task = (await _post('/api/live/$sessionId/continue', {'message': message}))['task'] as Json;
+    tasks[task['id'] as String] = task;
+    notifyListeners();
+    return task['id'] as String;
+  }
+
+  /// Put the Mac to sleep or shut it down ('sleep' | 'shutdown'). The phone can't reach it afterwards.
+  Future<void> powerAction(String what) => _post('/api/power', {'what': what});
+
+  /// Link every project folder on the Mac at once. Returns how many were linked.
+  Future<int> linkAll() async {
+    final j = await _post('/api/folders/link-all');
+    await refreshProjects();
+    return (j['linked'] as List).length;
+  }
+
+  Future<Json> sessionActivity(String id) async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/live/$id'), headers: _headers).timeout(const Duration(seconds: 15));
+    if (r.statusCode != 200) throw Exception(r.statusCode == 404 ? 'session not found' : 'HTTP ${r.statusCode}');
+    return jsonDecode(r.body) as Json;
+  }
+
   /// Unfinished work: what the Mac read from your recent Claude Code sessions (where it stands, what's next).
   Future<void> refreshWork() async {
     final r = await http.get(Uri.parse('${pairing!.base}/api/work'), headers: _headers).timeout(const Duration(seconds: 20));

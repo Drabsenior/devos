@@ -14,7 +14,9 @@ import { canReachApi, looksOffline } from './net.ts';
 import { setBusy, setOnline, asleepMsSince } from './power.ts';
 import { guardFor, remember, suggestedRules, label } from './memory.ts';
 import { onRateLimitEvent, addTaskTokens } from './usage.ts';
-import { repoDir, isReal, workingProjects, SECRET } from './folders.ts';
+import { repoDir, isReal, workingProjects, SECRET, PROTECTED } from './folders.ts';
+import { sessionActivity, liveSessions } from './live.ts';
+import { homedir } from 'node:os';
 
 const id = () => randomBytes(4).toString('hex');
 const waiting = new Map<string, (r: PermissionResult) => void>();
@@ -57,6 +59,33 @@ export function startQueued(taskId: string, rules: string[]): Task {
   return task;
 }
 
+/** Continue one of the developer's own Claude Code sessions from the phone (asked 2026-12-16): a copy of the
+ *  conversation (the SDK's fork, so the terminal's session is left as it was) runs as a task in that session's own
+ *  folder, like the terminal would. Edits there are allowed; risky commands ask on the phone; push and deploy are
+ *  refused; secrets stay unread. The task has no worktree and no branch: nothing to merge, and no cleanup can reach
+ *  the folder. */
+export async function continueSession(sessionId: string, message: string): Promise<Task> {
+  if (!message.trim()) throw new Error('empty message');
+  const a = await sessionActivity(sessionId, 1);
+  if (!a.cwd) throw new Error("couldn't tell which folder this session works in");
+  const home = homedir();
+  const top = a.cwd.startsWith(home + '/') ? a.cwd.slice(home.length + 1).split('/')[0] : '';
+  if (!a.cwd.startsWith(home + '/') || PROTECTED.test(top)) throw new Error('DevOS only continues sessions in folders inside your home folder (not Desktop, Documents or Downloads)');
+  if (!existsSync(a.cwd)) throw new Error(`the folder ${a.folder} is gone`);
+  const busy = liveSessions().find(l => l.id === sessionId && (l.status === 'working' || l.status === 'running_tool'));
+  if (busy) throw new Error("It's busy at the Mac right now. Wait until it stops, then continue it here.");
+  const open = db.prepare("select id from tasks where folder = ? and status in ('running', 'waiting_approval')").get(a.cwd) as { id: string } | undefined;
+  if (open) throw new Error('A session continued from the phone is already working in this folder. Follow up there instead.');
+  const tid = id(); const t = now();
+  db.prepare('insert into tasks (id, project, prompt, status, folder, session_id, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(tid, a.project ?? 'general', `${a.title ? `${a.title}: ` : ''}${message}`, 'running', a.cwd, sessionId, t, t);
+  const task = getTask(tid)!;
+  emit(tid, 'task', task);
+  emit(tid, 'continued', { session: sessionId, folder: a.folder, title: a.title });
+  void run(task, message, sessionId, true, true);
+  return task;
+}
+
 const RESUMABLE = ['paused_offline', 'needs_you', 'interrupted', 'failed', 'done'];
 
 /** Continue a task's own session in its worktree: "continue" after a pause, or a follow-up from the phone. */
@@ -65,7 +94,8 @@ export function resume(taskId: string, message = 'continue', auto = false): Task
   if (!t) throw new Error('unknown task');
   if (!RESUMABLE.includes(t.status)) throw new Error(`task is ${t.status}`);
   if (!t.session_id) throw new Error('task has no session to resume');
-  if (!t.worktree || !existsSync(t.worktree)) throw new Error("the task's copy of the project is gone");
+  const dir = t.worktree ?? t.folder;
+  if (!dir || !existsSync(dir)) throw new Error(t.folder ? `the folder ${t.folder} is gone` : "the task's copy of the project is gone");
   if (!message.trim()) throw new Error('empty message');
   const task = updateTask(taskId, { status: 'running' });
   emit(taskId, 'resumed', { message, auto });
@@ -103,6 +133,13 @@ usage allowance resets). Rules for this run:
 - Finish the task properly, with tests where the project has them. If you can't finish all of it, stop and say plainly
   at the end what is done, what is not, and why. Never present unfinished work as finished.`;
 
+const FROM_PHONE = `The developer is continuing this session from their phone, through DevOS, while away from the Mac.
+You work in the same folder as before, on the developer's own checkout. Rules for this part:
+- Never push, deploy, release or publish, and don't run commands on other machines. DevOS refuses those.
+- Never read, copy or change .env files, keys or other secrets.
+- Don't commit, switch branches, stash, reset or discard changes unless the developer asks: leave the work in place for them.
+- Keep replies short: they read them on a phone.`;
+
 const REAL = `This is the developer's real project. You work in your own git worktree on the branch shown by git; the
 developer reviews and merges it from their phone. Rules:
 - Never push, deploy, release or publish, and don't run commands on other machines. DevOS refuses those.
@@ -129,20 +166,21 @@ export const secretGuard = async (input: any) => {
     permissionDecisionReason: 'DevOS guard: secrets (.env, keys) stay unread. If the task needs them, say so in your summary.' } };
 };
 
-async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = false) {
+async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = false, fork = false) {
   let progressed = false, resultShown = false, limited: { resets_at: string | null; window: string | null } | null = null;
   let outcome: { status: string; result: string; cost: number | null } | null = null;
   const unattended = !!getTask(task.id)!.auto_started_at && !byDeveloper;   // a follow-up from the developer is attended
-  const real = isReal(task.project);
-  const append = [unattended ? UNATTENDED : '', real ? REAL + projectInstructions(task.worktree!) : ''].filter(Boolean).join('\n\n');
+  const dir = task.worktree ?? task.folder!;   // a task's own copy, or the folder of a session continued from the phone
+  const real = !task.folder && isReal(task.project);
+  const append = [unattended ? UNATTENDED : '', real ? REAL + projectInstructions(dir) : '', task.folder ? FROM_PHONE : ''].filter(Boolean).join('\n\n');
   const q = query({ prompt, options: {
     ...(append ? { systemPrompt: { type: 'preset' as const, preset: 'claude_code' as const, append } } : {}),
-    cwd: task.worktree!, pathToClaudeCodeExecutable: CLAUDE_BIN, model: MODEL, env: agentEnv(),
-    settingSources: [], permissionMode: 'default', ...(resumeId ? { resume: resumeId } : {}),
+    cwd: dir, pathToClaudeCodeExecutable: CLAUDE_BIN, model: MODEL, env: agentEnv(),
+    settingSources: [], permissionMode: 'default', ...(resumeId ? { resume: resumeId } : {}), ...(fork ? { forkSession: true } : {}),
     // This task's pre-approvals, plus edits inside its own worktree (it's on its own branch; nothing merges unreviewed).
-    allowedTools: [...JSON.parse(getTask(task.id)!.allowed_rules ?? '[]'), `Edit(/${task.worktree}/**)`],
+    allowedTools: [...JSON.parse(getTask(task.id)!.allowed_rules ?? '[]'), `Edit(/${dir}/**)`],
     hooks: { PreToolUse: [
-      { matcher: 'Bash', hooks: [guardFor(unattended || real)] },   // risky commands always ask; outward ones refused when unattended or in a real project
+      { matcher: 'Bash', hooks: [guardFor(unattended || real || !!task.folder)] },   // risky commands always ask; outward ones refused when unattended or in a real project
       { matcher: 'Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Glob', hooks: [secretGuard] }] },
     canUseTool: (tool, input, o) => askPhone(task.id, tool, input, o) } });
   const l: Live = { q, lastEventAt: Date.now(), stuck: false, stopRequested: false };
@@ -164,13 +202,13 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
         progressed = true;
         for (const b of m.message.content as any[]) {
           if (b.type === 'text' && b.text.trim()) emit(task.id, 'text', { text: b.text });
-          if (b.type === 'tool_use') emit(task.id, 'tool', { tool: b.name, title: describe(b.name, b.input, task.worktree) });
+          if (b.type === 'tool_use') emit(task.id, 'tool', { tool: b.name, title: describe(b.name, b.input, dir) });
         }
       }
       if (m.type === 'user' && Array.isArray(m.message.content)) for (const b of m.message.content as any[]) {
         if (b.type !== 'tool_result') continue;
         // After a Stop, Claude Code's rejection text ("The user doesn't want to proceed…") is noise: say what happened.
-        emit(task.id, 'tool_result', l.stopRequested && b.is_error ? { is_error: false, preview: 'Command stopped.' } : { is_error: !!b.is_error, preview: preview(b.content).split(`${task.worktree}/`).join('') });
+        emit(task.id, 'tool_result', l.stopRequested && b.is_error ? { is_error: false, preview: 'Command stopped.' } : { is_error: !!b.is_error, preview: preview(b.content).split(`${dir}/`).join('') });
       }
       if (m.type === 'result') {
         addTaskTokens(task.id, (m as any).modelUsage);
@@ -206,7 +244,7 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   emit(task.id, 'task', updateTask(task.id, { status, result: outcome.result, cost_usd: cost, resume_failures: failures }));
   if (limited && status === 'failed') emit(task.id, 'limit_hit', limited);   // stopped by the plan's limit, not by the task
   refreshBusy();
-  if (['done', 'failed', 'interrupted'].includes(status)) {
+  if (!task.folder && ['done', 'failed', 'interrupted'].includes(status)) {   // never commits in the developer's own checkout
     try { if (snapshot(getTask(task.id)!)) emit(task.id, 'snapshot', { branch: task.branch }); }
     catch (e) { emit(task.id, 'error', { message: `couldn't commit the task's changes: ${(e as Error).message.slice(0, 300)}` }); }
   }
@@ -251,7 +289,7 @@ function askPhone(taskId: string, tool: string, input: Record<string, unknown>,
   const aid = id(); const t = now();
   const reason = decisionReason?.startsWith('DevOS guard') ? decisionReason : null;   // the guard's reason is for the card
   db.prepare('insert into approvals (id, task_id, tool, input, title, status, created_at, suggested, reason) values (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(aid, taskId, tool, JSON.stringify(input), describe(tool, input, getTask(taskId)?.worktree), 'pending', t, JSON.stringify(suggestedRules(suggestions)), reason);
+    .run(aid, taskId, tool, JSON.stringify(input), describe(tool, input, getTask(taskId)?.worktree ?? getTask(taskId)?.folder), 'pending', t, JSON.stringify(suggestedRules(suggestions)), reason);
   emit(taskId, 'approval', getApproval(aid));
   emit(taskId, 'task', updateTask(taskId, { status: 'waiting_approval' }));
   return new Promise(resolve => {

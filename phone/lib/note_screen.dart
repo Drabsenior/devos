@@ -6,7 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'ideas_screen.dart';
 import 'inbox_screen.dart' show CaptureBar, ThoughtCard, showError;
-import 'screens.dart' show TaskScreen;
+import 'screens.dart' show TaskScreen, TaskProgress;
 import 'store.dart';
 
 /// Open a note: its words, its reminder, where it stands, and its conversation with Claude.
@@ -36,7 +36,7 @@ class _NoteScreenState extends State<NoteScreen> {
   bool get _code => _canCode && (_codeChoice ?? true);
   String? _loadedChat;
   final _scroll = ScrollController();
-  int _lastCount = 0, _lastLen = 0;
+  int _lastCount = 0, _lastLen = 0, _lastSteps = 0;
 
   Store get store => widget.store;
 
@@ -62,12 +62,13 @@ class _NoteScreenState extends State<NoteScreen> {
   }
 
   /// Keep the newest words in view while Claude writes.
-  void _follow(List<Json> msgs) {
+  void _follow(List<Json> msgs, [int steps = 0]) {
     final len = msgs.isEmpty ? 0 : (msgs.last['text'] as String).length;
-    if (msgs.length == _lastCount && len == _lastLen) return;
-    final grew = msgs.length > _lastCount;
+    if (msgs.length == _lastCount && len == _lastLen && steps == _lastSteps) return;
+    final grew = msgs.length > _lastCount || steps > _lastSteps;
     _lastCount = msgs.length;
     _lastLen = len;
+    _lastSteps = steps;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_scroll.hasClients) return;
       final p = _scroll.position;
@@ -159,7 +160,9 @@ class _NoteScreenState extends State<NoteScreen> {
     final nav = Navigator.of(context);
     await _do(() async {
       final taskId = await store.ideaToTask(_ideaId!, queue: queue || auto != null, auto: auto != null, when: auto ?? 'leftover');
-      if (!queue && auto == null) nav.push(MaterialPageRoute(builder: (_) => TaskScreen(store: store, taskId: taskId)));
+      // Built from a conversation: stay in it and watch the work below the messages (asked 2026-12-16).
+      // Without one, the task's own page.
+      if (!queue && auto == null && _chatId == null) nav.push(MaterialPageRoute(builder: (_) => TaskScreen(store: store, taskId: taskId)));
       if (auto != null && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(auto == 'reset' ? 'It runs as soon as your session has room.' : 'It runs before your usage resets.'),
@@ -189,7 +192,8 @@ class _NoteScreenState extends State<NoteScreen> {
       final chatId = _chatId;
       _loadChat(chatId);
       final msgs = chatId == null ? const <Json>[] : (store.chatMessages[chatId] ?? const <Json>[]);
-      _follow(msgs);
+      final buildId = idea?['task_id'] as String?;
+      _follow(msgs, buildId == null ? 0 : (store.log[buildId]?.length ?? 0) + store.pending(buildId).length + (store.tasks[buildId]?['status'] == 'running' ? 0 : 1));
       if (idea == null && item == null) {
         return Scaffold(appBar: AppBar(), body: const Center(child: Text('This note is gone (merged or removed).')));
       }
@@ -261,6 +265,7 @@ class _NoteScreenState extends State<NoteScreen> {
                   else
                     Text('Talking it through', style: theme.textTheme.titleSmall),
                   for (final m in msgs) ChatBubble(m: m, onKeep: idea == null ? null : (id) => _addToNote(id)),
+                  if (chatId != null && idea?['task_id'] != null) TaskProgress(store: store, taskId: idea!['task_id'] as String),
                 ],
               ],
             ),
@@ -280,6 +285,19 @@ class _NoteScreenState extends State<NoteScreen> {
                   const SizedBox(width: 8),
                 ],
                 Expanded(child: StyleLine(store: store, project: idea['project'] as String?, code: _code)),
+                // Turn what was talked through into work: a task in the project gets the note and this conversation.
+                if (idea['status'] == 'idea') ...[
+                  const SizedBox(width: 8),
+                  FilledButton.tonalIcon(
+                    onPressed: _busy
+                        ? null
+                        : idea['has_code'] == true
+                        ? () => _build()
+                        : () => showError(context, '${projectLabel(idea['project'])} has no code folder on the Mac. Move the note to the project it belongs to (menu → Move), then Build it.'),
+                    icon: const Icon(Icons.play_arrow, size: 18),
+                    label: const Text('Build it'),
+                  ),
+                ],
               ]),
             ),
           // Before a conversation, the box adds to the note itself (keep talking it out); after "Chat", it talks to Claude.
@@ -304,7 +322,7 @@ class _NoteScreenState extends State<NoteScreen> {
 
   /// Just added: the words while DevOS files them. If it reads as work to start now, it isn't filed: the suggestion
   /// (Start, Queue, or keep it as a note) is shown here instead.
-  List<Widget> _filing(ThemeData theme, Json item) => item['status'] != 'routing' && item['status'] != 'transcribing'
+  List<Widget> _filing(ThemeData theme, Json item) => item['status'] != 'routing' && item['status'] != 'transcribing' && item['status'] != 'recording'
       ? [ThoughtCard(store: store, item: item)]
       : [
     Text(

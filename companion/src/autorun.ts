@@ -55,6 +55,7 @@ const runningAuto = () => db.prepare("select * from tasks where auto_started_at 
 export function setAutoRun(taskId: string, on: boolean, when: 'leftover' | 'reset' = 'leftover'): Task {
   const t = getTask(taskId); if (!t) throw new Error('unknown task');
   if (on && !UNFINISHED.includes(t.status)) throw new Error(`a ${t.status} task can't wait for an automatic run`);
+  if (on && t.folder) throw new Error('a Claude Code session continued from the phone only runs while you watch');
   if (on && t.status !== 'queued' && !t.session_id) throw new Error("this task has no session to continue: start it again instead");
   if (!['leftover', 'reset'].includes(when)) throw new Error('unknown list');
   db.prepare('update tasks set auto_run = ?, auto_when = ?, auto_added_at = ?, updated_at = ? where id = ?').run(on ? 1 : 0, when, on ? now() : null, now(), taskId);

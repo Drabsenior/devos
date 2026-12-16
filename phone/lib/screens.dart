@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+
+import 'note_screen.dart' show replyStyle;
 
 import 'project_screen.dart' show showProject;
 import 'terminal_screen.dart';
@@ -386,6 +389,7 @@ class TaskScreen extends StatefulWidget {
 class _TaskScreenState extends State<TaskScreen> {
   final _scroll = ScrollController();
   int _shown = -1;
+  bool _wholePrompt = false;
 
   Store get store => widget.store;
   String get taskId => widget.taskId;
@@ -416,7 +420,7 @@ class _TaskScreenState extends State<TaskScreen> {
       listenable: store,
       builder: (context, _) {
         final t = store.tasks[taskId];
-        final entries = store.log[taskId] ?? const [];
+        final entries = withoutRepeat(store.log[taskId] ?? const []);
         final waiting = store.pending(taskId);
         return Scaffold(
           appBar: AppBar(
@@ -435,10 +439,21 @@ class _TaskScreenState extends State<TaskScreen> {
             ],
           ),
           body: Column(children: [
+            // The prompt can be long (a note plus its conversation): 3 lines, tap for all of it.
             if (t != null)
+              InkWell(
+                onTap: () => setState(() => _wholePrompt = !_wholePrompt),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                  child: Text(t['prompt'] as String, style: Theme.of(context).textTheme.titleMedium,
+                      maxLines: _wholePrompt ? null : 3, overflow: _wholePrompt ? null : TextOverflow.ellipsis),
+                ),
+              ),
+            if (t?['folder'] != null)
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-                child: Text(t['prompt'] as String, style: Theme.of(context).textTheme.titleMedium),
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+                child: Text('Your Claude Code session, continued from the phone in ${(t!['folder'] as String).replaceFirst(RegExp(r'^/Users/[^/]+'), '~')}. '
+                    'Changes stay there, uncommitted; nothing is pushed.', style: Theme.of(context).textTheme.bodySmall),
               ),
             Expanded(
               child: Builder(builder: (context) {
@@ -470,11 +485,18 @@ class _Entry extends StatelessWidget {
   Widget build(BuildContext context) {
     final d = e['data'] as Json;
     const mono = TextStyle(fontFamily: 'monospace', fontSize: 12);
+    final theme = Theme.of(context);
+    // Claude writes Markdown (bold, lists, code): shown formatted, like the chat.
+    Widget md(String t) => MarkdownBody(data: t, selectable: true, styleSheet: replyStyle(theme));
     final Widget child = switch (e['kind']) {
-      'text' => Text(d['text'] as String),
-      'tool' => Text('→ ${d['title']}', style: mono.copyWith(fontWeight: FontWeight.w600)),
-      'tool_result' => Text(d['preview'] as String, maxLines: 6, overflow: TextOverflow.ellipsis,
-          style: mono.copyWith(color: d['is_error'] == true ? Colors.red : Colors.grey)),
+      'text' => md(d['text'] as String),
+      // Like Claude Code in a terminal: ● the step, ⎿ what came back.
+      'tool' => Text('● ${d['title']}', style: mono.copyWith(fontWeight: FontWeight.w600)),
+      'tool_result' => Padding(
+          padding: const EdgeInsets.only(left: 12),
+          child: Text('⎿  ${(d['preview'] as String).trim()}', maxLines: 4, overflow: TextOverflow.ellipsis,
+              style: mono.copyWith(color: d['is_error'] == true ? Colors.red : Colors.grey)),
+        ),
       'approval' => Text(switch (d['status']) {
           'pending' => '✋ Asked: ${d['title']}',
           'allowed' => '✓ Allowed from the phone',
@@ -484,8 +506,11 @@ class _Entry extends StatelessWidget {
       'result' => switch (d['status']) {
           'paused_offline' => Text('Connection lost: ${d['text']}', style: const TextStyle(color: Colors.orange)),
           'interrupted' => const Text('■ Stopped', style: TextStyle(fontWeight: FontWeight.bold)),
-          _ => Text(d['ok'] == true ? '✔ Finished: ${d['text']}' : '✘ Failed: ${d['text']}',
-              style: TextStyle(fontWeight: FontWeight.bold, color: d['ok'] == true ? Colors.green : Colors.red)),
+          _ => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(d['ok'] == true ? '✔ Finished' : '✘ Failed',
+                  style: TextStyle(fontWeight: FontWeight.bold, color: d['ok'] == true ? Colors.green : Colors.red)),
+              if (!(e['repeat'] == true)) ...[const SizedBox(height: 4), md('${d['text']}')],
+            ]),
         },
       'error' => Text('Error: ${d['message']}', style: const TextStyle(color: Colors.red)),
       'retry' => Text('Retrying… (attempt ${d['attempt']} of ${d['max']})',
@@ -820,8 +845,9 @@ class MacSheet extends StatelessWidget {
           final away = m['away'] == true;
           final sleep = m['last_sleep'] as Json?;
           final small = Theme.of(context).textTheme.bodySmall;
+          final stopAt = m['away_stop_at'] ?? 20;
           return SafeArea(
-            child: Padding(
+            child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
               child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text('Your Mac', style: Theme.of(context).textTheme.titleLarge),
@@ -831,7 +857,9 @@ class MacSheet extends StatelessWidget {
                   contentPadding: EdgeInsets.zero,
                   leading: Icon(ac ? Icons.power : Icons.battery_std),
                   title: Text(ac ? 'On power' : 'On battery${m['battery'] != null ? ' ${m['battery']}%' : ''}'),
-                  subtitle: Text(ac ? 'It can stay awake with the lid closed in Away mode.' : 'Closing the lid pauses work.'),
+                  subtitle: Text(ac
+                      ? 'In Away mode it keeps working with the lid closed.'
+                      : 'Away mode works on battery while the lid stays open, until $stopAt%. Closing the lid puts the Mac to sleep.'),
                 ),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
@@ -850,8 +878,10 @@ class MacSheet extends StatelessWidget {
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Away mode'),
                   subtitle: Text(away
-                      ? 'On since ${_hhmm(m['away_since'] as String?)}: the Mac stays awake, even with the lid closed. Don\'t put it in a bag.'
-                      : 'Keeps the Mac awake while you\'re out, so tasks from the phone start right away.',
+                      ? ac
+                          ? 'On since ${_hhmm(m['away_since'] as String?)}: the Mac stays awake, even with the lid closed. Don\'t put it in a bag.'
+                          : 'On since ${_hhmm(m['away_since'] as String?)}, on battery: keep the lid open. It ends by itself at $stopAt% and tells you at ${(stopAt as num) + 10}%.'
+                      : 'Keeps the Mac awake while you\'re out, so tasks from the phone start right away. Works on battery too, with the lid open.',
                       style: small),
                   value: away,
                   onChanged: (v) async {
@@ -862,11 +892,65 @@ class MacSheet extends StatelessWidget {
                     }
                   },
                 ),
+                const Divider(),
+                Row(children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.bedtime_outlined),
+                      label: const Text('Sleep'),
+                      onPressed: () => _power(context, 'sleep'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.power_settings_new),
+                      label: const Text('Shut down'),
+                      onPressed: () => _power(context, 'shutdown'),
+                    ),
+                  ),
+                ]),
+                const SizedBox(height: 4),
+                Text('After either, your phone can\'t reach the Mac until you wake it or turn it on.', style: small),
               ]),
             ),
           );
         },
       );
+}
+
+extension on MacSheet {
+  /// Sleep or shut down the Mac, after saying what that stops.
+  Future<void> _power(BuildContext context, String what) async {
+    final working = store.tasks.values.where((t) => const {'running', 'waiting_approval'}.contains(t['status'])).length;
+    final sleep = what == 'sleep';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(sleep ? 'Put the Mac to sleep?' : 'Shut down the Mac?'),
+        content: Text([
+          if (working > 0) '$working task${working == 1 ? ' is' : 's are'} working: ${sleep ? 'they pause until the Mac wakes' : 'they stop, and you can resume them later'}.',
+          sleep
+              ? 'Your phone can\'t reach the Mac until someone wakes it (open the lid or press a key).'
+              : 'Your phone can\'t reach the Mac until someone turns it on. Apps with unsaved work may stop the shutdown.',
+        ].join('\n\n')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(sleep ? 'Sleep' : 'Shut down')),
+        ],
+      ),
+    );
+    if (ok != true || !context.mounted) return;
+    try {
+      await store.powerAction(what);
+      if (context.mounted) {
+        Navigator.pop(context);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(sleep ? 'The Mac goes to sleep in a few seconds' : 'The Mac shuts down in a few seconds')));
+      }
+    } catch (e) {
+      if (context.mounted) _toast(context, e);
+    }
+  }
 }
 
 /// Stop, stuck, paused and follow-up controls for one task, plus Review changes.
@@ -959,7 +1043,7 @@ class _TaskActionsState extends State<_TaskActions> {
                 ),
               ),
             ),
-          if (status == 'queued' || (const {'interrupted', 'failed', 'needs_you'}.contains(status) && t['session_id'] != null))
+          if (t['folder'] == null && (status == 'queued' || (const {'interrupted', 'failed', 'needs_you'}.contains(status) && t['session_id'] != null)))
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: Icon(t['auto_run'] == 1 ? Icons.schedule : Icons.schedule_outlined, color: t['auto_run'] == 1 ? Theme.of(context).colorScheme.primary : null),
@@ -1052,7 +1136,7 @@ class _TaskActionsState extends State<_TaskActions> {
                 ),
               ]),
             ),
-          if (_reviewable.contains(status))
+          if (_reviewable.contains(status) && t['branch'] != null)
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: FilledButton.icon(
@@ -1253,4 +1337,60 @@ class _CheckRow extends StatelessWidget {
       ]),
     );
   }
+}
+
+/// A task's progress as it happens, to show inside another page (a note's chat after "Build it"): the steps like
+/// Claude Code shows them, questions to Allow or Deny, and Review / Merge once it's done. "Open" goes to the task.
+class TaskProgress extends StatelessWidget {
+  const TaskProgress({super.key, required this.store, required this.taskId});
+  final Store store;
+  final String taskId;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final t = store.tasks[taskId];
+    if (t == null) return const SizedBox.shrink();
+    final entries = withoutRepeat((store.log[taskId] ?? const <Json>[]).where((e) => e['kind'] != 'preapproved').toList());
+    final running = t['status'] == 'running';
+    return Card(
+      margin: const EdgeInsets.only(top: 12),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(children: [
+            taskStatusIcon(t['status'] as String),
+            const SizedBox(width: 8),
+            Expanded(child: Text('Building · ${statusLabel(t)}', style: theme.textTheme.titleSmall)),
+            TextButton(
+              onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => TaskScreen(store: store, taskId: taskId))),
+              child: const Text('Open'),
+            ),
+          ]),
+          const Divider(height: 12),
+          if (entries.isEmpty && running) const Text('Starting…', style: TextStyle(color: Colors.grey)),
+          for (final e in entries) _Entry(e: e),
+          if (running) _workingLine(entries),
+          for (final a in store.pending(taskId)) _ApprovalCard(store: store, approval: a),
+          if (!running) _TaskActions(store: store, task: t),
+        ]),
+      ),
+    );
+  }
+}
+
+/// The final summary is also Claude's last message: mark the result as a repeat so it's shown once.
+List<Json> withoutRepeat(List<Json> entries) {
+  final out = <Json>[];
+  String? lastText;
+  for (final e in entries) {
+    final text = (e['data'] as Json?)?['text'];
+    if (e['kind'] == 'result' && text != null && text == lastText) {
+      out.add({...e, 'repeat': true});
+    } else {
+      out.add(e);
+    }
+    if (e['kind'] == 'text') lastText = text as String?;
+  }
+  return out;
 }

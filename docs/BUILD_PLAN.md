@@ -223,8 +223,76 @@ developer's own Claude Code sessions on the Mac and says what's unfinished, on H
 - Known: a session started in one folder but about other work (a résumé edited from taxi-pay-server) is filed under
   that folder's project.
 
+## Milestone 14: Claude Code sessions running on the Mac, live on the phone (asked 2026-12-16)
+"If I have several sessions running, for one project or the same one, show them on the dashboard as running, so I
+can open one and check its activity."
+- **Found every 10 s, read-only:** the running `claude` processes (terminal, or an editor like Cursor or VS Code)
+  and their working folders (`lsof`), then that folder's newest transcripts in `~/.claude/projects`, one per process
+  there. DevOS's own sessions (anything under the companion) and its task copies are left out.
+- **State from the transcript's last entry:** Working (after your prompt or a tool's result), Running a tool,
+  Waiting for you (its turn ended, or a tool quiet for 45 s with no command of its started still running: most likely
+  a permission prompt), Idle (your turn, quiet for 30 min). An agent or web tool counts as running for up to 10 min.
+- **Phone:** each session is a row at the top of Home's "Active" (project, state, terminal or editor). Tapping it
+  opens its activity: your prompts, Claude's answers, each tool call and the first lines of its result (red when it
+  failed), refreshed every 3 s and following the newest step; the resume command to copy. Answering it stays at the
+  Mac. Changes reach the phone as a passing event (not kept in the event log).
+- Mac test (2026-12-16): live 10/10, including the two sessions really running (this one in a terminal, one in
+  Cursor). Phone: both rows on Home; this session's activity shown as it ran.
+- Known: several sessions in one folder are matched to that folder's newest transcripts by start order, so two
+  started at the same moment could swap.
+
 ## Rules that carry over from the spikes
 - Network servers bind to the Tailscale address (or 127.0.0.1), never `0.0.0.0`; anything that can run commands needs a token.
 - Shells and agents started by the companion get no `CLAUDE*` variables from its own environment.
 - After `npm install`, node-pty's `spawn-helper` needs `chmod +x` (milestone 5).
 - Usage and cost figures are estimates and are labelled as such.
+
+## Milestone 15: field-test fixes (asked 2026-12-16)
+From the first day on real projects:
+- **All projects linked:** "Link all" (Projects page) links every git repository in the home folder, one project per
+  repository (its worktrees and clones with the same origin are one project), with "Tasks can work here" on.
+  Toolchains (the Flutter SDK) are skipped; Desktop, Documents and Downloads are never read.
+- **Continue a Claude Code session from the phone:** the live session page (and Unfinished work) has a box to type or
+  talk. A fork of the conversation runs as a task in the session's own folder: edits allowed, risky commands ask,
+  push/deploy refused, secrets unread, DevOS commits nothing, and it never runs by itself. Refused while the session
+  is busy at the Mac, or while another continued one works in that folder. Tested: `scripts/continue-test.ts`.
+- **The + sheet after a voice memo stays open:** the words come back, then what it looks like, with buttons: Fix it /
+  Start task (in the project), Continue task, Chat, Keep as note, Discard. Nothing is filed until you pick (a held memo
+  left unpicked waits in the Notes inbox).
+- **Chat: "Build it"** below a note's conversation starts the task with the note and the conversation; the chat no
+  longer says it "can't access" the code when asked to implement.
+- **Typing:** the mic slides away and Send slides in while the keyboard is up, and back after.
+- **Away mode on battery:** works with the lid open (macOS always sleeps a closed Mac on battery), warns at 30 %,
+  ends at 20 %. Unplugging no longer ends it.
+- **Sleep and Shut down from the phone** (Your Mac sheet), each confirmed. Shutting down needs macOS's one-time
+  Automation permission for System Events, given at the Mac.
+- Fixed: the live sessions check crashed every 10 s on transcripts whose message content is a plain string.
+- **Voice was slow, not broken:** gemini-4-hydrogen's default thinking (about 1,800 tokens) made a 43 s memo take 26 s
+  to over 170 s, with no error or "busy" answer, and the same request varied from 9 s to over 90 s. Now: thinking
+  "low", and hedged requests (a second copy at 12 s, gemini-transcribe-1 at 25 s, first good answer wins). Three runs
+  after the change: 9 s, 9 s, 7 s. Upload size made no difference (WAV and AAC timed the same).
+- **"Can't continue on your current sign-in"** is the API refusing a session begun under another sign-in
+  (`stored_login_refused`). Continue from the phone always runs a copy (like `/fork`). On a sandbox copy of a refused
+  session, both a plain resume and a copy answered under the Mac's Claude Code sign-in (the refusal came from the
+  editor extension's sign-in). Continuing a long session re-sends its history: that small one cost about $0.61 a
+  message (SDK estimate).
+- **Gemini's free tier is 20 requests a day per model** (Google's 429: `GenerateRequestsPerDayPerProjectPerModel-FreeTier`,
+  limit 20 for gemini-4-hydrogen). An afternoon of testing used it up. The cost shown per memo was the paid list price;
+  nothing was charged.
+- **Whisper on the Mac is now the first engine** (`brew install whisper-cpp`, model
+  `companion/data/whisper/ggml-large-v3-turbo-q5_0.bin`, 574 MB, untracked). Free, no limit, nothing leaves the Mac.
+  The 43 s memo: 3.6 s once warm (13 s on the first run, loading the model). A little less exact than Gemini's best
+  ("Flutter app" heard as "letter-up"); project names go in Whisper's prompt as hints. Gemini is the fallback.
+  `DEVOS_STT=gemini` turns Whisper off.
+- **Memos stream while you talk** (the + sheet's voice notes): the phone sends 2 s pieces of PCM, the Mac cuts about
+  every 10 s at a pause and shows the words as they come. With Whisper the whole memo is transcribed once more at the
+  end for the final words (parts lose context and were less exact): 4.1 s after stop for the 43 s memo, with the
+  words on screen while talking. The phone also writes the whole memo to a WAV file; if the stream doesn't get through
+  it's sent whole and takes the item over. Tested: `scripts/voicelive-test.ts` (13/13).
+- **Sessions that stopped at the Mac no longer spin on the phone:** a transcript ending on a slash command (`/usage`,
+  `/compact`), an interrupt or a compaction summary read as "Claude is thinking" for 5 minutes (14 of the developer's
+  transcripts end that way). Now that's "waiting for you" (idle after 30 min). The phone also reloads the session list
+  when it wakes, and Home leaves out idle sessions (editor tabs left open). Tested: `scripts/live-test.ts` (14/14).
+- **"Build it" in a chat stays in the chat:** the task's steps show live below the conversation, like Claude Code
+  (● the step, ⎿ what came back), with Allow / Deny, then the summary, a follow-up box and Review changes. The task
+  page folds its long prompt to 3 lines, and Claude's text is shown formatted; the final summary isn't repeated.

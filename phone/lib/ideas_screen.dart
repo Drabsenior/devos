@@ -134,7 +134,7 @@ class _NotesScreenState extends State<NotesScreen> {
         final added = all.where((i) => i['due'] != true && (i['created_at'] as String? ?? '').compareTo(dayAgo) > 0).toList()
           ..sort((a, b) => (b['created_at'] as String).compareTo(a['created_at'] as String));
         final decide = store.inboxItems.where((i) => ['new', 'note'].contains(i['status'])).toList();
-        final onTheWay = store.inboxItems.where((i) => ['transcribing', 'routing'].contains(i['status'])).toList();
+        final onTheWay = store.inboxItems.where((i) => ['recording', 'transcribing', 'routing'].contains(i['status'])).toList();
         Widget header(String t, [int? n]) => Padding(
               padding: const EdgeInsets.fromLTRB(4, 16, 4, 2),
               child: Text(n == null ? t : '$t ($n)', style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.primary)),
@@ -408,7 +408,21 @@ class ProjectsListScreen extends StatelessWidget {
       builder: (context, _) {
         final theme = Theme.of(context);
         return Scaffold(
-          appBar: AppBar(title: const Text('Projects')),
+          appBar: AppBar(title: const Text('Projects'), actions: [
+            IconButton(
+              tooltip: 'Link all project folders on the Mac',
+              icon: const Icon(Icons.create_new_folder_outlined),
+              onPressed: () async {
+                final m = ScaffoldMessenger.of(context);
+                try {
+                  final n = await store.linkAll();
+                  m.showSnackBar(SnackBar(content: Text(n == 0 ? 'Every project folder is already linked' : 'Linked $n project${n == 1 ? '' : 's'}: tasks can work there')));
+                } catch (e) {
+                  m.showSnackBar(SnackBar(content: Text('$e'.replaceFirst('Exception: ', ''))));
+                }
+              },
+            ),
+          ]),
           floatingActionButton: FloatingActionButton.extended(
             onPressed: () => _add(context),
             icon: const Icon(Icons.add),

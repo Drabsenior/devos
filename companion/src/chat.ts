@@ -135,7 +135,10 @@ How to answer:
 - Use Markdown so it's easy to scan on a phone: short paragraphs, "- " bullets, numbered steps, **bold** for the key
   words, \`code\` for names and commands, "### " headings only in longer answers, fenced code blocks for code.
 - Be concrete and practical. Say plainly when something is a guess.
-- End with one good question only when it would help them decide.${styleFor(project)}
+- End with one good question only when it would help them decide.
+- You don't change code in this chat. When they ask you to implement, fix or build something, don't refuse or explain:
+  say in one line that the "Build it" button below the chat starts it as a task in the project, then give the short plan
+  the task will follow.${styleFor(project)}
 ${web ? `- When the answer depends on recent facts (news, new tools, releases, prices, current APIs), search the web first,
   then name your sources briefly at the end.` : ''}
 ${code ? `You can read the code of "${project}" (your working folder), read-only: Read, Grep, Glob, and git's read commands

@@ -4,11 +4,12 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
-import { listProjects, startTask, answer, resume, stop, keepWaiting } from './agent.ts';
-import { status as macStatus, setAway } from './power.ts';
+import { listProjects, startTask, answer, resume, stop, keepWaiting, continueSession } from './agent.ts';
+import { status as macStatus, setAway, powerAction } from './power.ts';
 import { db, listTasks, pendingApprovals } from './db.ts';
-import { findRepos, linkFolder } from './folders.ts';
+import { findRepos, linkFolder, linkAll } from './folders.ts';
 import { listWork, scan, actOnWork } from './sessions.ts';
+import { liveSessions, sessionActivity } from './live.ts';
 import { changes, merge, discard } from './review.ts';
 import { leaveCheck, approveLeave } from './leave.ts';
 import { addToken, notify, pushConfigured } from './push.ts';
@@ -17,6 +18,7 @@ import { autoStatus, setAutoSettings, setAutoRun } from './autorun.ts';
 import { recentPrompts, promptProjects, promptsOf } from './prompts.ts';
 import { chatPrefs, setChatPrefs, chatView, deleteChat, keepAsNote, listChats, say, setChatProject, noteSay, askNote } from './chat.ts';
 import { addVoiceMemo, transcribe, geminiKey, speechToText } from './voice.ts';
+import { startLive, addPcm, endLive } from './voicelive.ts';
 import { usageStatus, poll as pollUsage, setNotifySettings } from './usage.ts';
 import { addThought, editThought, act, route, listInbox, routerStats, projectsWithDescriptions, setProjectDescription } from './inbox.ts';
 import { eventsSince, lastEventId, subscribe } from './events.ts';
@@ -48,6 +50,11 @@ export function makeServer(token: string) {
       if (req.method === 'POST' && url.pathname === '/api/away') {
         const b = await body(req); setAway(b.on === true, b.on === true ? 'turned on from the phone' : 'turned off from the phone');
         return send(res, 200, macStatus());
+      }
+      if (req.method === 'POST' && url.pathname === '/api/power') {   // sleep or shut down the Mac from the phone
+        const what = String((await body(req)).what ?? '');
+        if (what !== 'sleep' && what !== 'shutdown') return send(res, 400, { error: 'what must be sleep or shutdown' });
+        return send(res, 200, await powerAction(what));
       }
       if (req.method === 'POST' && url.pathname === '/api/push-token') { addToken(String((await body(req)).token ?? '')); return send(res, 200, { ok: true, configured: pushConfigured() }); }
       if (req.method === 'POST' && url.pathname === '/api/push-test') {
@@ -111,6 +118,12 @@ export function makeServer(token: string) {
         if (req.method === 'POST' && cid && op === 'project') return send(res, 200, { chat: setChatProject(cid, (await body(req)).project ?? null) });
         if (req.method === 'POST' && cid && op === 'delete') { deleteChat(cid); return send(res, 200, { ok: true }); }
       }
+      // Claude Code sessions running on the Mac now, and one session's activity (read-only).
+      if (req.method === 'GET' && url.pathname === '/api/live') return send(res, 200, { sessions: liveSessions() });
+      const lm = url.pathname.match(/^\/api\/live\/([0-9a-f-]{36})$/);
+      if (req.method === 'GET' && lm) return send(res, 200, await sessionActivity(lm[1]));
+      const lc = url.pathname.match(/^\/api\/live\/([0-9a-f-]{36})\/continue$/);   // continue that session from the phone
+      if (req.method === 'POST' && lc) return send(res, 200, { task: await continueSession(lc[1], String((await body(req)).message ?? '')) });
       // Unfinished work from the developer's own Claude Code sessions (read-only summaries).
       if (req.method === 'GET' && url.pathname === '/api/work') return send(res, 200, { items: await listWork() });
       if (req.method === 'POST' && url.pathname === '/api/work/scan') return send(res, 200, { summed_up: await scan() });
@@ -127,6 +140,7 @@ export function makeServer(token: string) {
       if (dm && req.method === 'POST') return send(res, 200, { idea: updateIdea(dm[1], await body(req)) });
       // Real project folders for "Look in the code" (read-only): the git repositories found, and linking one.
       if (req.method === 'GET' && url.pathname === '/api/folders') return send(res, 200, { folders: await findRepos(url.searchParams.get('fresh') === '1') });
+      if (req.method === 'POST' && url.pathname === '/api/folders/link-all') return send(res, 200, { linked: await linkAll(), projects: listProjects(), details: projectsWithDescriptions() });
       const fm = url.pathname.match(/^\/api\/projects\/([a-z0-9-]{1,40})\/folder$/);
       if (fm && req.method === 'POST') { const b = await body(req);
         return send(res, 200, { folder: linkFolder(fm[1], b.path ? String(b.path) : null, b.work === true), projects: listProjects(), details: projectsWithDescriptions() }); }
@@ -151,11 +165,26 @@ export function makeServer(token: string) {
       const tf = req.method === 'GET' ? TERM_FILES[url.pathname] : undefined;
       if (tf) { res.writeHead(200, { 'content-type': tf[1], 'cache-control': 'no-store' }).end(readFileSync(tf[0])); return; }
       if (req.method === 'GET' && url.pathname === '/api/inbox') return send(res, 200, { items: listInbox(), stats: routerStats() });
-      if (req.method === 'POST' && url.pathname === '/api/inbox') { const b = await body(req); return send(res, 200, { item: addThought(String(b.text ?? ''), 'typed', b.ask === true) }); }
+      if (req.method === 'POST' && url.pathname === '/api/inbox') { const b = await body(req); return send(res, 200, { item: addThought(String(b.text ?? ''), 'typed', b.ask === true, b.hold === true) }); }
       if (req.method === 'POST' && url.pathname === '/api/inbox/voice') {
         const audio = await raw(req, 12 << 20);
-        try { return send(res, 200, { item: addVoiceMemo(audio, String(url.searchParams.get('ext') ?? 'wav'), url.searchParams.get('ask') === '1', url.searchParams.get('cid')) }); }
+        try { return send(res, 200, { item: addVoiceMemo(audio, String(url.searchParams.get('ext') ?? 'wav'), url.searchParams.get('ask') === '1', url.searchParams.get('cid'), url.searchParams.get('hold') === '1') }); }
         catch (e) { return send(res, 422, { error: (e as Error).message }); }   // empty, too long, wrong type: retrying won't help
+      }
+      // A memo streamed while you talk (voicelive.ts): start, pieces of raw PCM in order, end.
+      if (req.method === 'POST' && url.pathname === '/api/voice/live') {
+        const cid = String(url.searchParams.get('cid') ?? '');
+        if (!/^[0-9a-z]{6,40}$/.test(cid)) return send(res, 400, { error: 'cid needed' });
+        return send(res, 200, { item: startLive(cid, url.searchParams.get('hold') === '1', url.searchParams.get('ask') === '1') });
+      }
+      const vl = url.pathname.match(/^\/api\/voice\/live\/([0-9a-f]{8})\/(pcm|end)$/);
+      if (req.method === 'POST' && vl) {
+        if (vl[2] === 'pcm') {
+          const r = addPcm(vl[1], Number(url.searchParams.get('seq')), await raw(req, 1 << 20));
+          return 'error' in r ? send(res, r.status, { error: r.error }) : send(res, 200, r);
+        }
+        const r = endLive(vl[1], Number(url.searchParams.get('pieces')));
+        return 'error' in r ? send(res, r.status, { error: r.error }) : send(res, 200, r);
       }
       if (req.method === 'GET' && url.pathname === '/api/voice') return send(res, 200, { gemini_key: !!geminiKey() });
       const im = url.pathname.match(/^\/api\/inbox\/([0-9a-f]{8})\/(act|route|transcribe|edit)$/);

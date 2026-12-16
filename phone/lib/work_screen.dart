@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'ideas_screen.dart' show projectLabel;
+import 'live_screen.dart' show LiveSessionScreen;
 import 'note_screen.dart' show showNote;
 import 'prompts_screen.dart' show ago;
 import 'store.dart';
@@ -106,6 +107,18 @@ Future<void> showWork(BuildContext context, Store store, Json w) => showModalBot
                   ScaffoldMessenger.of(c).showSnackBar(const SnackBar(content: Text('Copied')));
                 },
               ),
+              if (w['session_id'] != null)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.play_circle_outline),
+                  title: const Text('Continue it from the phone'),
+                  subtitle: const Text('See the session, then type or talk to carry on'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () {
+                    Navigator.pop(c);
+                    Navigator.push(context, MaterialPageRoute(builder: (_) => LiveSessionScreen(store: store, id: w['session_id'] as String, title: w['title'] as String?)));
+                  },
+                ),
               const SizedBox(height: 8),
               FilledButton.icon(
                 onPressed: () => act('note', 'Kept as a note: it reminds you until it\'s done'),

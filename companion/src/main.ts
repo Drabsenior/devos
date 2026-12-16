@@ -14,6 +14,7 @@ import { startIdeas } from './ideas.ts';
 import { startAutorun } from './autorun.ts';
 import { startPrompts } from './prompts.ts';
 import { startWork } from './sessions.ts';
+import { startLive } from './live.ts';
 
 markInterrupted();
 console.log(`${new Date().toISOString()} DevOS companion starting (pid ${process.pid})`);
@@ -27,6 +28,7 @@ startIdeas();
 startAutorun();
 startPrompts();
 startWork();
+startLive();
 void canReachApi().then(ok => { setOnline(ok); publish(); });
 const tok = token();
 const server = makeServer(tok);

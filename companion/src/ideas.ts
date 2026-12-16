@@ -172,7 +172,14 @@ export function mergeIdea(id: string, into: string) {
 export function ideaToTask(id: string, queue = false, auto = false, when: 'leftover' | 'reset' = 'leftover') {
   const i = getRow(id); if (!i) throw new Error('no such note');
   if (!hasCode(i.project)) throw new Error(`${i.project} is notes only: DevOS has no code for it on this Mac`);
-  const prompt = i.transcript && i.transcript !== i.text ? `${i.text}\n\n(From a voice memo. Exact words: "${i.transcript}")` : i.text;
+  let prompt = i.transcript && i.transcript !== i.text ? `${i.text}\n\n(From a voice memo. Exact words: "${i.transcript}")` : i.text;
+  // What was worked out in the note's chat goes with it: the task builds what was agreed, not only the first words.
+  const msgs = db.prepare(`select m.role, m.text from chat_messages m join chats c on c.id = m.chat_id where c.idea_id = ? order by m.at desc limit 12`)
+    .all(id) as { role: string; text: string }[];
+  if (msgs.length) {
+    const talk = msgs.reverse().map(m => `${m.role === 'you' ? 'Developer' : 'Assistant'}: ${m.text.trim()}`).join('\n\n');
+    prompt += `\n\nThe developer talked this through on their phone first. The conversation (the developer's latest word wins):\n\n${talk.slice(-8000)}`;
+  }
   let t = startTask(i.project, prompt, queue || auto);
   if (auto) t = setAutoRun(t.id, true, when);
   return { idea: save(id, { status: 'building', task_id: t.id }), task: t };

@@ -145,6 +145,47 @@ The Mac no longer needs the Tailscale app: the companion runs `bin/devos-tailnet
 - **Build:** `npm run build:tailnet` (needs Go; `agent:install` builds it if missing). Without the helper, the companion uses the Tailscale app as before.
 - **Later:** Tailscale inside the phone app (needs its own spike: no Android binding in `libtailscale`).
 
+## Milestone 11: feedback from a day away (asked 2026-12-14)
+
+The developer used DevOS outside for a morning and listed what got in the way.
+
+- **Voice notes are never lost.** The phone records AAC (about 7x smaller than WAV) into an outbox and keeps each
+  recording until the Mac confirms it; it retries on connect and every 30 s, and Home shows "N voice notes not sent
+  yet". The Mac ignores a recording it already has (the phone's recording id). Before: a 90 s upload timeout deleted
+  the recording. Gemini "503 high demand" is retried (2 s, 8 s, 20 s), and failed memos are retried every 5 min.
+- **Context-aware words.** Transcription is told it's a developer ("feature" not "future"); typed notes get typo
+  fixes only (wording kept, the original kept as "What you said").
+- **Chat:** Markdown answers that start with the answer, in the app's colours; no talk about itself; knows the last
+  week's notes and tasks; Claude searches the web for recent facts; an answer style everywhere plus per project,
+  shown as one compact line; Claude or Gemini (Gemini 3.5 Flash; Google Search on Gemini was refused with "quota
+  exceeded" on the developer's key, so Gemini answers without the web then, and Claude answers when Gemini is busy).
+- **One + and one box.** Type or talk, then the note opens: add more, **Chat**, or **Start as task**. DevOS labels
+  each note brainstorm / idea / task / fix / question; tasks and fixes wait under "Ready to start" on Home.
+- **Project page:** tasks by what they need, notes by where they stand. **Home:** Active (running tasks, recent
+  conversations, recent Claude Code use on the Mac). **Prompts:** recent first, then by project.
+- **Reminders pop up with a sound** ("Reminders and approvals" channel); other updates are quieter.
+- **Real project folders, read-only:** a project can be linked to a git repository in the home folder; "Look in the
+  code" may then read it. Never .env/key files (now also `*.env`, like `local.env`), searches show lines only from
+  code files, and git's diffs leave secret files out. Tasks and agents still never run there.
+- Done when: the phone tests pass on the new screens. Mac tests: voice 8/8, chat engines 13/13, folders 12/12, code
+  chat 32/32, all earlier tests still pass. Phone (2026-12-14): layout 9/9, notes 8/8, chat 6/6, inbox 6/6,
+  automatic runs 4/4, voice 4/4 (with the companion stopped mid-test: the memo waited on the phone and was sent when
+  the Mac came back).
+
+Found while testing on the phone:
+- **macOS privacy prompts freeze the companion.** The folder scan touched `~/Desktop`; macOS held the reading process
+  until someone answered a permission prompt on the Mac's screen, so the whole companion stopped answering. The scan
+  now never enters Desktop, Documents or Downloads (linking a folder there is refused before touching it), reads
+  asynchronously, stops after 4 s and is cached for 10 minutes. Anything else that reads outside the sandbox must
+  follow the same rule.
+- **Pushes can stop on the phone's side.** Google Play services' connection to Google's push servers went stale after
+  a Wi-Fi change: Google accepted every DevOS push, none reached the phone for about an hour, then it reconnected by
+  itself. Nothing DevOS can fix; the app shows due notes on Home whenever it's opened, so nothing is missed for good.
+- **Voice memos with the Mac away:** the phone no longer waits (it used a 5-minute upload limit even to connect). When
+  the Mac isn't live, the memo is saved on the phone at once; connecting gives up after 10 s.
+- Open: the test script's own calls to the companion get one ECONNRESET per notes run, at the same step, and not in
+  a 45-call probe outside the test. The script retries once; the phone's own calls showed no errors.
+
 ## Rules that carry over from the spikes
 - Network servers bind to the Tailscale address (or 127.0.0.1), never `0.0.0.0`; anything that can run commands needs a token.
 - Shells and agents started by the companion get no `CLAUDE*` variables from its own environment.

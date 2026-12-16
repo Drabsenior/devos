@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'note_screen.dart' show showNote;
+import 'project_screen.dart' show showProject;
 import 'compose.dart' show AddFab;
 import 'inbox_screen.dart' show ThoughtCard, showError;
 import 'screens.dart';
@@ -196,7 +197,7 @@ class _NotesScreenState extends State<NotesScreen> {
                             if (byProject[p]!.any((i) => i['due'] == true)) Icon(Icons.notifications_active, size: 18, color: Colors.red.shade300),
                             const Icon(Icons.chevron_right),
                           ]),
-                          onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ProjectNotesScreen(store: store, project: p))),
+                          onTap: () => showProject(context, store, p),
                         ),
                     ],
                   ),
@@ -419,7 +420,7 @@ class ProjectsListScreen extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
                 child: Text(
-                  'DevOS reads these lines to file your notes under the right project. Tap one to describe it.',
+                  'Tap a project to see its tasks and notes. DevOS reads the one-line descriptions to file your notes; the pencil changes one.',
                   style: theme.textTheme.bodySmall,
                 ),
               ),
@@ -431,8 +432,8 @@ class ProjectsListScreen extends StatelessWidget {
                     '${p['has_code'] == true ? 'Code here · ' : 'Notes only · '}'
                     '${p['own'] == true ? p['description'] : 'no description yet'}',
                   ),
-                  trailing: const Icon(Icons.edit_outlined),
-                  onTap: () => _describe(context, p),
+                  trailing: IconButton(tooltip: 'Describe', icon: const Icon(Icons.edit_outlined), onPressed: () => _describe(context, p)),
+                  onTap: () => showProject(context, store, p['name'] as String),
                 ),
             ],
           ),

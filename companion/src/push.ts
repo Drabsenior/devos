@@ -36,7 +36,7 @@ async function accessToken(sa: Account): Promise<string> {
 }
 
 /** Send to every registered phone. `tag` collapses notifications for the same task into one. Returns sends that worked. */
-export async function notify(title: string, body: string, data: Record<string, string> = {}, tag?: string): Promise<number> {
+export async function notify(title: string, body: string, data: Record<string, string> = {}, tag?: string, loud = false): Promise<number> {
   const sa = account(); if (!sa) return 0;
   const tokens = db.prepare('select token from push_tokens').all() as { token: string }[];
   if (!tokens.length) return 0;
@@ -45,7 +45,9 @@ export async function notify(title: string, body: string, data: Record<string, s
     const r = await fetch(`https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`, {
       method: 'POST', headers: { authorization: `Bearer ${at}`, 'content-type': 'application/json' },
       body: JSON.stringify({ message: { token, notification: { title, body }, data,
-        android: { priority: 'HIGH', notification: { tag: tag ?? 'devos' } } } }) });
+        // Reminders and approvals: the phone's "Reminders and approvals" channel, which pops up with a sound.
+        android: { priority: 'HIGH', notification: { tag: tag ?? 'devos', channel_id: loud ? 'reminders' : 'updates',
+          ...(loud ? { default_sound: true, default_vibrate_timings: true, notification_priority: 'PRIORITY_HIGH' } : {}) } } } }) });
     if (r.ok) { ok++; db.prepare('update push_tokens set last_ok = ? where token = ?').run(now(), token); continue; }
     const err = await r.text();
     // A phone that uninstalled the app or reset its token: forget it.
@@ -66,6 +68,6 @@ export function startPush() {
     else if (e.kind === 'task' && d.status === 'needs_you') text = `${project}: a task couldn't resume after a network drop`;
     else if (e.kind === 'stuck') text = `${project}: a task may be stuck`;
     if (!text || !e.task_id) return;
-    notify('DevOS', text, { task_id: e.task_id }, e.task_id).catch(err => console.error(`push: ${(err as Error).message}`));
+    notify('DevOS', text, { task_id: e.task_id }, e.task_id, e.kind === 'approval' || d.status === 'needs_you').catch(err => console.error(`push: ${(err as Error).message}`));
   });
 }

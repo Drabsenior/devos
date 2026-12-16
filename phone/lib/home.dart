@@ -3,7 +3,8 @@ import 'package:flutter/material.dart';
 import 'autorun_screen.dart';
 import 'compose.dart';
 import 'ideas_screen.dart'
-    show NotesScreen, NoteTile, ProjectsListScreen, noteRank;
+    show NotesScreen, NoteTile, ProjectsListScreen, noteRank, projectLabel;
+import 'note_screen.dart' show showNote;
 import 'prompts_screen.dart';
 import 'screens.dart';
 import 'store.dart';
@@ -43,7 +44,8 @@ class HomeScreen extends StatelessWidget {
           approvals.length +
           stuck.length +
           dueNotes.length +
-          (decide > 0 ? 1 : 0);
+          (decide > 0 ? 1 : 0) +
+          (store.voicePending > 0 ? 1 : 0);
 
       final ws = (store.usage?['windows'] as List?)?.cast<Json>() ?? const [];
       Json? w(String n) => ws.where((x) => x['window'] == n).firstOrNull;
@@ -186,6 +188,14 @@ class HomeScreen extends StatelessWidget {
                   ),
                 ),
               ),
+            if (store.voicePending > 0)
+              _DueCard(
+                icon: Icons.cloud_upload_outlined,
+                title:
+                    '${store.voicePending} voice note${store.voicePending == 1 ? '' : 's'} not sent yet · tap to send now',
+                sub: 'Kept on your phone until the Mac has it${store.voiceError == null ? '' : ' · last try: ${store.voiceError}'}',
+                onTap: () => store.flushVoice(),
+              ),
             for (final ap in approvals)
               _DueCard(
                 icon: Icons.front_hand,
@@ -220,11 +230,67 @@ class HomeScreen extends StatelessWidget {
                   child: NoteTile(store: store, idea: i, showProject: true),
                 ),
               ),
+            ..._active(context, store),
           ],
         ),
       );
     },
   );
+
+  /// Work in progress, to open and carry on from the phone: running tasks, conversations from the last day, and
+  /// projects you used Claude Code in on the Mac in the last 12 hours.
+  List<Widget> _active(BuildContext context, Store store) {
+    final theme = Theme.of(context);
+    void go(Widget w) => Navigator.push(context, MaterialPageRoute(builder: (_) => w));
+    final now = DateTime.now();
+    bool within(Object? iso, Duration d) {
+      final t = iso is String ? DateTime.tryParse(iso)?.toLocal() : null;
+      return t != null && now.difference(t) < d;
+    }
+
+    final running = store.sortedTasks.where((t) => const {'running', 'paused_offline', 'queued'}.contains(t['status'])).take(5).toList();
+    final talks = store.ideas.values.where((i) => i['chat_id'] != null && within(i['touched_at'], const Duration(days: 1))).toList()
+      ..sort((a, b) => '${b['touched_at']}'.compareTo('${a['touched_at']}'));
+    final mac = (store.promptProjects ?? const <Json>[]).where((p) => within(p['last_at'], const Duration(hours: 12))).take(4).toList();
+    // Notes DevOS reads as a task or a fix, in a project with code: one tap from starting (nothing starts by itself).
+    final ready = store.ideas.values
+        .where((i) => const {'task', 'fix'}.contains(i['kind']) && i['status'] == 'idea' && i['has_code'] == true)
+        .toList()
+      ..sort((a, b) => noteRank(a).compareTo(noteRank(b)));
+    if (running.isEmpty && talks.isEmpty && mac.isEmpty && ready.isEmpty) return const [];
+    Widget row(IconData icon, String title, String sub, VoidCallback onTap, {Widget? trailing}) => Card(
+          margin: const EdgeInsets.only(bottom: 8),
+          child: ListTile(
+            leading: Icon(icon, color: theme.colorScheme.primary),
+            title: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis),
+            subtitle: Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis),
+            trailing: trailing ?? const Icon(Icons.chevron_right),
+            onTap: onTap,
+          ),
+        );
+    return [
+      const SizedBox(height: 24),
+      Text('Active', style: theme.textTheme.titleLarge),
+      const SizedBox(height: 8),
+      for (final t in running)
+        row(Icons.play_circle_outline, t['prompt'] as String, '${t['project']} · ${statusLabel(t)}',
+            () => go(TaskScreen(store: store, taskId: t['id'] as String)), trailing: taskStatusIcon(t['status'] as String)),
+      for (final i in talks.take(4))
+        row(Icons.forum_outlined, i['title'] as String, '${projectLabel(i['project'])} · conversation · ${ago(i['touched_at'] as String?)}',
+            () => showNote(context, store, i['id'] as String)),
+      for (final p in mac)
+        row(Icons.terminal, '${p['last_text']}', 'Claude Code on the Mac · ${p['name']} · ${ago(p['last_at'] as String?)}',
+            () => go(ProjectPromptsScreen(store: store, project: p['name'] as String))),
+      if (ready.isNotEmpty) ...[
+        const SizedBox(height: 16),
+        Text('Ready to start', style: theme.textTheme.titleMedium),
+        const SizedBox(height: 8),
+        for (final i in ready.take(5))
+          row(i['kind'] == 'fix' ? Icons.build_outlined : Icons.task_alt, i['title'] as String,
+              '${projectLabel(i['project'])} · ${i['kind']} · open to start it', () => showNote(context, store, i['id'] as String)),
+      ],
+    ];
+  }
 
   Widget _usageTile(
     BuildContext context,

@@ -4,65 +4,24 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:record/record.dart';
 
+import 'inbox_screen.dart' show kMemoConfig;
 import 'screens.dart' show TaskScreen;
 import 'note_screen.dart';
 import 'store.dart';
 
 /// The one "+" button. Tapped, it shows two choices beside it, Note and Task; each opens [showCompose].
 /// With `noteOnly`, it opens a note straight away (the Notes page).
-class AddFab extends StatefulWidget {
+/// The + button: one box to type or talk into. What it becomes (a task, a chat, a note) comes after (2026-12-14).
+class AddFab extends StatelessWidget {
   const AddFab({super.key, required this.store, this.noteOnly = false});
   final Store store;
   final bool noteOnly;
-  @override
-  State<AddFab> createState() => _AddFabState();
-}
-
-class _AddFabState extends State<AddFab> {
-  bool _open = false;
-
-  void _pick(String kind) {
-    setState(() => _open = false);
-    showCompose(context, widget.store, kind);
-  }
 
   @override
-  Widget build(BuildContext context) {
-    if (widget.noteOnly) {
-      return FloatingActionButton(tooltip: 'New note', onPressed: () => _pick('note'), child: const Icon(Icons.add));
-    }
-    Widget choice(String kind, IconData icon, String label) => Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: FloatingActionButton.extended(
-            heroTag: kind,
-            onPressed: () => _pick(kind),
-            icon: Icon(icon),
-            label: Text(label),
-          ),
-        );
-    return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.end, children: [
-      AnimatedSwitcher(
-        duration: const Duration(milliseconds: 150),
-        transitionBuilder: (c, a) => FadeTransition(opacity: a, child: ScaleTransition(scale: a, alignment: Alignment.bottomRight, child: c)),
-        child: _open
-            ? Column(key: const ValueKey('open'), mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.end, children: [
-                choice('note', Icons.notes, 'Note'),
-                choice('task', Icons.task_alt, 'Task'),
-              ])
-            : const SizedBox.shrink(key: ValueKey('closed')),
-      ),
-      FloatingActionButton(
-        heroTag: 'add',
-        tooltip: _open ? 'Close' : 'Add',
-        onPressed: () => setState(() => _open = !_open),
-        child: AnimatedRotation(turns: _open ? 0.125 : 0, duration: const Duration(milliseconds: 150), child: const Icon(Icons.add)),
-      ),
-    ]);
-  }
+  Widget build(BuildContext context) =>
+      FloatingActionButton(heroTag: 'add', tooltip: 'Add', onPressed: () => showCompose(context, store, 'note'), child: const Icon(Icons.add));
 }
 
-/// A rounded field with a voice button: "Note" or "Task". One tap on the mic starts recording; tap again to stop.
-/// A spoken note is sent as it is (the Mac transcribes and files it); a spoken task fills the field to check first.
 Future<void> showCompose(BuildContext context, Store store, String kind) => showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -115,10 +74,7 @@ class _ComposeState extends State<_Compose> {
       return;
     }
     focus.unfocus();
-    await _rec.start(
-      const RecordConfig(encoder: AudioEncoder.wav, sampleRate: 16000, numChannels: 1, autoGain: true, noiseSuppress: true),
-      path: '${Directory.systemTemp.path}/devos-compose.wav',
-    );
+    await _rec.start(kMemoConfig, path: await widget.store.recordingPath());
     setState(() {
       _recStart = DateTime.now();
       _error = null;
@@ -137,23 +93,43 @@ class _ComposeState extends State<_Compose> {
     _tick?.cancel();
     final path = await _rec.stop();
     setState(() => _recStart = null);
-    if (cancel || path == null) return;
-    setState(() => _busy = true);
-    try {
-      final wav = await File(path).readAsBytes();
-      if (_task) {
-        final words = await widget.store.transcribe(wav);
-        _text.text = [_text.text.trim(), words].where((s) => s.isNotEmpty).join(' ');
-      } else {
-        final id = await widget.store.addVoiceMemo(wav, 'wav');
-        if (mounted) _done('Noted. DevOS is writing it down and filing it.', chat: id);
-      }
-    } catch (e) {
-      setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
-    } finally {
+    if (path == null) return;
+    if (cancel) {
       try {
         File(path).deleteSync();
       } catch (_) {}
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      if (_task) {
+        String? words;
+        try {
+          words = await widget.store.transcribe(path);
+          File(path).deleteSync();
+        } catch (_) {
+          // Couldn't turn it into words now: nothing is lost, it becomes a voice note instead.
+          final id = await widget.store.sendRecording(path);
+          if (mounted) {
+            _done(id == null
+                ? "Couldn't reach the Mac, so this is saved on your phone as a voice note. DevOS sends it as soon as the Mac answers."
+                : "Couldn't turn it into text right now, so it's kept as a voice note instead.", chat: id);
+          }
+          return;
+        }
+        _text.text = [_text.text.trim(), words].where((s) => s.isNotEmpty).join(' ');
+      } else {
+        final id = await widget.store.sendRecording(path);
+        if (!mounted) return;
+        if (id == null) {
+          _done('Saved on your phone. DevOS sends it as soon as the Mac answers.');
+        } else {
+          _open(id);
+        }
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+    } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
@@ -173,7 +149,7 @@ class _ComposeState extends State<_Compose> {
         nav.push(MaterialPageRoute(builder: (_) => TaskScreen(store: widget.store, taskId: id)));
       } else {
         final id = await widget.store.addThought(t);
-        if (mounted) _done('Noted. DevOS is filing it.', chat: id);
+        if (mounted) _open(id);
       }
     } catch (e) {
       setState(() {
@@ -181,6 +157,14 @@ class _ComposeState extends State<_Compose> {
         _error = e.toString().replaceFirst('Exception: ', '');
       });
     }
+  }
+
+  /// The note stays open after you add it: keep adding to it, chat about it, or start it as a task.
+  void _open(String inboxId) {
+    final nav = Navigator.of(context);
+    final store = widget.store;
+    nav.pop();
+    nav.push(MaterialPageRoute(builder: (_) => NoteScreen(store: store, inboxId: inboxId)));
   }
 
   /// Close and confirm. A note offers "Chat": it opens the note and has Claude answer it, once it's filed.
@@ -245,7 +229,7 @@ class _ComposeState extends State<_Compose> {
                       textInputAction: _task ? TextInputAction.go : TextInputAction.send,
                       onSubmitted: (_) => _send(),
                       textCapitalization: TextCapitalization.sentences,
-                      decoration: InputDecoration(hintText: _task ? 'Task' : 'Note'),
+                      decoration: InputDecoration(hintText: _task ? 'Task' : 'Type or talk…'),
                     ),
             ),
             const SizedBox(width: 8),

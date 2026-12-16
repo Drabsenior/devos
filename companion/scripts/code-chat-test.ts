@@ -55,8 +55,19 @@ const cases: [string, string, Record<string, unknown>, boolean][] = [
   ['no other commands', 'Bash', { command: 'cat src/fees.js' }, false],
   ['no writing', 'Write', { file_path: `${P}/src/x.js`, content: '' }, false],
   ['no editing', 'Edit', { file_path: `${P}/src/fees.js`, old_string: 'a', new_string: 'b' }, false],
+  // Found 2026-12-14: files named like "local.env" are secrets too, and search results or diffs can show their lines.
+  ['no reading local.env', 'Read', { file_path: `${P}/scripts/local/local.env` }, false],
+  ['no matching lines from every file', 'Grep', { pattern: 'TOKEN', output_mode: 'content' }, false],
+  ['matching lines from code files', 'Grep', { pattern: 'serviceFee', output_mode: 'content', glob: '*.js' }, true],
+  ['matching lines by file type', 'Grep', { pattern: 'serviceFee', output_mode: 'content', type: 'js' }, true],
+  ['no matching lines from *.env', 'Grep', { pattern: 'TOKEN', output_mode: 'content', glob: '*.env' }, false],
 ];
 for (const [name, tool, input, want] of cases) check(`fence: ${name}`, (await allowed(tool, input)) === want);
+// git show/diff/log leave secret files out of what they print
+const g = codeGuard(P);
+const shown = await g('Bash', { command: 'git show HEAD' }) as any, logp = await g('Bash', { command: 'git log -p -3' }) as any;
+check('fence: git show leaves secret files out', /exclude,glob\)\*\*\/\.env\*/.test(shown.updatedInput?.command ?? ''), shown.updatedInput?.command?.slice(0, 60));
+check('fence: git log -p leaves secret files out', /-- \. ':\(exclude/.test(logp.updatedInput?.command ?? ''));
 
 // 2. A real question, answered from the code.
 addIdeaProject('ride-api', '');

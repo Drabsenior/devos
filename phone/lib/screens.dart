@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'project_screen.dart' show showProject;
 import 'terminal_screen.dart';
 import 'store.dart';
 
@@ -172,7 +173,7 @@ class TasksScreen extends StatelessWidget {
             title: Text(p.key),
             subtitle: Text(_counts(p.value)),
             trailing: const Icon(Icons.chevron_right),
-            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ProjectTasksScreen(store: store, project: p.key))),
+            onTap: () => showProject(context, store, p.key),
           ),
       ]),
       floatingActionButton: FloatingActionButton.extended(

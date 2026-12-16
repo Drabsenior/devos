@@ -23,6 +23,7 @@ The real DevOS code. Plan: `docs/BUILD_PLAN.md`. Decisions: `docs/adr/` (follow 
 
 ## Rules
 - **Agents started by the companion work only in `~/devos-spike-sandbox/`** during development. Never point them at my real projects without asking.
+- **A real project folder may be linked to a project only for reading** ("Look in the code", the developer links it from the phone). It is read inside the code-chat fence (no secret files, git read commands only); no task, agent or terminal ever runs there.
 - **Commit or push only when I ask.**
 - **Ask before** changing machine settings: `~/.claude/settings.json`, LaunchAgents, `pmset`, `sudo`, global installs. Back up first and note how to undo.
 - **Network servers** bind to the Tailscale address or `127.0.0.1`, never `0.0.0.0`; anything that can run commands requires a random token. Stop test servers when done.

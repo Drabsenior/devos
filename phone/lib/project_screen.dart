@@ -1,0 +1,206 @@
+// One page per project (asked 2026-12-14): its tasks, grouped by what they need, and its notes, grouped by where they
+// stand. Finished and dropped things are folded away.
+import 'package:flutter/material.dart';
+
+import 'ideas_screen.dart' show NoteTile, noteRank, projectLabel, statusLabels, general;
+import 'screens.dart' as s show TaskScreen, statusLabel, taskStatusIcon, newTask, ConnectionChip;
+import 'store.dart';
+
+void showProject(BuildContext context, Store store, String project) =>
+    Navigator.push(context, MaterialPageRoute(builder: (_) => ProjectScreen(store: store, project: project)));
+
+class ProjectScreen extends StatelessWidget {
+  const ProjectScreen({super.key, required this.store, required this.project});
+  final Store store;
+  final String project;
+
+  static const _taskGroups = [
+    ('Needs you', {'waiting_approval', 'needs_you'}),
+    ('Running', {'running', 'paused_offline'}),
+    ('To review', {'done', 'failed', 'interrupted'}),
+    ('Queued', {'queued'}),
+  ];
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: store,
+        builder: (context, _) {
+          final theme = Theme.of(context);
+          final tasks = store.sortedTasks.where((t) => t['project'] == project).toList();
+          final notes = store.ideas.values.where((i) => i['project'] == project).toList()
+            ..sort((a, b) => noteRank(a).compareTo(noteRank(b)));
+          final finished = tasks.where((t) => const {'merged', 'discarded'}.contains(t['status'])).toList();
+          final hasCode = store.projects.contains(project);
+          final detail = store.projectDetails.where((p) => p['name'] == project).firstOrNull;
+          final desc = detail?['description'] as String?;
+          final folder = detail?['folder'] as String?;
+
+          Widget heading(String text, int n) => Padding(
+                padding: const EdgeInsets.fromLTRB(4, 20, 4, 6),
+                child: Text('$text · $n', style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.primary)),
+              );
+          Widget task(Json t) => Card(
+                margin: const EdgeInsets.only(bottom: 8),
+                child: ListTile(
+                  title: Text(t['prompt'] as String, maxLines: 2, overflow: TextOverflow.ellipsis),
+                  subtitle: Text(s.statusLabel(t)),
+                  trailing: s.taskStatusIcon(t['status'] as String),
+                  onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => s.TaskScreen(store: store, taskId: t['id'] as String))),
+                ),
+              );
+          Widget note(Json i) => Card(
+                margin: const EdgeInsets.only(bottom: 8),
+                child: Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: NoteTile(store: store, idea: i)),
+              );
+          Widget folded(String title, List<Widget> children) => children.isEmpty
+              ? const SizedBox.shrink()
+              : Theme(
+                  data: theme.copyWith(dividerColor: Colors.transparent),
+                  child: ExpansionTile(tilePadding: const EdgeInsets.symmetric(horizontal: 4), title: Text('$title · ${children.length}'), children: children),
+                );
+
+          final openNoteGroups = project == general
+              ? [('Open', notes.where((i) => const {'idea', 'building', 'built'}.contains(i['status'])).toList())]
+              : [for (final st in const ['idea', 'building', 'built']) (statusLabels[st]!, notes.where((i) => i['status'] == st).toList())];
+
+          return Scaffold(
+            appBar: AppBar(title: Text(projectLabel(project)), actions: [s.ConnectionChip(store: store)]),
+            floatingActionButton: hasCode && store.live
+                ? FloatingActionButton.extended(
+                    onPressed: () => s.newTask(context, store, project: project),
+                    icon: const Icon(Icons.add),
+                    label: const Text('New task'),
+                  )
+                : null,
+            body: ListView(padding: const EdgeInsets.fromLTRB(12, 4, 12, 96), children: [
+              if (desc != null && desc.isNotEmpty) Padding(padding: const EdgeInsets.fromLTRB(4, 8, 4, 0), child: Text(desc, style: theme.textTheme.bodyMedium)),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 6, 4, 0),
+                child: Text(hasCode ? 'Code here: DevOS can run tasks in it.' : 'Notes only: DevOS never runs tasks in it.', style: theme.textTheme.bodySmall),
+              ),
+              if (!hasCode && project != general) _FolderRow(store: store, project: project, folder: folder),
+              Padding(padding: const EdgeInsets.fromLTRB(4, 20, 4, 0), child: Text('Tasks', style: theme.textTheme.titleLarge)),
+              if (tasks.length == finished.length)
+                Padding(padding: const EdgeInsets.all(8), child: Text('Nothing open.', style: theme.textTheme.bodyMedium)),
+              for (final (name, set) in _taskGroups)
+                if (tasks.any((t) => set.contains(t['status']))) ...[
+                  heading(name, tasks.where((t) => set.contains(t['status'])).length),
+                  for (final t in tasks.where((t) => set.contains(t['status']))) task(t),
+                ],
+              folded('Finished', [for (final t in finished) task(t)]),
+              Padding(padding: const EdgeInsets.fromLTRB(4, 24, 4, 0), child: Text('Notes', style: theme.textTheme.titleLarge)),
+              if (notes.every((i) => const {'deployed', 'dropped'}.contains(i['status'])))
+                Padding(padding: const EdgeInsets.all(8), child: Text('No open notes.', style: theme.textTheme.bodyMedium)),
+              for (final (name, list) in openNoteGroups)
+                if (list.isNotEmpty) ...[heading(name, list.length), for (final i in list) note(i)],
+              folded(project == general ? 'Done' : 'Deployed', [for (final i in notes.where((i) => i['status'] == 'deployed')) note(i)]),
+              folded('Dropped', [for (final i in notes.where((i) => i['status'] == 'dropped')) note(i)]),
+            ]),
+          );
+        },
+      );
+}
+
+/// The project's folder on the Mac, so "Look in the code" can read it (read-only, never secret files).
+class _FolderRow extends StatelessWidget {
+  const _FolderRow({required this.store, required this.project, required this.folder});
+  final Store store;
+  final String project;
+  final String? folder;
+
+  @override
+  Widget build(BuildContext context) => Card(
+        margin: const EdgeInsets.only(top: 12),
+        child: ListTile(
+          leading: const Icon(Icons.folder_open),
+          title: Text(folder ?? 'Link its folder on the Mac'),
+          subtitle: Text(folder == null
+              ? 'Lets Claude read the code to answer ("is it built? deployed?"). Read-only, never .env or key files.'
+              : 'Claude may read it when you turn on "Look in the code". Read-only.'),
+          trailing: Text(folder == null ? 'Link' : 'Change', style: TextStyle(color: Theme.of(context).colorScheme.primary)),
+          onTap: () => showModalBottomSheet(
+            context: context,
+            isScrollControlled: true,
+            showDragHandle: true,
+            builder: (_) => _FolderPicker(store: store, project: project, linked: folder != null),
+          ),
+        ),
+      );
+}
+
+class _FolderPicker extends StatefulWidget {
+  const _FolderPicker({required this.store, required this.project, required this.linked});
+  final Store store;
+  final String project;
+  final bool linked;
+  @override
+  State<_FolderPicker> createState() => _FolderPickerState();
+}
+
+class _FolderPickerState extends State<_FolderPicker> {
+  List<Json>? _all;
+  String _q = '';
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.store.macFolders().then((f) {
+      if (!mounted) return;
+      // The likeliest match first: a folder named like the project.
+      final n = widget.project.toLowerCase();
+      f.sort((a, b) => ((b['name'] as String).toLowerCase().contains(n) ? 1 : 0) - ((a['name'] as String).toLowerCase().contains(n) ? 1 : 0));
+      setState(() => _all = f);
+    }).catchError((Object e) {
+      if (mounted) setState(() => _error = '$e');
+    });
+  }
+
+  Future<void> _pick(String? path) async {
+    try {
+      await widget.store.linkFolder(widget.project, path);
+      if (mounted) Navigator.pop(context);
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final shown = (_all ?? const <Json>[]).where((f) => '${f['path']}'.toLowerCase().contains(_q.toLowerCase())).toList();
+    return SizedBox(
+      height: MediaQuery.of(context).size.height * 0.75,
+      child: Column(children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('Folder for ${widget.project}', style: Theme.of(context).textTheme.titleLarge),
+            const SizedBox(height: 4),
+            Text('Project folders (git repositories) found on your Mac.', style: Theme.of(context).textTheme.bodySmall),
+            const SizedBox(height: 8),
+            TextField(
+              decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Search', isDense: true),
+              onChanged: (v) => setState(() => _q = v),
+            ),
+            if (_error != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error))),
+          ]),
+        ),
+        Expanded(
+          child: _all == null && _error == null
+              ? const Center(child: CircularProgressIndicator())
+              : ListView(children: [
+                  if (widget.linked)
+                    ListTile(leading: const Icon(Icons.link_off), title: const Text('Unlink'), onTap: () => _pick(null)),
+                  for (final f in shown)
+                    ListTile(
+                      leading: const Icon(Icons.folder_outlined),
+                      title: Text(f['name'] as String),
+                      subtitle: Text(f['path'] as String),
+                      onTap: () => _pick(f['path'] as String),
+                    ),
+                ]),
+        ),
+      ]),
+    );
+  }
+}

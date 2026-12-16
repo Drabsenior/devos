@@ -35,6 +35,8 @@ create index if not exists chat_messages_chat on chat_messages (chat_id, at);
 `);
 if (!(db.prepare('select * from pragma_table_info(?)').all('chat_messages') as { name: string }[]).some(c => c.name === 'looked'))
   db.exec('alter table chat_messages add column looked text');   // code mode: the files an answer read (JSON list)
+if (!(db.prepare('select * from pragma_table_info(?)').all('chat_messages') as { name: string }[]).some(c => c.name === 'engine'))
+  db.exec('alter table chat_messages add column engine text');   // who wrote a reply: claude or gemini
 
 if (!new Set((db.prepare('pragma table_info(chats)').all() as { name: string }[]).map(c => c.name)).has('idea_id')) db.exec('alter table chats add column idea_id text');
 const acols = new Set((db.prepare('pragma table_info(approvals)').all() as any[]).map(c => c.name));

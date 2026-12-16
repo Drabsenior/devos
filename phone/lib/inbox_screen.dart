@@ -11,6 +11,10 @@ import 'screens.dart';
 import 'note_screen.dart' show showNote;
 import 'store.dart';
 
+/// How every memo is recorded: AAC at 32 kbit/s, 16 kHz mono. Clear speech at about 240 KB a minute (WAV was 2 MB),
+/// so a long memo uploads in seconds over mobile data. The Mac converts it for Gemini.
+const kMemoConfig = RecordConfig(encoder: AudioEncoder.aacLc, sampleRate: 16000, numChannels: 1, bitRate: 32000, autoGain: true, noiseSuppress: true);
+
 /// Tasks a thought can be sent to as a follow-up (the companion's resumable statuses).
 const _followable = {'done', 'failed', 'interrupted', 'needs_you', 'paused_offline'};
 
@@ -22,7 +26,8 @@ class CaptureBar extends StatefulWidget {
   final String hint;
   /// What sending does; a note by default.
   final Future<void> Function(String text)? onText;
-  final Future<void> Function(List<int> wav)? onVoice;
+  /// What a finished recording does; a new voice note by default. Returns null when it stays on the phone for later.
+  final Future<String?> Function(String path)? onVoice;
 
   @override
   State<CaptureBar> createState() => _CaptureBarState();
@@ -42,12 +47,7 @@ class _CaptureBarState extends State<CaptureBar> {
       if (mounted) showError(context, 'DevOS needs the microphone to record memos. Allow it in Settings → Apps → DevOS.');
       return;
     }
-    final path = '${Directory.systemTemp.path}/devos-memo.wav';
-    // 16 kHz mono WAV: plain speech quality, about 2 MB a minute, and every speech service reads it.
-    await _rec.start(
-      const RecordConfig(encoder: AudioEncoder.wav, sampleRate: 16000, numChannels: 1, autoGain: true, noiseSuppress: true),
-      path: path,
-    );
+    await _rec.start(kMemoConfig, path: await widget.store.recordingPath());
     setState(() => _recStart = DateTime.now());
     _recTick = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
@@ -63,18 +63,24 @@ class _CaptureBarState extends State<CaptureBar> {
     _recTick?.cancel();
     final path = await _rec.stop();
     setState(() => _recStart = null);
-    if (!send || path == null) return;
+    if (path == null) return;
+    if (!send) {
+      try {
+        File(path).deleteSync();
+      } catch (_) {}
+      return;
+    }
     setState(() => _sending = true);
     try {
-      final wav = await File(path).readAsBytes();
-      await (widget.onVoice != null ? widget.onVoice!(wav) : widget.store.addVoiceMemo(wav, 'wav'));
+      final id = await (widget.onVoice ?? widget.store.sendRecording)(path);
+      if (id == null && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text("Saved on your phone. DevOS sends it as soon as the Mac answers."), duration: Duration(seconds: 6)));
+      }
       widget.onSent?.call();
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
-      try {
-        File(path).deleteSync();
-      } catch (_) {}
       if (mounted) setState(() => _sending = false);
     }
   }

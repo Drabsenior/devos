@@ -47,6 +47,9 @@ export function promptProjects() {
   return [...m.values()].sort((a, b) => b.last_at.localeCompare(a.last_at));
 }
 
+/** The latest prompts across every project, newest first (the prompts page opens on these). */
+export const recentPrompts = (limit = 15) => all().slice(-limit).reverse().map(p => ({ ...p, text: p.text.slice(0, 2000) }));
+
 /** A project's prompts, newest first. */
 export function promptsOf(project: string, limit = 300): Prompt[] {
   return all().filter(p => p.project === project).reverse().slice(0, limit);
@@ -62,7 +65,7 @@ export function startPrompts() {
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         const n = all().length; if (n === last) return;
-        last = n; emit(null, 'prompts', { projects: promptProjects() });
+        last = n; emit(null, 'prompts', { projects: promptProjects(), recent: recentPrompts() });
       }, 1000);
     }).unref();
   } catch (e) { console.error(`prompts: can't watch Claude Code's history: ${(e as Error).message}`); }

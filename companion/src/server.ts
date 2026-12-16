@@ -6,19 +6,20 @@ import { timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { listProjects, startTask, answer, resume, stop, keepWaiting } from './agent.ts';
 import { status as macStatus, setAway } from './power.ts';
-import { listTasks, pendingApprovals } from './db.ts';
+import { db, listTasks, pendingApprovals } from './db.ts';
+import { findRepos, linkFolder } from './folders.ts';
 import { changes, merge, discard } from './review.ts';
 import { leaveCheck, approveLeave } from './leave.ts';
 import { addToken, notify, pushConfigured } from './push.ts';
 import { startQueued } from './agent.ts';
 import { autoStatus, setAutoSettings, setAutoRun } from './autorun.ts';
-import { promptProjects, promptsOf } from './prompts.ts';
-import { chatView, deleteChat, keepAsNote, listChats, say, setChatProject, noteSay, askNote } from './chat.ts';
+import { recentPrompts, promptProjects, promptsOf } from './prompts.ts';
+import { chatPrefs, setChatPrefs, chatView, deleteChat, keepAsNote, listChats, say, setChatProject, noteSay, askNote } from './chat.ts';
 import { addVoiceMemo, transcribe, geminiKey, speechToText } from './voice.ts';
 import { usageStatus, poll as pollUsage, setNotifySettings } from './usage.ts';
 import { addThought, editThought, act, route, listInbox, routerStats, projectsWithDescriptions, setProjectDescription } from './inbox.ts';
 import { eventsSince, lastEventId, subscribe } from './events.ts';
-import { listIdeas, createIdea, updateIdea, ideaToTask, addIdeaProject, checkReminders, mergeIdea, GENERAL } from './ideas.ts';
+import { listIdeas, createIdea, updateIdea, ideaToTask, addIdeaProject, checkReminders, mergeIdea, addToIdea, GENERAL } from './ideas.ts';
 import { openTerminal, listTerminals, closeTerminal, screenText, attachViewer } from './terminal.ts';
 import { readFileSync } from 'node:fs';
 
@@ -64,12 +65,22 @@ export function makeServer(token: string) {
         return send(res, 200, { idea: createIdea({ project: String(b.project || GENERAL), text: String(b.text ?? ''), urgency: b.urgency ?? 'month' }) }); }
       if (req.method === 'POST' && url.pathname === '/api/ideas/check') return send(res, 200, { due: await checkReminders() });
       // A note's conversation: talk (typed or spoken), or have Claude answer the note itself.
-      const nm = url.pathname.match(/^\/api\/ideas\/([0-9a-f]{8})\/(say|voice|ask)$/);
+      const nm = url.pathname.match(/^\/api\/ideas\/([0-9a-f]{8})\/(say|voice|ask|add)$/);
+      if (nm && req.method === 'POST' && nm[2] === 'add') return send(res, 200, { idea: addToIdea(nm[1], String((await body(req)).text ?? '')) });
       if (nm && req.method === 'POST' && nm[2] === 'say') { const b = await body(req); return send(res, 200, noteSay(nm[1], String(b.text ?? ''), b.code === true)); }
       if (nm && req.method === 'POST' && nm[2] === 'ask') return send(res, 200, askNote(nm[1], (await body(req)).code === true));
       if (nm && req.method === 'POST' && nm[2] === 'voice') {
+        // The phone keeps a recording until it gets a 200 (or a 422/404: this recording can never work), and retries:
+        // the same recording arriving twice is answered once.
+        const cid = url.searchParams.get('cid'); const seen = cid ? spoken.get(cid) : undefined;
+        if (seen) return send(res, 200, seen);
+        if (!db.prepare('select 1 from ideas where id = ?').get(nm[1])) return send(res, 404, { error: 'that note was deleted' });
         const r = await speechToText(await raw(req, 12 << 20), String(url.searchParams.get('ext') ?? 'wav'));
-        return 'error' in r ? send(res, 422, { error: r.error }) : send(res, 200, noteSay(nm[1], r.text, url.searchParams.get('code') === '1'));
+        if ('error' in r) return send(res, 422, { error: r.error });
+        // add=1: the words go into the note itself (still writing it); otherwise they're a message in its conversation
+        const out = url.searchParams.get('add') === '1' ? { idea: addToIdea(nm[1], r.text) } : noteSay(nm[1], r.text, url.searchParams.get('code') === '1');
+        if (cid) { spoken.set(cid, out); setTimeout(() => spoken.delete(cid), 3_600_000).unref(); }
+        return send(res, 200, out);
       }
       const dm = url.pathname.match(/^\/api\/ideas\/([0-9a-f]{8})(\/task|\/merge)?$/);
       if (dm && req.method === 'POST' && dm[2] === '/merge') { const b = await body(req); return send(res, 200, { idea: mergeIdea(dm[1], String(b.into ?? '')) }); }
@@ -77,6 +88,10 @@ export function makeServer(token: string) {
       if (req.method === 'POST' && url.pathname === '/api/transcribe') {   // words only: a spoken task goes into the field for you to check
         const r = await speechToText(await raw(req, 12 << 20), String(url.searchParams.get('ext') ?? 'wav'));
         return 'error' in r ? send(res, 422, { error: r.error }) : send(res, 200, { text: r.text });
+      }
+      if (url.pathname === '/api/chat-prefs') {   // how answers are written, and by Claude or Gemini
+        if (req.method === 'GET') return send(res, 200, chatPrefs(url.searchParams.get('project')));
+        if (req.method === 'POST') return send(res, 200, setChatPrefs(await body(req)));
       }
       const cm = url.pathname.match(/^\/api\/chats(?:\/([0-9a-f]{8}))?(?:\/(say|voice|keep|project|delete))?$/);
       if (cm) {
@@ -97,13 +112,18 @@ export function makeServer(token: string) {
       }
       if (req.method === 'GET' && url.pathname === '/api/prompts') {
         const p = url.searchParams.get('project');
-        return send(res, 200, p ? { prompts: promptsOf(p) } : { projects: promptProjects() });
+        return send(res, 200, p ? { prompts: promptsOf(p) } : { projects: promptProjects(), recent: recentPrompts() });
       }
       if (url.pathname === '/api/autorun') {
         if (req.method === 'GET') return send(res, 200, autoStatus());
         if (req.method === 'POST') return send(res, 200, setAutoSettings(await body(req)));
       }
       if (dm && req.method === 'POST') return send(res, 200, { idea: updateIdea(dm[1], await body(req)) });
+      // Real project folders for "Look in the code" (read-only): the git repositories found, and linking one.
+      if (req.method === 'GET' && url.pathname === '/api/folders') return send(res, 200, { folders: await findRepos(url.searchParams.get('fresh') === '1') });
+      const fm = url.pathname.match(/^\/api\/projects\/([a-z0-9-]{1,40})\/folder$/);
+      if (fm && req.method === 'POST') { const b = await body(req);
+        return send(res, 200, { folder: linkFolder(fm[1], b.path ? String(b.path) : null), projects: listProjects(), details: projectsWithDescriptions() }); }
       if (req.method === 'POST' && url.pathname === '/api/projects') { const b = await body(req);
         addIdeaProject(String(b.name ?? ''), String(b.description ?? '')); return send(res, 200, { projects: listProjects(), details: projectsWithDescriptions() }); }
       if (req.method === 'GET' && url.pathname === '/api/terminals') return send(res, 200, { terminals: listTerminals() });
@@ -126,7 +146,11 @@ export function makeServer(token: string) {
       if (tf) { res.writeHead(200, { 'content-type': tf[1], 'cache-control': 'no-store' }).end(readFileSync(tf[0])); return; }
       if (req.method === 'GET' && url.pathname === '/api/inbox') return send(res, 200, { items: listInbox(), stats: routerStats() });
       if (req.method === 'POST' && url.pathname === '/api/inbox') { const b = await body(req); return send(res, 200, { item: addThought(String(b.text ?? ''), 'typed', b.ask === true) }); }
-      if (req.method === 'POST' && url.pathname === '/api/inbox/voice') return send(res, 200, { item: addVoiceMemo(await raw(req, 12 << 20), String(url.searchParams.get('ext') ?? 'wav'), url.searchParams.get('ask') === '1') });
+      if (req.method === 'POST' && url.pathname === '/api/inbox/voice') {
+        const audio = await raw(req, 12 << 20);
+        try { return send(res, 200, { item: addVoiceMemo(audio, String(url.searchParams.get('ext') ?? 'wav'), url.searchParams.get('ask') === '1', url.searchParams.get('cid')) }); }
+        catch (e) { return send(res, 422, { error: (e as Error).message }); }   // empty, too long, wrong type: retrying won't help
+      }
       if (req.method === 'GET' && url.pathname === '/api/voice') return send(res, 200, { gemini_key: !!geminiKey() });
       const im = url.pathname.match(/^\/api\/inbox\/([0-9a-f]{8})\/(act|route|transcribe|edit)$/);
       if (req.method === 'POST' && im) {
@@ -192,6 +216,9 @@ export function makeServer(token: string) {
 function send(res: ServerResponse, status: number, data: unknown) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(JSON.stringify(data));
 }
+
+/** Spoken note messages already answered, by the phone's recording id (an hour). */
+const spoken = new Map<string, unknown>();
 
 /** A binary upload (a voice memo), capped. */
 async function raw(req: IncomingMessage, max: number): Promise<Buffer> {

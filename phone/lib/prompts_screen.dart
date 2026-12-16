@@ -14,6 +14,11 @@ class PromptsScreen extends StatefulWidget {
   State<PromptsScreen> createState() => _PromptsScreenState();
 }
 
+Widget _heading(BuildContext context, String text) => Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+      child: Text(text, style: Theme.of(context).textTheme.titleSmall?.copyWith(color: Theme.of(context).colorScheme.primary)),
+    );
+
 String ago(String? iso) {
   final t = iso == null ? null : DateTime.tryParse(iso)?.toLocal();
   if (t == null) return '';
@@ -45,9 +50,19 @@ class _PromptsScreenState extends State<PromptsScreen> {
               child: ListView(padding: const EdgeInsets.only(bottom: 24), children: [
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                  child: Text('What you typed into Claude Code on your Mac, by project. Pasted text is left out.',
+                  child: Text('What you typed into Claude Code on your Mac. Pasted text is left out.',
                       style: Theme.of(context).textTheme.bodySmall),
                 ),
+                if (store.recentPrompts.isNotEmpty) ...[
+                  _heading(context, 'Recent'),
+                  for (final p in store.recentPrompts.take(10))
+                    ListTile(
+                      title: Text(p['text'] as String, maxLines: 2, overflow: TextOverflow.ellipsis),
+                      subtitle: Text('${p['project']} · ${ago(p['at'] as String?)}'),
+                      onTap: () => showPrompt(context, store, p['project'] as String, p),
+                    ),
+                  _heading(context, 'By project'),
+                ],
                 if (ps == null) const Padding(padding: EdgeInsets.all(32), child: Center(child: CircularProgressIndicator())),
                 if (ps != null && ps.isEmpty) const Padding(padding: EdgeInsets.all(24), child: Text('No Claude Code prompts on this Mac yet.')),
                 for (final p in ps ?? const <Json>[])
@@ -118,14 +133,16 @@ class _ProjectPromptsScreenState extends State<ProjectPromptsScreen> {
                         itemBuilder: (context, i) => ListTile(
                           title: Text(ps[i]['text'] as String, maxLines: 2, overflow: TextOverflow.ellipsis),
                           subtitle: Text(ago(ps[i]['at'] as String?)),
-                          onTap: () => _show(context, ps[i]),
+                          onTap: () => showPrompt(context, widget.store, widget.project, ps[i]),
                         ),
                       ),
           );
         },
       );
+}
 
-  void _show(BuildContext context, Json p) => showModalBottomSheet(
+/// One prompt, whole: copy it, or keep it as a note.
+void showPrompt(BuildContext context, Store store, String project, Json p) => showModalBottomSheet(
         context: context,
         isScrollControlled: true,
         showDragHandle: true,
@@ -133,7 +150,7 @@ class _ProjectPromptsScreenState extends State<ProjectPromptsScreen> {
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
             child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('${widget.project} · ${ago(p['at'] as String?)}', style: Theme.of(ctx).textTheme.labelLarge),
+              Text('$project · ${ago(p['at'] as String?)}', style: Theme.of(ctx).textTheme.labelLarge),
               const SizedBox(height: 8),
               ConstrainedBox(
                 constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.55),
@@ -155,8 +172,8 @@ class _ProjectPromptsScreenState extends State<ProjectPromptsScreen> {
                   label: const Text('Keep as a note'),
                   onPressed: () async {
                     Navigator.pop(ctx);
-                    final store = widget.store, nav = Navigator.of(context);
-                    await store.addThought('${widget.project}: ${p['text']}');
+                    final nav = Navigator.of(context);
+                    await store.addThought('$project: ${p['text']}');
                     nav.push(MaterialPageRoute(builder: (_) => NotesScreen(store: store)));
                   },
                 ),
@@ -165,4 +182,3 @@ class _ProjectPromptsScreenState extends State<ProjectPromptsScreen> {
           ),
         ),
       );
-}

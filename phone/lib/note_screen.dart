@@ -1,9 +1,11 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'ideas_screen.dart';
-import 'inbox_screen.dart' show CaptureBar, showError;
+import 'inbox_screen.dart' show CaptureBar, ThoughtCard, showError;
 import 'screens.dart' show TaskScreen;
 import 'store.dart';
 
@@ -30,7 +32,7 @@ class _NoteScreenState extends State<NoteScreen> {
   bool _fullText = false; // long notes show their first lines until opened
   bool? _codeChoice;      // "Look in the code": on by default for notes in a project with code
 
-  bool get _canCode => _idea?['has_code'] == true;
+  bool get _canCode => _idea?['can_read'] == true || _idea?['has_code'] == true;   // sandbox code, or a linked real folder (read-only)
   bool get _code => _canCode && (_codeChoice ?? true);
   String? _loadedChat;
   final _scroll = ScrollController();
@@ -171,7 +173,7 @@ class _NoteScreenState extends State<NoteScreen> {
     messenger.showSnackBar(SnackBar(content: Text(messageId == null ? 'Summing up the conversation…' : 'Adding it…'), duration: const Duration(seconds: 2)));
     try {
       await store.keepChat(_chatId!, messageId: messageId);
-      messenger.showSnackBar(const SnackBar(content: Text('Added to the note')));
+      messenger.showSnackBar(const SnackBar(content: Text('Saved to the note')));
     } catch (e) {
       messenger.showSnackBar(SnackBar(content: Text('$e'.replaceFirst('Exception: ', ''))));
     }
@@ -236,14 +238,20 @@ class _NoteScreenState extends State<NoteScreen> {
                 if (chatId != null || idea != null) ...[
                   const Divider(height: 28),
                   if (msgs.isEmpty && chatId == null)
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: OutlinedButton.icon(
+                    // What next, once you've said it: chat about it, or start it as a task. Or nothing: it's kept.
+                    Wrap(spacing: 8, runSpacing: 8, children: [
+                      FilledButton.tonalIcon(
                         onPressed: _busy || idea == null ? null : () => _do(() => store.noteAsk(_ideaId!, code: _code)),
                         icon: const Icon(Icons.forum_outlined),
-                        label: const Text('Chat about this'),
+                        label: const Text('Chat'),
                       ),
-                    )
+                      if (idea?['has_code'] == true && idea?['status'] == 'idea')
+                        OutlinedButton.icon(
+                          onPressed: _busy ? null : () => _build(),
+                          icon: const Icon(Icons.play_arrow),
+                          label: const Text('Start as task'),
+                        ),
+                    ])
                   else if (msgs.isEmpty)
                     Row(children: [
                       const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
@@ -257,34 +265,48 @@ class _NoteScreenState extends State<NoteScreen> {
               ],
             ),
           ),
-          if (idea != null && _canCode)
+          if (idea != null && chatId != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: FilterChip(
-                  avatar: const Icon(Icons.code, size: 18),
-                  label: const Text('Look in the code'),
-                  tooltip: 'Claude reads ${projectLabel(idea['project'])} (read-only) to answer: slower, more thorough',
-                  selected: _code,
-                  onSelected: (v) => setState(() => _codeChoice = v),
-                ),
-              ),
+              child: Row(children: [
+                if (_canCode) ...[
+                  FilterChip(
+                    avatar: const Icon(Icons.code, size: 18),
+                    label: const Text('Look in the code'),
+                    tooltip: 'Claude reads ${projectLabel(idea['project'])} (read-only) to answer: slower, more thorough',
+                    selected: _code,
+                    onSelected: (v) => setState(() => _codeChoice = v),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                Expanded(child: StyleLine(store: store, project: idea['project'] as String?, code: _code)),
+              ]),
             ),
-          if (idea != null)
+          // Before a conversation, the box adds to the note itself (keep talking it out); after "Chat", it talks to Claude.
+          if (idea != null && chatId == null)
             CaptureBar(
               store: store,
-              hint: writing ? 'Claude is writing…' : _code ? 'Ask about this, Claude can look in the code…' : 'Talk about this note…',
+              hint: 'Add more…',
+              onText: (t) => store.noteAdd(_ideaId!, t),
+              onVoice: (path) => store.sendRecording(path, toNote: _ideaId!, add: true),
+            )
+          else if (idea != null)
+            CaptureBar(
+              store: store,
+              hint: writing ? 'Claude is writing…' : _code ? 'Ask about this, Claude can look in the code…' : 'Reply…',
               onText: (t) => store.noteSay(_ideaId!, t, code: _code),
-              onVoice: (wav) => store.noteVoice(_ideaId!, wav, code: _code),
+              onVoice: (path) => store.sendRecording(path, toNote: _ideaId!, code: _code),
             ),
         ]),
       );
     },
   );
 
-  /// Just jotted with "Ask Claude": the words, while DevOS files them.
-  List<Widget> _filing(ThemeData theme, Json item) => [
+  /// Just added: the words while DevOS files them. If it reads as work to start now, it isn't filed: the suggestion
+  /// (Start, Queue, or keep it as a note) is shown here instead.
+  List<Widget> _filing(ThemeData theme, Json item) => item['status'] != 'routing' && item['status'] != 'transcribing'
+      ? [ThoughtCard(store: store, item: item)]
+      : [
     Text(
       (item['text'] as String).isEmpty ? 'Turning speech into text…' : item['text'] as String,
       style: theme.textTheme.bodyLarge,
@@ -304,8 +326,14 @@ class _NoteScreenState extends State<NoteScreen> {
     final picked = idea['remind_by'] == 'you';
     final text = idea['text'] as String;
     final long = text.length > 280 || '\n'.allMatches(text).length > 5;
+    final kind = idea['kind'] as String?;
     return [
       Text(idea['title'] as String, style: theme.textTheme.titleLarge),
+      if (kind != null)
+        Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Align(alignment: Alignment.centerLeft, child: KindChip(kind: kind)),
+        ),
       const SizedBox(height: 6),
       if (long && !_fullText) ...[
         Text(text, maxLines: 5, overflow: TextOverflow.fade, style: theme.textTheme.bodyMedium),
@@ -487,6 +515,38 @@ Future<String?> pickAutoList(BuildContext context) => showDialog<String>(
 );
 
 /// "fees.js, rides.js · 2 searches · git": what a code-mode answer looked at.
+/// Who wrote a reply, as the line under it says.
+String _byLabel(String? engine) => switch (engine) {
+      'gemini' => 'Gemini',
+      'claude' => 'Claude',
+      null || '' => '',
+      _ => engine[0].toUpperCase() + engine.substring(1),   // "claude (Gemini was busy)"
+    };
+
+/// How replies look: readable body text, the key words and headings in the app's colour, code on a tinted background.
+MarkdownStyleSheet replyStyle(ThemeData theme) {
+  final cs = theme.colorScheme, body = theme.textTheme.bodyLarge!;
+  return MarkdownStyleSheet.fromTheme(theme).copyWith(
+    p: body,
+    pPadding: const EdgeInsets.only(bottom: 2),
+    strong: body.copyWith(fontWeight: FontWeight.w700, color: cs.primary),
+    em: body.copyWith(fontStyle: FontStyle.italic),
+    h1: theme.textTheme.titleLarge?.copyWith(color: cs.primary, fontWeight: FontWeight.w700),
+    h2: theme.textTheme.titleMedium?.copyWith(color: cs.primary, fontWeight: FontWeight.w700),
+    h3: theme.textTheme.titleSmall?.copyWith(color: cs.primary, fontWeight: FontWeight.w700),
+    listBullet: body.copyWith(color: cs.primary),
+    blockSpacing: 10,
+    listIndent: 20,
+    code: body.copyWith(fontFamily: 'monospace', fontSize: (body.fontSize ?? 16) * 0.88, backgroundColor: cs.secondaryContainer, color: cs.onSecondaryContainer),
+    codeblockPadding: const EdgeInsets.all(12),
+    codeblockDecoration: BoxDecoration(color: cs.surfaceContainerHighest, borderRadius: BorderRadius.circular(14)),
+    blockquoteDecoration: BoxDecoration(border: Border(left: BorderSide(color: cs.primary, width: 3))),
+    blockquotePadding: const EdgeInsets.only(left: 12),
+    a: body.copyWith(color: cs.primary, decoration: TextDecoration.underline),
+    tableBorder: TableBorder.all(color: cs.outlineVariant),
+  );
+}
+
 String _looked(Json m) {
   final raw = m['looked'];
   if (raw is! String || raw.isEmpty) return '';
@@ -496,6 +556,8 @@ String _looked(Json m) {
   } catch (_) {
     return '';
   }
+  final web = l.where((x) => x.startsWith('web: ')).map((x) => x.substring(5)).toList();
+  if (web.isNotEmpty) return 'Web: ${web.join(' · ')}';
   final files = l.where((x) => !x.startsWith('search:') && !x.startsWith('git ')).map((x) => x.split('/').last).toSet().toList();
   final searches = l.where((x) => x.startsWith('search:')).length;
   final git = l.any((x) => x.startsWith('git '));
@@ -540,12 +602,31 @@ class ChatBubble extends StatelessWidget {
             ),
           if (text.isEmpty && writing)
             const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+          else if (text.isNotEmpty && you)
+            SelectableText(text, style: theme.textTheme.bodyLarge)
           else if (text.isNotEmpty)
-            SelectableText(text, style: theme.textTheme.bodyLarge),
-          if (!you && m['status'] == 'done' && _looked(m).isNotEmpty)
+            // Replies are Markdown: the bold answer line, lists, steps, code, headings, in the app's colours.
+            MarkdownBody(
+              data: text,
+              selectable: true,
+              styleSheet: replyStyle(theme),
+              onTapLink: (_, href, _) {
+                final u = href == null ? null : Uri.tryParse(href);
+                if (u != null) launchUrl(u, mode: LaunchMode.externalApplication);
+              },
+            ),
+          if (!you && m['status'] == 'done' && (_looked(m).isNotEmpty || '${m['engine'] ?? ''}'.isNotEmpty))
             Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: Text('Looked in the code: ${_looked(m)}', maxLines: 2, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodySmall),
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                [
+                  _byLabel(m['engine'] as String?),
+                  if (_looked(m).isNotEmpty) _looked(m).startsWith('Web:') ? _looked(m) : 'Looked in the code: ${_looked(m)}',
+                ].where((s) => s.isNotEmpty).join(' · '),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+              ),
             ),
           if (m['status'] == 'error')
             Padding(
@@ -559,11 +640,206 @@ class ChatBubble extends StatelessWidget {
                 style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
                 onPressed: () => onKeep!(m['id'] as String),
                 icon: const Icon(Icons.note_add_outlined, size: 18),
-                label: const Text('Add to note'),
+                label: const Text('Save to note'),
               ),
             ),
         ]),
       ),
+    );
+  }
+}
+
+/// One compact line: who answers and the style in use. Tap for the full settings.
+class StyleLine extends StatefulWidget {
+  const StyleLine({super.key, required this.store, required this.project, this.code = false});
+  final Store store;
+  final String? project;
+  final bool code;
+
+  @override
+  State<StyleLine> createState() => _StyleLineState();
+}
+
+class _StyleLineState extends State<StyleLine> {
+  @override
+  void initState() {
+    super.initState();
+    widget.store.loadChatPrefs(_project).catchError((_) => <String, dynamic>{});
+  }
+
+  String? get _project => widget.project == null || widget.project == 'general' ? null : widget.project;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: widget.store,
+        builder: (context, _) {
+          final p = widget.store.chatPrefs[_project ?? ''];
+          final theme = Theme.of(context);
+          final by = widget.code ? 'Claude (code)' : (p?['engine'] == 'gemini' ? 'Gemini' : 'Claude');
+          List<String> pick(Json? s) => [...List<String>.from(s?['presets'] ?? const []), if ('${s?['text'] ?? ''}'.isNotEmpty) 'your words'];
+          final styles = [...pick(p?['everywhere'] as Json?), ...pick(p?['project'] as Json?)];
+          return InkWell(
+            borderRadius: BorderRadius.circular(16),
+            onTap: () => showModalBottomSheet(
+              context: context,
+              isScrollControlled: true,
+              showDragHandle: true,
+              builder: (_) => ChatPrefsSheet(store: widget.store, project: _project),
+            ),
+            child: Semantics(
+              label: 'Answer style',
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                child: Row(children: [
+                  Icon(Icons.tune, size: 16, color: theme.colorScheme.primary),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '$by · ${styles.isEmpty ? 'default style' : styles.take(2).join(', ') + (styles.length > 2 ? ' +${styles.length - 2}' : '')}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ),
+                  Icon(Icons.expand_more, size: 18, color: theme.colorScheme.onSurfaceVariant),
+                ]),
+              ),
+            ),
+          );
+        },
+      );
+}
+
+/// Who answers, and how: a style everywhere, plus one for this project on top.
+class ChatPrefsSheet extends StatefulWidget {
+  const ChatPrefsSheet({super.key, required this.store, required this.project});
+  final Store store;
+  final String? project;
+
+  @override
+  State<ChatPrefsSheet> createState() => _ChatPrefsSheetState();
+}
+
+class _ChatPrefsSheetState extends State<ChatPrefsSheet> {
+  late Json p = widget.store.chatPrefs[widget.project ?? ''] ?? {};
+  late final _every = TextEditingController(text: '${(p['everywhere'] as Json?)?['text'] ?? ''}');
+  late final _proj = TextEditingController(text: '${(p['project'] as Json?)?['text'] ?? ''}');
+  String? _error;
+
+  Future<void> _save(Json change) async {
+    try {
+      final j = await widget.store.saveChatPrefs(widget.project, change);
+      setState(() {
+        p = j;
+        _error = null;
+      });
+    } catch (e) {
+      setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+    }
+  }
+
+  Widget _styles(String scope, Json? s, TextEditingController words) {
+    final on = List<String>.from(s?['presets'] ?? const []);
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Wrap(spacing: 8, runSpacing: 4, children: [
+        for (final name in List<String>.from(p['styles'] ?? const []))
+          FilterChip(
+            label: Text(name),
+            selected: on.contains(name),
+            onSelected: (v) => _save({'scope': scope, 'presets': v ? [...on, name] : on.where((x) => x != name).toList(), 'text': words.text}),
+          ),
+      ]),
+      const SizedBox(height: 8),
+      TextField(
+        controller: words,
+        minLines: 1,
+        maxLines: 3,
+        textInputAction: TextInputAction.done,
+        decoration: const InputDecoration(hintText: 'In your own words, e.g. "use birr for money examples"', isDense: true),
+        onSubmitted: (t) => _save({'scope': scope, 'presets': on, 'text': t}),
+        onTapOutside: (_) {
+          if (words.text != '${s?['text'] ?? ''}') _save({'scope': scope, 'presets': on, 'text': words.text});
+        },
+      ),
+    ]);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final gemini = p['engine'] == 'gemini';
+    return Padding(
+      padding: EdgeInsets.fromLTRB(20, 0, 20, 20 + MediaQuery.of(context).viewInsets.bottom + MediaQuery.of(context).padding.bottom),
+      child: SingleChildScrollView(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('How answers are written', style: theme.textTheme.titleLarge),
+          const SizedBox(height: 16),
+          Text('Answered by', style: theme.textTheme.titleSmall),
+          const SizedBox(height: 8),
+          SegmentedButton<String>(
+            segments: [
+              ButtonSegment(value: 'claude', label: Text('Claude ${p['claude_model'] ?? ''}'.trim())),
+              ButtonSegment(value: 'gemini', label: const Text('Gemini'), enabled: p['gemini_ready'] == true),
+            ],
+            selected: {gemini ? 'gemini' : 'claude'},
+            onSelectionChanged: (v) => _save({'engine': v.first}),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            gemini
+                ? '${p['gemini_model'] ?? 'Gemini'}${p['gemini_search'] == true ? ', with Google Search' : ', without web search (your Gemini key was refused Google Search)'}. '
+                    'If Gemini is busy, Claude answers instead. "Look in the code" always uses Claude.'
+                : 'Searches the web when a question needs recent facts.',
+            style: theme.textTheme.bodySmall,
+          ),
+          const SizedBox(height: 20),
+          Text('Everywhere', style: theme.textTheme.titleSmall),
+          const SizedBox(height: 8),
+          _styles('everywhere', p['everywhere'] as Json?, _every),
+          if (widget.project != null) ...[
+            const SizedBox(height: 20),
+            Text('Also in ${widget.project}', style: theme.textTheme.titleSmall),
+            Text('Added on top of "Everywhere".', style: theme.textTheme.bodySmall),
+            const SizedBox(height: 8),
+            _styles('project', p['project'] as Json?, _proj),
+          ],
+          if (_error != null) Padding(padding: const EdgeInsets.only(top: 12), child: Text(_error!, style: TextStyle(color: theme.colorScheme.error))),
+        ]),
+      ),
+    );
+  }
+}
+
+/// What a note is, as DevOS reads it: brainstorm, idea, task, fix or question.
+class KindChip extends StatelessWidget {
+  const KindChip({super.key, required this.kind});
+  final String kind;
+
+  static const _icons = {
+    'brainstorm': Icons.bubble_chart_outlined,
+    'idea': Icons.lightbulb_outline,
+    'task': Icons.task_alt,
+    'fix': Icons.build_outlined,
+    'question': Icons.help_outline,
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final (bg, fg) = switch (kind) {
+      'fix' => (cs.errorContainer, cs.onErrorContainer),
+      'task' => (cs.primaryContainer, cs.onPrimaryContainer),
+      'question' => (cs.tertiaryContainer, cs.onTertiaryContainer),
+      _ => (cs.secondaryContainer, cs.onSecondaryContainer),
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(12)),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(_icons[kind] ?? Icons.notes, size: 14, color: fg),
+        const SizedBox(width: 4),
+        Text(kind[0].toUpperCase() + kind.substring(1), style: Theme.of(context).textTheme.labelMedium?.copyWith(color: fg)),
+      ]),
     );
   }
 }

@@ -17,6 +17,11 @@ import { db, now } from './db.ts';
 import { emit, flash } from './events.ts';
 import { GENERAL, createIdea, listIdeas, getIdea, linkChat, touchIdea, addToIdea, hasCode } from './ideas.ts';
 import { projectsWithDescriptions } from './inbox.ts';
+import { geminiKey } from './voice.ts';
+import { linkedFolder } from './folders.ts';
+
+// Gemini 3.5 Flash: answered in about 3 s (2026-12-14). "gemini-flash-latest" timed out at 60 s the same day.
+const GEMINI_CHAT = process.env.DEVOS_GEMINI_CHAT_MODEL ?? 'gemini-3.5-flash';
 
 const MODEL = process.env.DEVOS_CHAT_MODEL ?? 'sonnet';
 const HISTORY = 30;   // messages of the chat sent back each turn
@@ -45,27 +50,104 @@ export function deleteChat(cid: string) {
   emit(null, 'chat_deleted', { id: cid });
 }
 
-function system(project: string | null, ideaId: string | null = null, code = false) {
+// ---- How answers are written (everywhere, plus per project) and who writes them (asked 2026-12-14). ----
+db.exec('create table if not exists settings (key text primary key, value text not null)');
+const getSetting = (k: string) => (db.prepare('select value from settings where key = ?').get(k) as { value: string } | undefined)?.value ?? null;
+function setSetting(k: string, v: string | null) {
+  if (v == null || v === '') db.prepare('delete from settings where key = ?').run(k);
+  else db.prepare('insert into settings (key, value) values (?, ?) on conflict(key) do update set value = excluded.value').run(k, v);
+}
+
+/** Ready-made answer styles; any mix, plus their own words. */
+export const STYLES: Record<string, string> = {
+  'Short': 'Keep it short: the answer first, then only what they need.',
+  'Plain language': 'Explain in plain, everyday words; avoid jargon, or explain a term in a few words when it is needed.',
+  'Step by step': 'Lay out reasoning or instructions as numbered steps.',
+  'With examples': 'Give a concrete example for each main point.',
+  'Technical': 'Go into technical detail: names, APIs, trade-offs and edge cases.',
+  'Challenge me': 'Push back on weak ideas and point out risks they may be missing.',
+};
+type Style = { presets: string[]; text: string };
+function readStyle(key: string): Style | null {
+  const v = getSetting(key); if (!v) return null;
+  try { const j = JSON.parse(v); return { presets: (j.presets ?? []).filter((p: string) => p in STYLES), text: String(j.text ?? '') }; } catch { return null; }
+}
+export type Engine = 'claude' | 'gemini';
+/** Whether Gemini may use Google Search now (off for a day after a quota refusal). */
+const geminiSearch = () => (getSetting('gemini_search_off_until') ?? '') < new Date().toISOString();
+export const engine = (): Engine => getSetting('chat_engine') === 'gemini' ? 'gemini' : 'claude';
+
+export function chatPrefs(project: string | null) {
+  return { engine: engine(), styles: Object.keys(STYLES), everywhere: readStyle('chat_style') ?? { presets: [], text: '' },
+    project: project && project !== GENERAL ? readStyle(`chat_style:${project}`) ?? { presets: [], text: '' } : null,
+    gemini_ready: !!geminiKey(), gemini_search: geminiSearch(), gemini_model: GEMINI_CHAT, claude_model: MODEL };
+}
+
+export function setChatPrefs(b: { engine?: string; scope?: string; project?: string; presets?: string[]; text?: string }) {
+  if (b.engine === 'claude' || b.engine === 'gemini') {
+    if (b.engine === 'gemini' && !geminiKey()) throw new Error('No Gemini key on the Mac yet');
+    setSetting('chat_engine', b.engine);
+  }
+  if (b.presets || b.text !== undefined) {
+    const key = b.scope === 'project' && b.project ? `chat_style:${b.project}` : 'chat_style';
+    const presets = (b.presets ?? []).filter(p => p in STYLES), text = String(b.text ?? '').trim().slice(0, 500);
+    setSetting(key, presets.length || text ? JSON.stringify({ presets, text }) : null);
+  }
+  return chatPrefs(b.project ?? null);
+}
+
+/** The style for a chat: everywhere, then the project's on top. */
+function styleFor(project: string | null): string {
+  const parts = [readStyle('chat_style'), project && project !== GENERAL ? readStyle(`chat_style:${project}`) : null]
+    .flatMap(s => s ? [...s.presets.map(p => STYLES[p]), ...(s.text ? [s.text] : [])] : []);
+  return parts.length ? `\nHow they want answers (follow this):\n${parts.map(p => `- ${p}`).join('\n')}` : '';
+}
+
+/** What they've been doing lately, so a question like "the thing I noted this morning" makes sense. */
+function recentActivity(): string {
+  const since = new Date(Date.now() - 7 * 86_400_000).toISOString();
+  const day = (iso: string) => new Date(iso).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const notes = db.prepare("select project, title, status, created_at from ideas where created_at > ? and status != 'dropped' order by created_at desc limit 15")
+    .all(since) as { project: string; title: string; status: string; created_at: string }[];
+  const tasks = (db.prepare('select project, status, prompt, created_at from tasks where created_at > ? order by created_at desc limit 10').all(since)) as
+    { project: string; status: string; prompt: string; created_at: string }[];
+  const lines = [
+    ...notes.map(n => ({ at: n.created_at, line: `${day(n.created_at)}: noted in ${n.project}: "${n.title}" (${n.status})` })),
+    ...tasks.map(t => ({ at: t.created_at, line: `${day(t.created_at)}: task in ${t.project} (${t.status}): ${t.prompt.replace(/\s+/g, ' ').slice(0, 100)}` })),
+  ].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 20).map(x => `- ${x.line}`);
+  return lines.join('\n');
+}
+
+function system(project: string | null, ideaId: string | null = null, code = false, web = false) {
   const note = ideaId ? getIdea(ideaId) : undefined;
   const projects = projectsWithDescriptions().filter(p => p.name !== GENERAL)
     .map(p => `- ${p.name}${p.description ? `: ${p.description}` : ''}${p.has_code ? '' : ' (notes only)'}`).join('\n');
   const notes = project ? listIdeas().filter(i => i.project === project && i.id !== ideaId && !['deployed', 'dropped'].includes(i.status as string)).slice(0, 40)
     .map(i => `- [${i.status}, ${i.urgency}] ${i.title}`).join('\n') : '';
-  return `You are a quick thinking partner for a solo developer who runs many projects at once and keeps lots of ideas.
-They talk to you from their phone, often by voice, so messages may ramble or repeat: work out what they mean.
-Answer fast and short: a few sentences or a short list. Ask one good question when it helps them decide.
-Be concrete and practical; say plainly when something is a guess. Write code only if asked, and keep it short.
+  const recent = recentActivity();
+  return `You are a sharp thinking partner for a solo developer who runs many projects at once and keeps lots of ideas.
+They talk to you from their phone, often by voice, so a message may ramble, repeat itself or contain a misheard word
+("future" for "feature"): work out what they mean and answer that.
+
+How to answer:
+- Start with the answer itself, in one bold line. No preamble. Don't describe yourself, how you read their message or
+  what you can't do, unless it changes the answer.
+- Use Markdown so it's easy to scan on a phone: short paragraphs, "- " bullets, numbered steps, **bold** for the key
+  words, \`code\` for names and commands, "### " headings only in longer answers, fenced code blocks for code.
+- Be concrete and practical. Say plainly when something is a guess.
+- End with one good question only when it would help them decide.${styleFor(project)}
+${web ? `- When the answer depends on recent facts (news, new tools, releases, prices, current APIs), search the web first,
+  then name your sources briefly at the end.` : ''}
 ${code ? `You can read the code of "${project}" (your working folder), read-only: Read, Grep, Glob, and git's read commands
 through Bash (log, show, status, branch incl. -r, tag, diff, ls-files). Nothing else is allowed, and nothing can be
 changed. When they ask what is built, how something works or where it is, look before answering: search, read the few
 files that matter, and name them. For "is it deployed?", check git (is it on the main branch, pushed to origin, tagged)
-and any deploy config, say what that shows and how sure you are: the code alone can't prove what is live.
-Keep the answer short.` : `You cannot see their code or run anything; you only know what is below and what they tell you.`}
-Today is ${new Date().toDateString()}.
+and any deploy config, say what that shows and how sure you are: the code alone can't prove what is live.` : `You can't see their code in this chat. If a question needs it, say so in one line: they can turn on "Look in the code" for a project with code.`}
+Now: ${new Date().toLocaleString('en-GB', { dateStyle: 'full', timeStyle: 'short' })}.
 
 Their projects:
 ${projects || '(none listed yet)'}
-${note ? `\nThis conversation is about their note in ${note.project === GENERAL ? 'no particular project' : `"${note.project}"`} (${note.status}, ${note.urgency ?? 'no urgency'}):
+${recent ? `\nWhat they've been doing lately (newest first):\n${recent}\n` : ''}${note ? `\nThis conversation is about their note in ${note.project === GENERAL ? 'no particular project' : `"${note.project}"`} (${note.status}, ${note.urgency ?? 'no urgency'}):
 "${note.title}"
 ${note.text}` : ''}
 ${project && project !== GENERAL ? `\nOther open notes in "${project}":\n${notes || '(none)'}` : ''}`;
@@ -98,7 +180,10 @@ export function say(cid: string | null, text: string, project: string | null = n
 }
 
 /** Code mode's fence: the project folder, read-only, no secrets. */
-const SECRET = /(^|\/)(\.env[^/]*|.*\.(pem|key|p12|keystore|jks)|id_(rsa|ed25519)[^/]*|\.npmrc|\.netrc|credentials[^/]*|secrets?[^/]*|service-account[^/]*\.json|google-services\.json)$/i;
+const SECRET = /(^|\/)(\.env[^/]*|[^/]*\.env(\.[^/]*)?|.*\.(pem|key|p12|keystore|jks)|id_(rsa|ed25519)[^/]*|\.npmrc|\.netrc|credentials[^/]*|secrets?[^/]*|service-account[^/]*\.json|google-services\.json)$/i;
+const SECRET_PATHSPECS = ['**/.env*', '**/*.env', '**/*.env.*', '**/*.pem', '**/*.key', '**/*.p12', '**/*.keystore', '**/*.jks', '**/id_rsa*', '**/id_ed25519*',
+  '**/.npmrc', '**/.netrc', '**/credentials*', '**/secret*', '**/*service-account*.json', '**/google-services.json']
+  .map(g => `':(exclude,glob)${g}'`).join(' ');
 const GIT_READ = /^git (log|show|status|branch|tag|diff|ls-files|describe|rev-parse|shortlog|blame)\b[^;&|<>`$\n]*$/;
 export function codeGuard(root: string) {
   const inside = (p: unknown) => {
@@ -115,21 +200,35 @@ export function codeGuard(root: string) {
       const p = tool === 'Read' ? input.file_path : input.path;
       if (!inside(p)) return no('only this project\'s folder can be read');
       if (SECRET.test(String(p ?? '')) || (tool !== 'Read' && SECRET.test(String(input.pattern ?? input.glob ?? '')))) return no('secrets (.env, keys) stay unread');
+      // A search that shows matching lines could show a line from a secret file (found 2026-12-14: a search named
+      // ".env" as containing the token). Lines are shown only from code files: a file type or a "*.ext" glob.
+      if (tool === 'Grep' && input.output_mode === 'content') {
+        const g = String(input.glob ?? ''), ext = g.match(/^(?:\*\*\/)?\*\.([a-z0-9]+|\{[a-z0-9,]+\})$/i)?.[1];
+        const narrow = !!input.type || (!!ext && !ext.replace(/[{}]/g, '').split(',').some(e => SECRET.test(`x.${e}`) || /^env/i.test(e)));
+        if (!narrow) return no('to see matching lines, search code files only (set type, e.g. "ts", or glob, e.g. "*.ts"); or list the files and read them');
+      }
       return { behavior: 'allow' as const, updatedInput: input };
     }
     if (tool === 'Bash') {
       const cmd = String(input.command ?? '').trim();
       if (secretIn(cmd)) return no('secrets (.env, keys) stay unread');
       const parts = cmd.split(/\s*(?:;|&&)\s*/).filter(Boolean);   // "git status; git log" is fine: each part is checked
-      return parts.length > 0 && parts.every(c => GIT_READ.test(c)) ? { behavior: 'allow' as const, updatedInput: input }
-        : no('only git\'s read commands (log, show, status, branch, tag, diff…)');
+      if (!(parts.length > 0 && parts.every(c => GIT_READ.test(c)))) return no('only git\'s read commands (log, show, status, branch, tag, diff…)');
+      // Diffs can contain a committed secret file: show, diff and log leave secret files out of what they print.
+      const safe = parts.map(c => {
+        if (!/^git (show|diff|log)\b/.test(c) || /\s\S+:\S/.test(c)) return c;   // "git show HEAD:src/a.js" names one file (checked above)
+        return `${c}${/\s--(\s|$)/.test(c) ? '' : ' -- .'} ${SECRET_PATHSPECS}`;
+      }).join(' && ');
+      return { behavior: 'allow' as const, updatedInput: { ...input, command: safe } };
     }
     return no(`${tool} isn't available here`);
   };
 }
 
 async function answer(c: Chat, reply: Msg, code = false) {
-  const root = code && c.project && c.project !== GENERAL && hasCode(c.project) ? realpathSync(`${PROJECTS_DIR}/${c.project}`) : null;
+  // The sandbox copy, or the real folder the developer linked to this project (read-only, same fence).
+  const root = code && c.project && c.project !== GENERAL
+    ? (hasCode(c.project) ? realpathSync(`${PROJECTS_DIR}/${c.project}`) : linkedFolder(c.project)) : null;
   const looked = new Set<string>(); let doing = '';   // what it read, searched and checked, for the phone
   const past = messages(c.id).filter(m => m.id !== reply.id && m.status === 'done').slice(-HISTORY);
   const last = past.pop()!;
@@ -139,6 +238,12 @@ async function answer(c: Chat, reply: Msg, code = false) {
   const push = (force = false) => {   // a few updates a second is plenty for the phone
     if (!force && Date.now() - lastSent < 250) return;
     lastSent = Date.now(); flash('chat_delta', { chat_id: c.id, id: reply.id, text, doing });
+  };
+  const finish = () => {
+    push(true);
+    emit(null, 'chat', { chat: getChat(c.id), message: db.prepare('select * from chat_messages where id = ?').get(reply.id) });
+    const ideaOf = getChat(c.id)?.idea_id; const idea = ideaOf ? getIdea(ideaOf) : undefined;
+    if (idea) emit(null, 'idea', idea);   // its reply count changed
   };
   try {
     let res: any = null;
@@ -154,16 +259,44 @@ async function answer(c: Chat, reply: Msg, code = false) {
         const short = where.startsWith(root!) ? where.slice(root!.length + 1) : where;
         looked.add(tool === 'Read' || tool === 'Bash' ? short : `search: ${short}`);
       }
-      return r.behavior === 'allow' ? {} : { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const, permissionDecisionReason: r.message } };
+      return r.behavior === 'allow'
+        ? { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'allow' as const, updatedInput: r.updatedInput } }
+        : { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const, permissionDecisionReason: r.message } };
     };
+    // Gemini, if they chose it (not for "Look in the code": that stays with Claude and its fence).
+    // If Gemini is busy or slow (it answered 503 "high demand", once after a full minute, on 2026-12-14), Claude answers.
+    let by = 'claude';
+    if (!root && engine() === 'gemini') {
+      try {
+        const g = await geminiAnswer(system(c.project, c.idea_id, false, true), past, last,
+          t => { text = t; push(); }, d => { doing = d; push(true); });
+        text = g.text;
+        update(reply.id, { text, status: 'done', cost_usd: null, engine: 'gemini', looked: g.sources.length ? JSON.stringify(g.sources.map(s => `web: ${s}`)) : null } as any);
+        return finish();
+      } catch (e) {
+        text = ''; by = 'claude (Gemini was busy)';
+        doing = 'Gemini is busy right now; Claude is answering'; push(true);
+        console.log(`[chat] Gemini failed, Claude answers: ${(e as Error).message.slice(0, 160)}`);
+      }
+    }
+    // Without the code: Claude may search the web and read a page, nothing else (no files, no commands).
+    const webOnly = async (tool: string, input: any) => ['WebSearch', 'WebFetch'].includes(tool)
+      ? { behavior: 'allow' as const, updatedInput: input } : { behavior: 'deny' as const, message: 'Only web search is available in this chat.' };
     const options = root
       ? { tools: ['Read', 'Grep', 'Glob', 'Bash'], canUseTool: guard, hooks: { PreToolUse: [{ hooks: [hook] }] }, permissionMode: 'default', maxTurns: 24, cwd: root }
-      : { tools: [], maxTurns: 1, cwd: DATA };
-    for await (const m of query({ prompt, options: { pathToClaudeCodeExecutable: CLAUDE_BIN, model: MODEL, systemPrompt: system(c.project, c.idea_id, !!root),
+      : { tools: ['WebSearch', 'WebFetch'], canUseTool: webOnly, permissionMode: 'default', maxTurns: 8, cwd: DATA };
+    for await (const m of query({ prompt, options: { pathToClaudeCodeExecutable: CLAUDE_BIN, model: MODEL, systemPrompt: system(c.project, c.idea_id, !!root, !root),
       settingSources: [], persistSession: false, includePartialMessages: true, env: agentEnv(), ...options } as any })) {
       const ev = (m as any).event;
       if (m.type === 'stream_event' && ev?.type === 'content_block_delta' && ev.delta?.type === 'text_delta') { text += ev.delta.text; push(); }
       if (m.type === 'stream_event' && ev?.type === 'message_start' && text) { text += '\n\n'; }   // a new turn after looking
+      if (m.type === 'assistant' && !root) for (const b of (m as any).message?.content ?? []) {
+        if (b.type !== 'tool_use') continue;
+        const i = b.input ?? {};
+        if (b.name === 'WebSearch') { doing = `Searching the web: ${i.query ?? ''}`; looked.add(`web: ${i.query ?? ''}`); }
+        if (b.name === 'WebFetch') { let host = String(i.url ?? ''); try { host = new URL(host).host; } catch {} doing = `Reading ${host}`; looked.add(`web: ${host}`); }
+        push(true);
+      }
       if (m.type === 'assistant' && root) for (const b of (m as any).message?.content ?? []) {
         if (b.type !== 'tool_use') continue;
         const i = b.input ?? {};
@@ -177,14 +310,53 @@ async function answer(c: Chat, reply: Msg, code = false) {
     if (res?.is_error) throw new Error(String(res.result ?? res.subtype ?? 'error').slice(0, 300));
     text = String(res?.result ?? text).trim() || text;
     const cost = typeof res?.total_cost_usd === 'number' ? res.total_cost_usd : null;
-    update(reply.id, { text, status: 'done', cost_usd: cost, looked: root ? JSON.stringify([...looked].slice(0, 30)) : null });
+    update(reply.id, { text, status: 'done', cost_usd: cost, engine: by, looked: looked.size ? JSON.stringify([...looked].slice(0, 30)) : null } as any);
   } catch (e) {
     update(reply.id, { text, status: 'error', error: (e as Error).message.slice(0, 300) });
   }
-  push(true);
-  emit(null, 'chat', { chat: getChat(c.id), message: db.prepare('select * from chat_messages where id = ?').get(reply.id) });
-  const ideaOf = getChat(c.id)?.idea_id; const idea = ideaOf ? getIdea(ideaOf) : undefined;
-  if (idea) emit(null, 'idea', idea);   // its reply count changed
+  finish();
+}
+
+/** Gemini, streamed, with Google Search: the chat history as turns, the same instructions as Claude gets. */
+async function geminiAnswer(sys: string, past: Msg[], last: Msg, onText: (t: string) => void, onDoing: (d: string) => void) {
+  const key = geminiKey(); if (!key) throw new Error('No Gemini key on the Mac yet');
+  const contents = [...past, last].map(m => ({ role: m.role === 'you' ? 'user' : 'model', parts: [{ text: m.text }] }));
+  // Google Search through Gemini has its own quota: on the developer's key it answered 429 "quota exceeded" while plain
+  // calls worked (2026-12-14). Then answer without the web, and don't try search again for a day.
+  let search = geminiSearch();
+  const make = () => JSON.stringify({ systemInstruction: { parts: [{ text: sys }] }, contents, ...(search ? { tools: [{ google_search: {} }] } : {}) });
+  let r!: Response;
+  for (const wait of [0, 2_000, 0]) {   // "high demand" at busy times: one more try, then Claude answers instead
+    if (wait) await new Promise(res => setTimeout(res, wait));
+    const ctl = new AbortController(); const slow = setTimeout(() => ctl.abort(new Error('Gemini took over 25 s to start answering')), 25_000);
+    try {
+      r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_CHAT}:streamGenerateContent?alt=sse`, {
+        method: 'POST', headers: { 'x-goog-api-key': key, 'content-type': 'application/json' }, body: make(),
+        signal: AbortSignal.any([ctl.signal, AbortSignal.timeout(90_000)]) });
+    } finally { clearTimeout(slow); }
+    if (r.status === 429 && search) {
+      search = false; setSetting('gemini_search_off_until', new Date(Date.now() + 86_400_000).toISOString());
+      onDoing("Gemini can't search the web on this key; answering without it"); continue;
+    }
+    if (r.ok || ![429, 500, 502, 503, 504].includes(r.status)) break;
+  }
+  if (!r.ok) { const j = await r.json().catch(() => ({})) as any; throw new Error(`Gemini ${r.status}: ${j?.error?.message ?? 'error'}`.slice(0, 240)); }
+  let text = '', buf = ''; const sources = new Set<string>(); const dec = new TextDecoder();
+  for await (const chunk of r.body as any as AsyncIterable<Uint8Array>) {
+    buf += dec.decode(chunk, { stream: true });
+    for (let i = buf.indexOf('\n'); i >= 0; i = buf.indexOf('\n')) {
+      const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+      if (!line.startsWith('data:')) continue;
+      let j: any; try { j = JSON.parse(line.slice(5)); } catch { continue; }
+      const cand = j.candidates?.[0];
+      for (const p of cand?.content?.parts ?? []) if (p.text && !p.thought) { text += p.text; onText(text); }
+      const g = cand?.groundingMetadata;
+      if (g?.webSearchQueries?.length) onDoing(`Searched the web: ${g.webSearchQueries[0]}`);
+      for (const ch of g?.groundingChunks ?? []) if (ch.web?.title) sources.add(ch.web.title);
+    }
+  }
+  if (!text.trim()) throw new Error('Gemini gave no answer');
+  return { text: text.trim(), sources: [...sources].slice(0, 8) };
 }
 
 /** Talk about a note: its conversation, started on first use. */

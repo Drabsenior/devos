@@ -296,3 +296,7 @@ From the first day on real projects:
 - **"Build it" in a chat stays in the chat:** the task's steps show live below the conversation, like Claude Code
   (● the step, ⎿ what came back), with Allow / Deny, then the summary, a follow-up box and Review changes. The task
   page folds its long prompt to 3 lines, and Claude's text is shown formatted; the final summary isn't repeated.
+- **Sync: tasks no longer depend on the replay alone.** A reconnect replays the latest 2,000 events, so older tasks
+  and their steps could be missing on the phone, and a task removed on the Mac stayed there. Now the phone reloads the
+  Mac's tasks and open questions on every reconnect and when it wakes, and a task's whole log loads when it's opened
+  (`GET /api/tasks/:id/events`). Tested: `scripts/sync-test.ts` (7/7).

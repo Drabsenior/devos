@@ -395,6 +395,12 @@ class _TaskScreenState extends State<TaskScreen> {
   String get taskId => widget.taskId;
 
   @override
+  void initState() {
+    super.initState();
+    store.loadTaskLog(taskId);
+  }
+
+  @override
   void dispose() {
     _scroll.dispose();
     super.dispose();
@@ -1351,6 +1357,7 @@ class TaskProgress extends StatelessWidget {
     final theme = Theme.of(context);
     final t = store.tasks[taskId];
     if (t == null) return const SizedBox.shrink();
+    WidgetsBinding.instance.addPostFrameCallback((_) => store.loadTaskLog(taskId));   // once per app run
     final entries = withoutRepeat((store.log[taskId] ?? const <Json>[]).where((e) => e['kind'] != 'preapproved').toList());
     final running = t['status'] == 'running';
     return Card(

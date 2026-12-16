@@ -21,7 +21,7 @@ import { addVoiceMemo, transcribe, geminiKey, speechToText } from './voice.ts';
 import { startLive, addPcm, endLive } from './voicelive.ts';
 import { usageStatus, poll as pollUsage, setNotifySettings } from './usage.ts';
 import { addThought, editThought, act, route, listInbox, routerStats, projectsWithDescriptions, setProjectDescription } from './inbox.ts';
-import { eventsSince, lastEventId, subscribe } from './events.ts';
+import { eventsSince, lastEventId, subscribe, taskEvents } from './events.ts';
 import { listIdeas, createIdea, updateIdea, ideaToTask, addIdeaProject, checkReminders, mergeIdea, addToIdea, GENERAL } from './ideas.ts';
 import { openTerminal, listTerminals, closeTerminal, screenText, attachViewer } from './terminal.ts';
 import { readFileSync } from 'node:fs';
@@ -194,7 +194,11 @@ export function makeServer(token: string) {
         if (im[2] === 'transcribe') { void transcribe(im[1], true); return send(res, 200, { ok: true }); }   // a retry skips the silence check
         return send(res, 200, { item: act(im[1], await body(req)) });
       }
-      if (req.method === 'GET' && url.pathname === '/api/tasks') return send(res, 200, { tasks: listTasks(), approvals: pendingApprovals(), last_event_id: lastEventId() });
+      // The phone's whole picture of tasks after a reconnect (it can't rely on replayed events alone: the replay holds the
+      // latest 2,000, and a task removed here never sends one).
+      if (req.method === 'GET' && url.pathname === '/api/tasks') return send(res, 200, { tasks: listTasks(Number(url.searchParams.get('limit') ?? 50)), approvals: pendingApprovals(), last_event_id: lastEventId() });
+      const te = url.pathname.match(/^\/api\/tasks\/([0-9a-f]+)\/events$/);   // one task's whole log, for opening an older task
+      if (req.method === 'GET' && te) return send(res, 200, { events: taskEvents(te[1]) });
       if (req.method === 'POST' && url.pathname === '/api/tasks') {
         const b = await body(req); return send(res, 201, { task: startTask(String(b.project ?? ''), String(b.prompt ?? ''), b.queue === true) });
       }

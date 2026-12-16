@@ -193,7 +193,10 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && (!_open || _age > const Duration(seconds: 6))) _connect();
     // Which Claude Code sessions are open is only sent when it changes: a change while the app slept may be missed.
-    if (state == AppLifecycleState.resumed && _open && pairing != null) refreshLive().catchError((_) {});
+    if (state == AppLifecycleState.resumed && _open && pairing != null) {
+      refreshLive().catchError((_) {});
+      refreshTasks().catchError((_) {});
+    }
   }
 
   void _onMessage(dynamic raw) {
@@ -211,6 +214,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       refreshChats().catchError((_) {});
       refreshWork().catchError((_) {});
       refreshLive().catchError((_) {});
+      refreshTasks().catchError((_) {});
     }
     notifyListeners();
   }
@@ -609,6 +613,41 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     ideas.remove(id);
     notifyListeners();
   }
+  /// The Mac's current tasks and open questions, replacing what the phone has: the replayed events hold only the latest
+  /// 2,000, and a task removed on the Mac never sends one. The logs stay; a task's whole log loads when it's opened.
+  Future<void> refreshTasks() async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/tasks?limit=300'), headers: _headers).timeout(const Duration(seconds: 15));
+    if (r.statusCode != 200) return;
+    final j = jsonDecode(r.body) as Json;
+    tasks
+      ..clear()
+      ..addEntries((j['tasks'] as List).cast<Json>().map((t) => MapEntry(t['id'] as String, t)));
+    approvals.removeWhere((_, a) => a['status'] == 'pending');   // answered while away: gone; still open: back below
+    for (final a in (j['approvals'] as List).cast<Json>()) {
+      approvals[a['id'] as String] = a;
+    }
+    stuck.removeWhere((id, _) => tasks[id]?['status'] != 'running' && tasks[id]?['status'] != 'waiting_approval');
+    notifyListeners();
+  }
+
+  /// A task's whole log from the Mac, once per run of the app: an older task's steps may be outside the replay.
+  final Set<String> _logLoaded = {};
+  Future<void> loadTaskLog(String taskId) async {
+    if (pairing == null || !_logLoaded.add(taskId)) return;
+    try {
+      final r = await http.get(Uri.parse('${pairing!.base}/api/tasks/$taskId/events'), headers: _headers).timeout(const Duration(seconds: 15));
+      if (r.statusCode != 200) throw Exception('HTTP ${r.statusCode}');
+      final got = ((jsonDecode(r.body) as Json)['events'] as List).cast<Json>()
+          .where((e) => !const {'task', 'stuck_cleared'}.contains(e['kind']));
+      // Merged by event id with what arrived live meanwhile, in order.
+      final byId = {for (final e in [...got, ...(log[taskId] ?? const <Json>[])]) e['id'] as int: e};
+      log[taskId] = (byId.values.toList()..sort((a, b) => (a['id'] as int).compareTo(b['id'] as int)));
+      notifyListeners();
+    } catch (_) {
+      _logLoaded.remove(taskId);   // try again next time it's opened
+    }
+  }
+
   Future<void> refreshLive() async {
     final r = await http.get(Uri.parse('${pairing!.base}/api/live'), headers: _headers).timeout(const Duration(seconds: 15));
     if (r.statusCode != 200) throw Exception('live: HTTP ${r.statusCode}');

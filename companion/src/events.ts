@@ -26,6 +26,12 @@ export function eventsSince(id: number, limit = 2000): Event[] {
     .map(r => ({ ...r, data: JSON.parse(r.data) }));
 }
 
+/** One task's events, oldest first (the latest 2,000). */
+export function taskEvents(taskId: string): Event[] {
+  return (db.prepare('select * from (select * from events where task_id = ? order by id desc limit 2000) order by id').all(taskId) as any[])
+    .map(r => ({ ...r, data: JSON.parse(r.data) }));
+}
+
 export function lastEventId(): number {
   return Number((db.prepare('select coalesce(max(id), 0) as m from events').get() as any).m);
 }

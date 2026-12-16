@@ -55,7 +55,7 @@ export type Event = { id: number; task_id: string | null; kind: string; data: un
 
 export const now = () => new Date().toISOString();
 export const getTask = (id: string) => db.prepare('select * from tasks where id = ?').get(id) as Task | undefined;
-export const listTasks = () => db.prepare('select * from tasks order by created_at desc limit 50').all() as Task[];
+export const listTasks = (limit = 50) => db.prepare('select * from tasks order by created_at desc limit ?').all(Math.min(Math.max(1, limit), 1000)) as Task[];
 export const getApproval = (id: string) => db.prepare('select * from approvals where id = ?').get(id) as Approval | undefined;
 export const pendingApprovals = () => db.prepare("select * from approvals where status = 'pending' order by created_at").all() as Approval[];
 

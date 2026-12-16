@@ -8,6 +8,7 @@ import { listProjects, startTask, answer, resume, stop, keepWaiting } from './ag
 import { status as macStatus, setAway } from './power.ts';
 import { db, listTasks, pendingApprovals } from './db.ts';
 import { findRepos, linkFolder } from './folders.ts';
+import { listWork, scan, actOnWork } from './sessions.ts';
 import { changes, merge, discard } from './review.ts';
 import { leaveCheck, approveLeave } from './leave.ts';
 import { addToken, notify, pushConfigured } from './push.ts';
@@ -110,6 +111,11 @@ export function makeServer(token: string) {
         if (req.method === 'POST' && cid && op === 'project') return send(res, 200, { chat: setChatProject(cid, (await body(req)).project ?? null) });
         if (req.method === 'POST' && cid && op === 'delete') { deleteChat(cid); return send(res, 200, { ok: true }); }
       }
+      // Unfinished work from the developer's own Claude Code sessions (read-only summaries).
+      if (req.method === 'GET' && url.pathname === '/api/work') return send(res, 200, { items: await listWork() });
+      if (req.method === 'POST' && url.pathname === '/api/work/scan') return send(res, 200, { summed_up: await scan() });
+      const wm = url.pathname.match(/^\/api\/work\/([0-9a-f-]{8,40}\.\d{1,3})$/);
+      if (req.method === 'POST' && wm) { const b = await body(req); return send(res, 200, actOnWork(wm[1], String(b.action ?? ''))); }
       if (req.method === 'GET' && url.pathname === '/api/prompts') {
         const p = url.searchParams.get('project');
         return send(res, 200, p ? { prompts: promptsOf(p) } : { projects: promptProjects(), recent: recentPrompts() });
@@ -123,7 +129,7 @@ export function makeServer(token: string) {
       if (req.method === 'GET' && url.pathname === '/api/folders') return send(res, 200, { folders: await findRepos(url.searchParams.get('fresh') === '1') });
       const fm = url.pathname.match(/^\/api\/projects\/([a-z0-9-]{1,40})\/folder$/);
       if (fm && req.method === 'POST') { const b = await body(req);
-        return send(res, 200, { folder: linkFolder(fm[1], b.path ? String(b.path) : null), projects: listProjects(), details: projectsWithDescriptions() }); }
+        return send(res, 200, { folder: linkFolder(fm[1], b.path ? String(b.path) : null, b.work === true), projects: listProjects(), details: projectsWithDescriptions() }); }
       if (req.method === 'POST' && url.pathname === '/api/projects') { const b = await body(req);
         addIdeaProject(String(b.name ?? ''), String(b.description ?? '')); return send(res, 200, { projects: listProjects(), details: projectsWithDescriptions() }); }
       if (req.method === 'GET' && url.pathname === '/api/terminals') return send(res, 200, { terminals: listTerminals() });

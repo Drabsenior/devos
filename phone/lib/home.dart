@@ -10,6 +10,7 @@ import 'screens.dart';
 import 'store.dart';
 import 'terminal_screen.dart';
 import 'usage_screen.dart';
+import 'work_screen.dart';
 
 /// The dashboard: status tiles (connection, Mac, session, week, tasks, automatic runs), then only what's due.
 /// The "+" adds a note or a task; everything else is in the menu.
@@ -231,6 +232,16 @@ class HomeScreen extends StatelessWidget {
                 ),
               ),
             ..._active(context, store),
+            if (store.work.isNotEmpty) ...[
+              const SizedBox(height: 24),
+              Row(children: [
+                Text('Unfinished', style: theme.textTheme.titleLarge),
+                const Spacer(),
+                TextButton(onPressed: () => go(WorkScreen(store: store)), child: Text('See all ${store.work.length}')),
+              ]),
+              const SizedBox(height: 4),
+              for (final w in store.work.take(4)) WorkRow(store: store, item: w),
+            ],
           ],
         ),
       );
@@ -491,6 +502,13 @@ class AppMenu extends StatelessWidget {
           'Ideas and plans, by project',
           () => go(NotesScreen(store: store)),
           badge: store.ideasDue + store.inboxWaiting,
+        ),
+        item(
+          Icons.pending_actions,
+          'Unfinished work',
+          'Where your Claude Code sessions stand',
+          () => go(WorkScreen(store: store)),
+          badge: store.work.length,
         ),
         item(
           Icons.history,

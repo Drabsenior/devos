@@ -22,8 +22,8 @@ The real DevOS code. Plan: `docs/BUILD_PLAN.md`. Decisions: `docs/adr/` (follow 
 - Install on the phone: `flutter build apk --release --dart-define=DEVOS_PAIR="$(cd ../companion && npm run -s pair)"`, then `adb install -r`.
 
 ## Rules
-- **Agents started by the companion work only in `~/devos-spike-sandbox/`** during development. Never point them at my real projects without asking.
-- **A real project folder may be linked to a project only for reading** ("Look in the code", the developer links it from the phone). It is read inside the code-chat fence (no secret files, git read commands only); no task, agent or terminal ever runs there.
+- **Agents started by the companion work in `~/devos-spike-sandbox/`, or in a real project the developer opened to tasks from the phone** (asked 2026-12-16): link its folder, then turn on "Tasks can work here". Each task works in its own git worktree on its own branch; the developer's checkout changes only when they tap Merge; nothing is ever pushed or deployed (refused, not asked); secret files are never read. A folder linked without that switch is read-only ("Look in the code", inside the code-chat fence).
+- **You (Claude Code, building DevOS) still never touch the developer's real projects.** Tests use throwaway repos.
 - **Commit or push only when I ask.**
 - **Ask before** changing machine settings: `~/.claude/settings.json`, LaunchAgents, `pmset`, `sudo`, global installs. Back up first and note how to undo.
 - **Network servers** bind to the Tailscale address or `127.0.0.1`, never `0.0.0.0`; anything that can run commands requires a random token. Stop test servers when done.

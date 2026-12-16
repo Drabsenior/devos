@@ -3,6 +3,7 @@
 // A guard hook makes risky commands always ask, whatever the list says (spike 06b: Claude Code's own suggested
 // wildcards would allow `git commit --amend` and `git config --global`).
 import { db, now } from './db.ts';
+import { SECRET } from './folders.ts';
 
 db.exec(`create table if not exists permission_memory (
   id integer primary key autoincrement, at text not null, project text not null, task_id text, tool text not null,
@@ -50,16 +51,17 @@ const DANGER: [RegExp, string][] = [
 /** Why a command is risky, or null. */
 export function danger(command: string): string | null {
   for (const [re, why] of DANGER) if (re.test(command)) return why;
+  if (command.split(/[\s<>|;&()=]+/).some(t => SECRET.test(t.replace(/^['"]|['"]$/g, '')))) return 'touches a secrets file (.env, keys)';
   return null;
 }
 
 /** PreToolUse hook: risky Bash commands always go to the phone, even when an allow rule matches. In an automatic run
- *  (`unattended`), pushing, deploying and publishing are refused outright: nobody asked for them (milestone 7). */
-export const guardFor = (unattended: boolean) => async (input: any) => {
+ *  (milestone 7) or a real project (milestone 12), pushing, deploying and publishing are refused outright. */
+export const guardFor = (strict: boolean) => async (input: any) => {
   const why = input?.tool_name === 'Bash' ? danger(String(input?.tool_input?.command ?? '')) : null;
   if (!why) return {};
-  if (unattended && OUTWARD.has(why)) return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const,
-    permissionDecisionReason: `DevOS guard: this ${why}. Automatic runs never push, deploy or publish: leave it for the developer and say so in your summary.` } };
+  if (strict && OUTWARD.has(why)) return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const,
+    permissionDecisionReason: `DevOS guard: this ${why}. DevOS never pushes, deploys or publishes here: leave it for the developer and say so in your summary.` } };
   return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'ask' as const,
     permissionDecisionReason: `DevOS guard: this ${why}, so it always asks you.` } };
 };

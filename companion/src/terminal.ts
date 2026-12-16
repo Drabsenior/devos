@@ -14,6 +14,7 @@ import serializePkg from '@xterm/addon-serialize';
 import { agentEnv, PROJECTS_DIR } from './config.ts';
 import { getTask } from './db.ts';
 import { listProjects } from './agent.ts';
+import { repoDir } from './folders.ts';
 const { Terminal } = headlessPkg as any;
 const { SerializeAddon } = serializePkg as any;
 
@@ -67,7 +68,7 @@ export function openTerminal(o: { project?: string; task_id?: string }): ReturnT
     cwd = t.worktree; label = `${t.project} · task ${t.id}`;
   } else if (o.project) {
     if (!listProjects().includes(o.project)) throw new Error('no such project');
-    cwd = `${PROJECTS_DIR}/${o.project}`; label = o.project;
+    cwd = repoDir(o.project)!; label = o.project;
   }
   const id = randomBytes(4).toString('hex');
   const cols = 80, rows = 24;

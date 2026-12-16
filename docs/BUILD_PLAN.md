@@ -186,6 +186,43 @@ Found while testing on the phone:
 - Open: the test script's own calls to the companion get one ECONNRESET per notes run, at the same step, and not in
   a 45-call probe outside the test. The script retries once; the phone's own calls showed no errors.
 
+## Milestone 12: tasks in real projects (asked 2026-12-16, for a field test)
+The developer wants to use DevOS on their actual projects, not the sandbox.
+- **Opt in per project, from the phone:** link the project's folder (as for "Look in the code"), then turn on **Tasks
+  can work here** (a confirm dialog says what it means). Only then can tasks run for it; a folder linked without the
+  switch stays read-only. A project with a sandbox copy keeps using the sandbox.
+- **Same isolation as the sandbox:** each task gets its own git worktree (under the sandbox's `.devos-worktrees`) on
+  its own branch `devos/<id>`, made from the branch the developer's checkout is on. The checkout changes only when the
+  developer taps Merge (locally, as before: it refuses if the checkout has uncommitted changes in the same files).
+- **Stricter in real projects:** pushing, deploying and publishing are refused outright (as in automatic runs), and the
+  task is told so. In every task, reading or changing secret files (.env, keys) is refused before it runs, and a
+  command that names one asks on the phone. Untracked files (.env, node_modules) are not in the task's copy.
+- **Edits in the task's own copy no longer ask** (every task, sandbox too): it's on its own branch and nothing merges
+  unreviewed. Commands outside the remembered list still ask.
+- **The project's own CLAUDE.md is followed:** it's added to the task's instructions. Project settings
+  (`.claude/settings.json`) are still not loaded, so a repo's own allow rules and hooks can't bypass DevOS's checks.
+- Mac test (2026-12-16, throwaway repo, one Haiku task about $0.003): real-project 16/16. Still passing: memory 9/9,
+  review 15/15, code chat 32/32, terminal 21/21, automatic runs 49/49, leave.
+
+## Milestone 13: unfinished work from Claude Code sessions (asked 2026-12-16)
+"I asked yesterday how long a Microsoft Bookings chatbot would take, and I might forget that session": DevOS reads the
+developer's own Claude Code sessions on the Mac and says what's unfinished, on Home, with a daily reminder.
+- **Read-only, from Claude Code's transcripts** (`~/.claude/projects`): sessions from the last week, once quiet for 20
+  minutes; only what the developer typed and Claude's last answers. DevOS's own sessions (SDK) and its task copies are
+  skipped. A session is read again only when it grew.
+- **Haiku sums each one up** into at most 2 pieces of unfinished work: what it is, its state (asked, planned, half
+  done, built but not shipped, blocked), where it stands and the next step. A newer session on the same work replaces
+  the older item. The folder's git state is added (uncommitted, not pushed), read without locks; folders macOS guards
+  (Desktop, Documents, Downloads) are never read.
+- **Phone:** "Unfinished" on Home (4, then See all), a page by project, and a sheet per item: where it stands, next,
+  git state, the `claude --resume` command to copy, and Keep as a note (a note with its own reminders), Not now (a
+  day), Done, Not work.
+- **Reminder:** one push a day after 9:00 (never in quiet hours) listing what's unfinished; tapping it opens the page.
+- Mac test (2026-12-16, made-up transcripts, about $0.002): work 16/16. First real run: 39 sessions from the last week
+  gave 60 items over 10 projects, about $0.05 of Haiku (estimate from the SDK's reported cost).
+- Known: a session started in one folder but about other work (a résumé edited from taxi-pay-server) is filed under
+  that folder's project.
+
 ## Rules that carry over from the spikes
 - Network servers bind to the Tailscale address (or 127.0.0.1), never `0.0.0.0`; anything that can run commands needs a token.
 - Shells and agents started by the companion get no `CLAUDE*` variables from its own environment.

@@ -34,6 +34,7 @@ class ProjectScreen extends StatelessWidget {
           final detail = store.projectDetails.where((p) => p['name'] == project).firstOrNull;
           final desc = detail?['description'] as String?;
           final folder = detail?['folder'] as String?;
+          final works = detail?['works'] == true;
 
           Widget heading(String text, int n) => Padding(
                 padding: const EdgeInsets.fromLTRB(4, 20, 4, 6),
@@ -76,9 +77,10 @@ class ProjectScreen extends StatelessWidget {
               if (desc != null && desc.isNotEmpty) Padding(padding: const EdgeInsets.fromLTRB(4, 8, 4, 0), child: Text(desc, style: theme.textTheme.bodyMedium)),
               Padding(
                 padding: const EdgeInsets.fromLTRB(4, 6, 4, 0),
-                child: Text(hasCode ? 'Code here: DevOS can run tasks in it.' : 'Notes only: DevOS never runs tasks in it.', style: theme.textTheme.bodySmall),
+                child: Text(works ? 'Your real project: each task works on its own branch. You merge on the phone; nothing is pushed.'
+                    : hasCode ? 'Code here: DevOS can run tasks in it.' : 'Notes only: DevOS never runs tasks in it.', style: theme.textTheme.bodySmall),
               ),
-              if (!hasCode && project != general) _FolderRow(store: store, project: project, folder: folder),
+              if ((!hasCode || works) && project != general) _FolderRow(store: store, project: project, folder: folder, works: works),
               Padding(padding: const EdgeInsets.fromLTRB(4, 20, 4, 0), child: Text('Tasks', style: theme.textTheme.titleLarge)),
               if (tasks.length == finished.length)
                 Padding(padding: const EdgeInsets.all(8), child: Text('Nothing open.', style: theme.textTheme.bodyMedium)),
@@ -103,20 +105,46 @@ class ProjectScreen extends StatelessWidget {
 
 /// The project's folder on the Mac, so "Look in the code" can read it (read-only, never secret files).
 class _FolderRow extends StatelessWidget {
-  const _FolderRow({required this.store, required this.project, required this.folder});
+  const _FolderRow({required this.store, required this.project, required this.folder, required this.works});
   final Store store;
   final String project;
   final String? folder;
+  final bool works;
+
+  Future<void> _setWorks(BuildContext context, bool on) async {
+    if (on) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('Let tasks work in this project?'),
+          content: Text('Tasks for $project will change code in $folder.\n\n'
+              'Each task works in its own copy on its own branch; your checkout changes only when you tap Merge. '
+              'DevOS never pushes, deploys or reads .env files, and risky commands ask you first.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Let tasks work here')),
+          ],
+        ),
+      );
+      if (ok != true) return;
+    }
+    try {
+      await store.linkFolder(project, folder, work: on);
+    } catch (e) {
+      if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))));
+    }
+  }
 
   @override
   Widget build(BuildContext context) => Card(
         margin: const EdgeInsets.only(top: 12),
-        child: ListTile(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
           leading: const Icon(Icons.folder_open),
           title: Text(folder ?? 'Link its folder on the Mac'),
           subtitle: Text(folder == null
               ? 'Lets Claude read the code to answer ("is it built? deployed?"). Read-only, never .env or key files.'
-              : 'Claude may read it when you turn on "Look in the code". Read-only.'),
+              : works ? 'Tasks work here, each on its own branch. Claude may also read it.' : 'Claude may read it when you turn on "Look in the code". Read-only.'),
           trailing: Text(folder == null ? 'Link' : 'Change', style: TextStyle(color: Theme.of(context).colorScheme.primary)),
           onTap: () => showModalBottomSheet(
             context: context,
@@ -124,7 +152,15 @@ class _FolderRow extends StatelessWidget {
             showDragHandle: true,
             builder: (_) => _FolderPicker(store: store, project: project, linked: folder != null),
           ),
-        ),
+          ),
+          if (folder != null)
+            SwitchListTile(
+              title: const Text('Tasks can work here'),
+              subtitle: const Text('Own branch per task, merge on the phone, never pushed'),
+              value: works,
+              onChanged: (v) => _setWorks(context, v),
+            ),
+        ]),
       );
 }
 

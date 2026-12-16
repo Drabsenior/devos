@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { PROJECTS_DIR, WORKTREES_DIR } from './config.ts';
+import { repoDir } from './folders.ts';
 import { db, type Task } from './db.ts';
 import { status as macStatus, setAway } from './power.ts';
 import { canReachApi } from './net.ts';
@@ -25,7 +26,7 @@ export async function leaveCheck(): Promise<{ checks: Check[]; tasks: { task: Ta
     : { id: 'online', level: 'warn', title: 'No internet on the Mac', detail: 'Tasks will wait, then start by themselves when it\'s back.' });
   const protectedDir = ['Documents', 'Desktop', 'Downloads', 'Library/Mobile Documents'].map(d => `${homedir()}/${d}`).find(d => PROJECTS_DIR.startsWith(d));
   if (protectedDir) checks.push({ id: 'folders', level: 'fail', title: 'Projects are in a protected folder', detail: `${PROJECTS_DIR}: macOS blocks background access there. Move them.` });
-  const needsDocker = tasks.some(t => ['docker-compose.yml', 'docker-compose.yaml', 'compose.yml', 'compose.yaml', 'Dockerfile'].some(f => existsSync(`${PROJECTS_DIR}/${t.project}/${f}`)));
+  const needsDocker = tasks.some(t => ['docker-compose.yml', 'docker-compose.yaml', 'compose.yml', 'compose.yaml', 'Dockerfile'].some(f => existsSync(`${repoDir(t.project)}/${f}`)));
   if (needsDocker) {
     let up = false; try { execFileSync('docker', ['info'], { stdio: 'ignore', timeout: 10_000 }); up = true; } catch {}
     checks.push(up ? { id: 'docker', level: 'ok', title: 'Docker is running' }

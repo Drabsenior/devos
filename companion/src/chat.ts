@@ -18,7 +18,7 @@ import { emit, flash } from './events.ts';
 import { GENERAL, createIdea, listIdeas, getIdea, linkChat, touchIdea, addToIdea, hasCode } from './ideas.ts';
 import { projectsWithDescriptions } from './inbox.ts';
 import { geminiKey } from './voice.ts';
-import { linkedFolder } from './folders.ts';
+import { linkedFolder, repoDir, SECRET } from './folders.ts';
 
 // Gemini 3.5 Flash: answered in about 3 s (2026-12-14). "gemini-flash-latest" timed out at 60 s the same day.
 const GEMINI_CHAT = process.env.DEVOS_GEMINI_CHAT_MODEL ?? 'gemini-3.5-flash';
@@ -180,7 +180,6 @@ export function say(cid: string | null, text: string, project: string | null = n
 }
 
 /** Code mode's fence: the project folder, read-only, no secrets. */
-const SECRET = /(^|\/)(\.env[^/]*|[^/]*\.env(\.[^/]*)?|.*\.(pem|key|p12|keystore|jks)|id_(rsa|ed25519)[^/]*|\.npmrc|\.netrc|credentials[^/]*|secrets?[^/]*|service-account[^/]*\.json|google-services\.json)$/i;
 const SECRET_PATHSPECS = ['**/.env*', '**/*.env', '**/*.env.*', '**/*.pem', '**/*.key', '**/*.p12', '**/*.keystore', '**/*.jks', '**/id_rsa*', '**/id_ed25519*',
   '**/.npmrc', '**/.netrc', '**/credentials*', '**/secret*', '**/*service-account*.json', '**/google-services.json']
   .map(g => `':(exclude,glob)${g}'`).join(' ');
@@ -226,9 +225,9 @@ export function codeGuard(root: string) {
 }
 
 async function answer(c: Chat, reply: Msg, code = false) {
-  // The sandbox copy, or the real folder the developer linked to this project (read-only, same fence).
+  // The sandbox copy, or the real folder the developer linked to this project (read-only here, same fence).
   const root = code && c.project && c.project !== GENERAL
-    ? (hasCode(c.project) ? realpathSync(`${PROJECTS_DIR}/${c.project}`) : linkedFolder(c.project)) : null;
+    ? (repoDir(c.project) ?? linkedFolder(c.project)) : null;
   const looked = new Set<string>(); let doing = '';   // what it read, searched and checked, for the phone
   const past = messages(c.id).filter(m => m.id !== reply.id && m.status === 'done').slice(-HISTORY);
   const last = past.pop()!;

@@ -12,7 +12,7 @@ import { emit } from './events.ts';
 import { listProjects, startTask, resume } from './agent.ts';
 import { identityEnv } from './review.ts';
 import { allProjects, hasCode, projectName, createIdea, appendToIdea, listIdeas, GENERAL } from './ideas.ts';
-import { linkedShort } from './folders.ts';
+import { linkedShort, repoDir, worksHere } from './folders.ts';
 
 db.exec(`
   create table if not exists projects (name text primary key, description text not null, updated_at text not null);
@@ -50,7 +50,7 @@ export function describeProject(name: string): string {
   const saved = db.prepare('select description from projects where name = ?').get(name) as { description: string } | undefined;
   if (saved?.description) return saved.description;
   if (!hasCode(name)) return '(ideas only, no description yet)';
-  const dir = `${PROJECTS_DIR}/${name}`;
+  const dir = repoDir(name)!;
   try {
     const line = readFileSync(`${dir}/README.md`, 'utf8').split('\n').map(l => l.trim()).find(l => l && !l.startsWith('#') && !l.startsWith('!['));
     if (line) return line.slice(0, 200);
@@ -66,7 +66,7 @@ export function setProjectDescription(name: string, description: string) {
   db.prepare('insert into projects (name, description, updated_at) values (?, ?, ?) on conflict(name) do update set description = excluded.description, updated_at = excluded.updated_at')
     .run(name, description.trim().slice(0, 300), now());
 }
-export const projectsWithDescriptions = () => allProjects().map(name => ({ name, description: describeProject(name), has_code: hasCode(name), folder: linkedShort(name),
+export const projectsWithDescriptions = () => allProjects().map(name => ({ name, description: describeProject(name), has_code: hasCode(name), folder: linkedShort(name), works: worksHere(name),
   own: !!(db.prepare('select description from projects where name = ?').get(name) as { description: string } | undefined)?.description }));
 
 // ---- The router: one Haiku call, no tools, structured output (spike 11: 20/20, median 3 s). ----

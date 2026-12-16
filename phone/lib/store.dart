@@ -56,6 +56,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Json? autorun;   // automatic runs: settings, the list, and whether one may start now
   List<Json>? promptProjects;   // Claude Code prompts on the Mac, one row per project folder
   List<Json> recentPrompts = const [];   // the latest ones across every project, newest first
+  List<Json> work = const [];            // unfinished work from Claude Code sessions on the Mac, newest first
   final Map<String, Json> chats = {};              // quick chats with Claude, by id
   final Map<String, List<Json>> chatMessages = {}; // their messages, oldest first (loaded when a chat is opened)
   int lastId = 0;
@@ -205,6 +206,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       refreshAutorun().catchError((_) {});
       refreshPrompts().catchError((_) {});
       refreshChats().catchError((_) {});
+      refreshWork().catchError((_) {});
     }
     notifyListeners();
   }
@@ -256,6 +258,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
         ideas.remove((data as Json)['id']);
       case 'projects':
         refreshProjects();
+      case 'work':
+        refreshWork().catchError((_) {});
       case 'inbox':
         final item = data as Json;
         if (item['status'] == 'dismissed') {
@@ -284,10 +288,12 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     return List<Json>.from((jsonDecode(r.body) as Json)['folders'] as List);
   }
 
-  /// Link a project to a folder on the Mac (null unlinks). Claude only ever reads it, and never its secret files.
-  Future<void> linkFolder(String project, String? path) async {
-    final j = await _post('/api/projects/${Uri.encodeComponent(project)}/folder', {'path': path});
+  /// Link a project to a folder on the Mac (null unlinks). With [work], tasks may also work there (each on its own
+  /// branch); otherwise Claude only reads it. Never its secret files either way.
+  Future<void> linkFolder(String project, String? path, {bool work = false}) async {
+    final j = await _post('/api/projects/${Uri.encodeComponent(project)}/folder', {'path': path, 'work': work});
     projectDetails = List<Json>.from((j['details'] ?? []) as List);
+    projects = List<String>.from((j['projects'] ?? projects) as List);
     await refreshIdeas();   // which notes can look in the code changed
     notifyListeners();
   }
@@ -595,6 +601,23 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     ideas.remove(id);
     notifyListeners();
   }
+  /// Unfinished work: what the Mac read from your recent Claude Code sessions (where it stands, what's next).
+  Future<void> refreshWork() async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/work'), headers: _headers).timeout(const Duration(seconds: 20));
+    if (r.statusCode != 200) throw Exception('work: HTTP ${r.statusCode}');
+    work = List<Json>.from((jsonDecode(r.body) as Json)['items'] as List);
+    notifyListeners();
+  }
+
+  /// done, dismiss, snooze (a day) or note (keep it as a note with reminders). Returns the note id for 'note'.
+  Future<String?> actOnWork(String id, String action) async {
+    final j = await _post('/api/work/$id', {'action': action});
+    work = work.where((w) => w['id'] != id).toList();
+    if (action == 'note') await refreshIdeas();
+    notifyListeners();
+    return j['note_id'] as String?;
+  }
+
   Future<void> refreshPrompts() async {
     final r = await http.get(Uri.parse('${pairing!.base}/api/prompts'), headers: _headers).timeout(const Duration(seconds: 15));
     if (r.statusCode != 200) throw Exception('prompts: HTTP ${r.statusCode}');

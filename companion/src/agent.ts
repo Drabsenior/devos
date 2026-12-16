@@ -4,7 +4,7 @@
 // awake while tasks work (ADR 0007).
 import { query, type PermissionResult, type Query } from '@anthropic-ai/claude-agent-sdk';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, statSync, mkdirSync } from 'node:fs';
+import { existsSync, readdirSync, statSync, mkdirSync, readFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { CLAUDE_BIN, MODEL, PROJECTS_DIR, WORKTREES_DIR, STUCK_MS, agentEnv } from './config.ts';
 import { db, now, getTask, getApproval, updateTask, type Task, type Approval } from './db.ts';
@@ -14,6 +14,7 @@ import { canReachApi, looksOffline } from './net.ts';
 import { setBusy, setOnline, asleepMsSince } from './power.ts';
 import { guardFor, remember, suggestedRules, label } from './memory.ts';
 import { onRateLimitEvent, addTaskTokens } from './usage.ts';
+import { repoDir, isReal, workingProjects, SECRET } from './folders.ts';
 
 const id = () => randomBytes(4).toString('hex');
 const waiting = new Map<string, (r: PermissionResult) => void>();
@@ -21,9 +22,11 @@ type Live = { q: Query; lastEventAt: number; stuck: boolean; stopRequested: bool
 const live = new Map<string, Live>();
 const MAX_RESUME_FAILURES = 3;
 
-/** Projects are the git repos directly inside the projects folder. */
+/** Projects tasks can run for: the git repos directly inside the projects folder, and real project folders the
+ *  developer linked with "Tasks can work here" on. */
 export function listProjects(): string[] {
-  return readdirSync(PROJECTS_DIR).filter(n => !n.startsWith('.') && statSync(`${PROJECTS_DIR}/${n}`).isDirectory() && existsSync(`${PROJECTS_DIR}/${n}/.git`)).sort();
+  const sandbox = readdirSync(PROJECTS_DIR).filter(n => !n.startsWith('.') && statSync(`${PROJECTS_DIR}/${n}`).isDirectory() && existsSync(`${PROJECTS_DIR}/${n}/.git`));
+  return [...new Set([...sandbox, ...workingProjects()])].sort();
 }
 
 /** Start a task now, or queue it for the "before you leave" check (its worktree is made when it starts). */
@@ -42,9 +45,11 @@ export function startQueued(taskId: string, rules: string[]): Task {
   const q = getTask(taskId);
   if (!q || q.status !== 'queued') throw new Error('task is not queued');
   const worktree = `${WORKTREES_DIR}/${q.project}-${q.id}`;
-  const base = currentBranch(`${PROJECTS_DIR}/${q.project}`);
+  const repo = repoDir(q.project);
+  if (!repo) throw new Error(`${q.project} has no folder tasks can work in`);
+  const base = currentBranch(repo);
   mkdirSync(WORKTREES_DIR, { recursive: true });
-  execFileSync('git', ['-C', `${PROJECTS_DIR}/${q.project}`, 'worktree', 'add', '-q', '-b', q.branch!, worktree, base.commit], { stdio: 'pipe' });
+  execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', '-b', q.branch!, worktree, base.commit], { stdio: 'pipe' });
   const task = updateTask(taskId, { status: 'running', worktree, base_branch: base.branch, base_commit: base.commit, allowed_rules: JSON.stringify(rules) });
   emit(taskId, 'task', task);
   if (rules.length) emit(taskId, 'preapproved', { rules, labels: rules.map(label) });
@@ -98,16 +103,47 @@ usage allowance resets). Rules for this run:
 - Finish the task properly, with tests where the project has them. If you can't finish all of it, stop and say plainly
   at the end what is done, what is not, and why. Never present unfinished work as finished.`;
 
+const REAL = `This is the developer's real project. You work in your own git worktree on the branch shown by git; the
+developer reviews and merges it from their phone. Rules:
+- Never push, deploy, release or publish, and don't run commands on other machines. DevOS refuses those.
+- Never read, copy or change .env files, keys or other secrets. Untracked files such as .env and node_modules are not in
+  this copy: if a step needs secrets, skip it and say so; if dependencies are missing, install them (that asks the developer).
+- Stay inside this folder. Don't touch the developer's own checkout of the project.
+- Commit nothing yourself unless asked: DevOS commits your changes on this branch when you finish.`;
+
+/** The project's own CLAUDE.md (from the task's copy), since project settings aren't loaded (their allow rules and hooks
+ *  would bypass DevOS's checks). */
+function projectInstructions(worktree: string): string {
+  for (const f of ['CLAUDE.md', '.claude/CLAUDE.md']) {
+    try { const t = readFileSync(`${worktree}/${f}`, 'utf8').trim(); if (t) return `\n\nThe project's own instructions (${f}):\n${t.slice(0, 20_000)}`; } catch {}
+  }
+  return '';
+}
+
+/** Tasks never read or change secret files: refused before they run (the Bash guard asks about them instead). */
+export const secretGuard = async (input: any) => {
+  const i = input?.tool_input ?? {};
+  const paths = [i.file_path, i.notebook_path, i.path, i.pattern, i.glob].filter(Boolean).map(String);
+  if (!paths.some(p => SECRET.test(p))) return {};
+  return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const,
+    permissionDecisionReason: 'DevOS guard: secrets (.env, keys) stay unread. If the task needs them, say so in your summary.' } };
+};
+
 async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = false) {
   let progressed = false, resultShown = false, limited: { resets_at: string | null; window: string | null } | null = null;
   let outcome: { status: string; result: string; cost: number | null } | null = null;
   const unattended = !!getTask(task.id)!.auto_started_at && !byDeveloper;   // a follow-up from the developer is attended
+  const real = isReal(task.project);
+  const append = [unattended ? UNATTENDED : '', real ? REAL + projectInstructions(task.worktree!) : ''].filter(Boolean).join('\n\n');
   const q = query({ prompt, options: {
-    ...(unattended ? { systemPrompt: { type: 'preset' as const, preset: 'claude_code' as const, append: UNATTENDED } } : {}),
+    ...(append ? { systemPrompt: { type: 'preset' as const, preset: 'claude_code' as const, append } } : {}),
     cwd: task.worktree!, pathToClaudeCodeExecutable: CLAUDE_BIN, model: MODEL, env: agentEnv(),
     settingSources: [], permissionMode: 'default', ...(resumeId ? { resume: resumeId } : {}),
-    allowedTools: JSON.parse(getTask(task.id)!.allowed_rules ?? '[]'),          // this task's pre-approvals only
-    hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [guardFor(unattended)] }] },  // risky commands always ask; outward ones refused when unattended
+    // This task's pre-approvals, plus edits inside its own worktree (it's on its own branch; nothing merges unreviewed).
+    allowedTools: [...JSON.parse(getTask(task.id)!.allowed_rules ?? '[]'), `Edit(/${task.worktree}/**)`],
+    hooks: { PreToolUse: [
+      { matcher: 'Bash', hooks: [guardFor(unattended || real)] },   // risky commands always ask; outward ones refused when unattended or in a real project
+      { matcher: 'Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Glob', hooks: [secretGuard] }] },
     canUseTool: (tool, input, o) => askPhone(task.id, tool, input, o) } });
   const l: Live = { q, lastEventAt: Date.now(), stuck: false, stopRequested: false };
   live.set(task.id, l); refreshBusy();

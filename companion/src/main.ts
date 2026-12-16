@@ -13,6 +13,7 @@ import { startTerminals } from './terminal.ts';
 import { startIdeas } from './ideas.ts';
 import { startAutorun } from './autorun.ts';
 import { startPrompts } from './prompts.ts';
+import { startWork } from './sessions.ts';
 
 markInterrupted();
 console.log(`${new Date().toISOString()} DevOS companion starting (pid ${process.pid})`);
@@ -25,6 +26,7 @@ startTerminals();
 startIdeas();
 startAutorun();
 startPrompts();
+startWork();
 void canReachApi().then(ok => { setOnline(ok); publish(); });
 const tok = token();
 const server = makeServer(tok);

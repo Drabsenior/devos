@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'ideas_screen.dart';
 import 'screens.dart';
 import 'usage_screen.dart';
+import 'work_screen.dart';
 import 'store.dart';
 
 class Push {
@@ -39,6 +40,10 @@ class Push {
   void _open(RemoteMessage msg) {
     if (msg.data['screen'] == 'ideas' && store.pairing != null) {
       navigator.currentState?.push(MaterialPageRoute(builder: (_) => NotesScreen(store: store)));
+      return;
+    }
+    if (msg.data['screen'] == 'work' && store.pairing != null) {
+      navigator.currentState?.push(MaterialPageRoute(builder: (_) => WorkScreen(store: store)));
       return;
     }
     if (msg.data['screen'] == 'usage' && store.pairing != null) {

@@ -1,6 +1,7 @@
-// Real project folders, read-only (asked 2026-12-14: "Look in the code" may check the developer's real projects, once
-// they link a folder to a project). A linked folder is only ever read by the code chat, inside its fence (no secret
-// files, git's read commands only). Tasks and agents never run there: they stay in the sandbox (CLAUDE.md).
+// Real project folders (asked 2026-12-14: "Look in the code" may read a linked folder; asked 2026-12-16: tasks may
+// work in one too). Linking makes a folder readable by the code chat, inside its fence (no secret files, git's read
+// commands only). Only when the developer also turns on "Tasks can work here" do tasks run for it, each in its own git
+// worktree on its own branch: the developer's checkout is touched only by a merge they tap, and nothing is ever pushed.
 import { existsSync, realpathSync, statSync, type Dirent } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -13,6 +14,7 @@ const HOME = realpathSync(homedir());
 db.exec('create table if not exists projects (name text primary key, description text not null, updated_at text not null)');   // also made in ideas.ts; this may load first
 const pcols = new Set((db.prepare('pragma table_info(projects)').all() as { name: string }[]).map(c => c.name));
 if (!pcols.has('folder')) db.exec('alter table projects add column folder text');
+if (!pcols.has('works')) db.exec('alter table projects add column works integer not null default 0');
 
 /** Never offered or linked: system and secret places. */
 const OFF = /^(Library|Applications|Pictures|Music|Movies|Public|\.Trash)$|^\./;
@@ -52,11 +54,11 @@ export async function findRepos(fresh = false): Promise<{ path: string; name: st
 }
 
 /** Link (or with null, unlink) a project to a folder on the Mac: a git repository inside the home folder. */
-export function linkFolder(project: string, path: string | null) {
+export function linkFolder(project: string, path: string | null, work = false) {
   if (!db.prepare('select 1 from projects where name = ?').get(project)) {
     db.prepare("insert into projects (name, description, updated_at, kind) values (?, '', ?, 'ideas')").run(project, now());
   }
-  if (path == null || path === '') { db.prepare('update projects set folder = null where name = ?').run(project); emit(null, 'projects', {}); return null; }
+  if (path == null || path === '') { db.prepare('update projects set folder = null, works = 0 where name = ?').run(project); emit(null, 'projects', {}); return null; }
   const abs = path.startsWith('~') ? join(HOME, path.slice(1)) : path;
   const top = abs.startsWith(HOME + sep) ? abs.slice(HOME.length + 1).split(sep)[0] : '';
   if (PROTECTED.test(top)) throw new Error(`macOS guards ~/${top}: DevOS doesn't read there. Move the project out of it to link it.`);   // before touching it
@@ -66,7 +68,8 @@ export function linkFolder(project: string, path: string | null) {
   if (parts.some(part => OFF.test(part))) throw new Error('that folder can\'t be linked');
   if (PROTECTED.test(parts[0])) throw new Error(`macOS guards ~/${parts[0]}: DevOS doesn't read there. Move the project out of it to link it.`);
   if (!statSync(real).isDirectory() || !existsSync(join(real, '.git'))) throw new Error('pick a project folder (a git repository)');
-  db.prepare('update projects set folder = ?, updated_at = ? where name = ?').run(real, now(), project);
+  if (work && existsSync(join(PROJECTS_DIR, project, '.git'))) throw new Error(`${project} already has a sandbox copy that tasks work in`);
+  db.prepare('update projects set folder = ?, works = ?, updated_at = ? where name = ?').run(real, work ? 1 : 0, now(), project);
   emit(null, 'projects', {});
   return short(real);
 }
@@ -78,3 +81,25 @@ export function linkedFolder(project: string): string | null {
   try { return realpathSync(r.folder); } catch { return null; }
 }
 export const linkedShort = (project: string) => { const f = linkedFolder(project); return f ? short(f) : null; };
+
+/** Whether tasks may work in the project's linked folder. */
+export const worksHere = (project: string) => !!(db.prepare('select works from projects where name = ?').get(project) as { works: number } | undefined)?.works;
+
+/** Projects whose real folder tasks may work in (linked, "Tasks can work here" on, folder still there). */
+export function workingProjects(): string[] {
+  return (db.prepare('select name from projects where works = 1 and folder is not null').all() as { name: string }[])
+    .map(r => r.name).filter(n => !!linkedFolder(n));
+}
+
+/** The git repository tasks for this project start from: its sandbox copy, else its real folder if tasks may work there. */
+export function repoDir(project: string): string | null {
+  const sandbox = join(PROJECTS_DIR, project);
+  if (existsSync(join(sandbox, '.git'))) return sandbox;
+  return worksHere(project) ? linkedFolder(project) : null;
+}
+
+/** A real project of the developer's (not a sandbox copy): tasks there are held to stricter rules. */
+export const isReal = (project: string) => !existsSync(join(PROJECTS_DIR, project, '.git')) && worksHere(project) && !!linkedFolder(project);
+
+/** Secret files: never read or changed by the code chat or by tasks. */
+export const SECRET = /(^|\/)(\.env[^/]*|[^/]*\.env(\.[^/]*)?|.*\.(pem|key|p12|keystore|jks)|id_(rsa|ed25519)[^/]*|\.npmrc|\.netrc|credentials[^/]*|secrets?[^/]*|service-account[^/]*\.json|google-services\.json)$/i;

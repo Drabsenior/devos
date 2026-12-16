@@ -2,7 +2,7 @@
 // (`merge-tree` + `commit-tree`), so no checkout is touched while it is made. The user's checkout of the base branch
 // then only moves by a fast-forward, which git refuses if it would overwrite uncommitted changes.
 import { execFileSync } from 'node:child_process';
-import { PROJECTS_DIR } from './config.ts';
+import { repoDir } from './folders.ts';
 import { getTask, updateTask, type Task } from './db.ts';
 import { emit } from './events.ts';
 
@@ -21,7 +21,7 @@ function git(cwd: string, args: string[], extraEnv: Record<string, string> = {})
   return r.out;
 }
 
-export const repoOf = (t: Task) => `${PROJECTS_DIR}/${t.project}`;
+export const repoOf = (t: Task) => { const r = repoDir(t.project); if (!r) throw new Error(`${t.project} has no folder tasks work in any more`); return r; };
 
 /** The project's own git identity if it has one, otherwise "DevOS". */
 export function identityEnv(repo: string): Record<string, string> {

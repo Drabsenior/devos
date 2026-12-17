@@ -21,7 +21,7 @@ import { chatPrefs, setChatPrefs, chatView, deleteChat, keepAsNote, listChats, s
 import { addVoiceMemo, transcribe, geminiKey, speechToText } from './voice.ts';
 import { startLive, addPcm, endLive } from './voicelive.ts';
 import { usageStatus, poll as pollUsage, setNotifySettings } from './usage.ts';
-import { addThought, editThought, act, route, listInbox, routerStats, projectsWithDescriptions, setProjectDescription } from './inbox.ts';
+import { addThought, editThought, act, route, listInbox, routerStats, projectsWithDescriptions, setProjectDescription, releaseHeld } from './inbox.ts';
 import { eventsSince, lastEventId, subscribe, taskEvents } from './events.ts';
 import { listIdeas, createIdea, updateIdea, ideaToTask, addIdeaProject, checkReminders, mergeIdea, addToIdea, deleteIdea, GENERAL } from './ideas.ts';
 import { openTerminal, listTerminals, closeTerminal, screenText, attachViewer } from './terminal.ts';
@@ -191,6 +191,8 @@ export function makeServer(token: string) {
         return 'error' in r ? send(res, r.status, { error: r.error }) : send(res, 200, r);
       }
       if (req.method === 'GET' && url.pathname === '/api/voice') return send(res, 200, { gemini_key: !!geminiKey() });
+      const rh = url.pathname.match(/^\/api\/inbox\/([0-9a-f]{8})\/release$/);
+      if (req.method === 'POST' && rh) return send(res, 200, { item: await releaseHeld(rh[1]) });
       const im = url.pathname.match(/^\/api\/inbox\/([0-9a-f]{8})\/(act|route|transcribe|edit)$/);
       if (req.method === 'POST' && im) {
         if (im[2] === 'route') { void route(im[1]); return send(res, 200, { ok: true }); }

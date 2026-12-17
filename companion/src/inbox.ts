@@ -179,22 +179,42 @@ export async function route(id: string) {
     update(id, { status: 'new', text, ...(clean && clean_text?.trim() ? { clean: text } : {}), ...(fixed ? { transcript: item.text } : {}), suggestion: JSON.stringify(s), cost_usd: (item.cost_usd ?? 0) + (res.total_cost_usd ?? 0) });   // adds to transcription
     // A note is filed straight away, with DevOS's guess of project and urgency (marked as guessed; the developer can change
     // both later). A repeat of an open note is filed on its own and linked, so the developer can merge it or keep both.
-    if (s.decision === 'idea' && !item.hold) {   // held (the + sheet): the developer picks from the buttons instead
-      const it = get(id)!;
-      const note = createIdea({ project: s.project, text: it.text, title: s.title, transcript: it.transcript && it.transcript !== it.text ? it.transcript : null,
-        urgency: ['today', 'week', 'month', 'someday'].includes(String(s.urgency)) ? s.urgency : 'month', inbox_id: id,
-        by: { project: 'ai', urgency: 'ai' }, similar_to: s.duplicate_of || null, kind: (out as any).kind ?? null });
-      update(id, { status: 'filed', idea_id: note.id });
-      // The note's conversation: the one already started ("Ask Claude"), or an answer now if the note asks something.
-      const chat = await import('./chat.ts');
-      const cid = get(id)!.chat_id;
-      if (cid) chat.attachChat(cid, note.id);
-      else if (answerNow && !s.duplicate_of) chat.askNote(note.id);
-    }
+    if (s.decision === 'idea' && !item.hold) await fileNote(id);   // held (the + sheet): the developer picks from the buttons instead
   } catch (e) {
     update(id, { status: 'new', error: `Couldn't sort this automatically: ${(e as Error).message}`.slice(0, 300) });
   }
 }
+
+/** File a sorted thought as a note, with DevOS's guess of project and urgency (marked as guessed; the developer can
+ *  change both later). A repeat of an open note is filed on its own and linked, so they can merge it or keep both. */
+async function fileNote(id: string) {
+  const it = get(id); if (!it || it.status !== 'new' || !it.suggestion) return;
+  const s = JSON.parse(it.suggestion) as Suggestion & { kind?: string; answer_now?: boolean };
+  if (s.decision !== 'idea') return;
+  const note = createIdea({ project: s.project, text: it.text, title: s.title, transcript: it.transcript && it.transcript !== it.text ? it.transcript : null,
+    urgency: ['today', 'week', 'month', 'someday'].includes(String(s.urgency)) ? s.urgency : 'month', inbox_id: id,
+    by: { project: 'ai', urgency: 'ai' }, similar_to: s.duplicate_of || null, kind: s.kind ?? null });
+  update(id, { status: 'filed', idea_id: note.id });
+  // The note's conversation: the one already started ("Ask Claude"), or an answer now if the note asks something.
+  const chat = await import('./chat.ts');
+  const cid = get(id)!.chat_id;
+  if (cid) chat.attachChat(cid, note.id);
+  else if (s.answer_now && !s.duplicate_of) chat.askNote(note.id);
+}
+
+/** A memo held in the + sheet that was left without a choice: it's filed like any other (2026-12-17: it waited in
+ *  "Needs a decision" for good). Called when the sheet closes, and for any held more than 15 minutes. */
+export async function releaseHeld(id: string) {
+  const it = get(id); if (!it || !it.hold) return it;
+  update(id, { hold: 0 } as any);
+  await fileNote(id);
+  return get(id);
+}
+setInterval(() => {
+  const old = new Date(Date.now() - 15 * 60_000).toISOString();
+  for (const r of db.prepare("select id from inbox where hold = 1 and status = 'new' and suggestion is not null and created_at < ?").all(old) as { id: string }[])
+    void releaseHeld(r.id).catch(() => {});
+}, 5 * 60_000).unref();
 
 export function addThought(text: string, source: 'typed' | 'voice' = 'typed', ask = false, hold = false): InboxItem {
   const t = text.trim(); if (!t) throw new Error('empty thought'); if (t.length > 4000) throw new Error('thought too long');

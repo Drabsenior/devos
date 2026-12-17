@@ -58,6 +58,7 @@ class _ComposeState extends State<_Compose> {
   LiveMemo? _live;
   /// A voice memo sent "on hold": the sheet stays open with its words and what DevOS thinks it is, until you pick.
   String? _held;
+  bool _chose = false;   // a button on the held memo was used
   DateTime? _recStart;
   Timer? _tick;
 
@@ -79,6 +80,9 @@ class _ComposeState extends State<_Compose> {
     _rec.dispose();
     // Closed while recording (Back, a swipe): what was said is kept and sent, as if Stop. Only Cancel throws it away.
     _live?.stop().catchError((_) => null);
+    // Closed with a held memo and no choice made: it's filed as a note (with a chat if it asks something), not left
+    // waiting in "Needs a decision".
+    if (_held != null && !_chose) widget.store.releaseThought(_held!).catchError((_) {});
     _text.dispose();
     _focus.dispose();
     super.dispose();
@@ -211,6 +215,7 @@ class _ComposeState extends State<_Compose> {
 
   /// Act on the held memo: start or continue a task, chat about it, keep it as a note, or throw it away.
   Future<void> _act(Json choice) async {
+    _chose = true;
     final store = widget.store;
     final nav = Navigator.of(context);
     final m = ScaffoldMessenger.of(context);
@@ -230,6 +235,7 @@ class _ComposeState extends State<_Compose> {
         case 'idea':
           final iid = item['idea_id'] as String?;
           m.showSnackBar(SnackBar(
+            persist: false,   // with a button, a snack bar would otherwise stay until swiped (2026-12-17)
             content: const Text('Kept as a note'),
             action: iid == null ? null : SnackBarAction(label: 'Open', onPressed: () => nav.push(MaterialPageRoute(builder: (_) => NoteScreen(store: store, ideaId: iid)))),
           ));
@@ -347,6 +353,7 @@ class _ComposeState extends State<_Compose> {
     final store = widget.store;
     nav.pop();
     m.showSnackBar(SnackBar(
+      persist: false,
       content: Text(msg),
       duration: const Duration(seconds: 6),
       action: chat == null

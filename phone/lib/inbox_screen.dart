@@ -10,7 +10,7 @@ import 'live_memo.dart' show kRecordService;
 
 import 'ideas_screen.dart';
 import 'screens.dart';
-import 'note_screen.dart' show showNote;
+import 'note_screen.dart' show showNote, NoteScreen;
 import 'busy.dart';
 import 'store.dart';
 
@@ -389,6 +389,17 @@ class _ThoughtCardState extends State<ThoughtCard> {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   ..._primary(s),
+                  // Talk it through first: say what it's really about (the project, what you meant), then decide.
+                  BusyButton.tonal(
+                    icon: Icons.forum_outlined,
+                    onPressed: () async {
+                      final nav = Navigator.of(context);
+                      if (!await _act({'action': 'chat'})) return;
+                      final iid = widget.store.inbox[widget.item['id']]?['idea_id'] as String?;
+                      if (iid != null) nav.push(MaterialPageRoute(builder: (_) => NoteScreen(store: widget.store, ideaId: iid)));
+                    },
+                    label: const Text('Chat'),
+                  ),
                   if (s['decision'] != 'idea')
                     BusyButton.text(
                       onPressed: () => _act({'action': 'idea', 'project': _noteProject(s)}),

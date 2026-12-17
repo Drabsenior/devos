@@ -516,6 +516,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> actOnThought(String id, Json choice) async => _upsertInbox(await _post('/api/inbox/$id/act', choice));
   Future<void> resortThought(String id) => _post('/api/inbox/$id/route');
   Future<void> retranscribe(String id) => _post('/api/inbox/$id/transcribe');
+  /// A memo held in the + sheet, closed without a choice: file it like any other.
+  Future<void> releaseThought(String id) => _post('/api/inbox/$id/release');
   Future<void> editThought(String id, String text) async => _upsertInbox(await _post('/api/inbox/$id/edit', {'text': text}));
 
   // ---- Recordings: kept on the phone until the Mac confirms it has them. A memo is never lost to a slow upload, a

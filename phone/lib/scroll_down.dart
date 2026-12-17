@@ -54,10 +54,13 @@ class _ScrollDownState extends State<ScrollDown> {
                 child: FloatingActionButton.small(
                   heroTag: null,
                   tooltip: 'To the bottom',
-                  onPressed: () {
+                  // A long list learns its length as it goes: keep going until the end is really reached.
+                  onPressed: () async {
                     final c = widget.controller;
-                    if (!c.hasClients) return;
-                    c.animateTo(c.position.maxScrollExtent, duration: const Duration(milliseconds: 450), curve: Curves.easeOutCubic);
+                    for (var i = 0; i < 6 && c.hasClients; i++) {
+                      await c.animateTo(c.position.maxScrollExtent, duration: Duration(milliseconds: i == 0 ? 450 : 200), curve: Curves.easeOutCubic);
+                      if (!c.hasClients || c.position.maxScrollExtent - c.position.pixels < 4) break;
+                    }
                   },
                   child: const Icon(Icons.keyboard_double_arrow_down_rounded),
                 ),

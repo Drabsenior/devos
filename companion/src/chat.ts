@@ -11,9 +11,9 @@
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { randomBytes } from 'node:crypto';
 import { CLAUDE_BIN, DATA, PROJECTS_DIR, agentEnv } from './config.ts';
-import { realpathSync } from 'node:fs';
+import { realpathSync, existsSync } from 'node:fs';
 import { isAbsolute, resolve, relative } from 'node:path';
-import { db, now } from './db.ts';
+import { db, now, getTask } from './db.ts';
 import { emit, flash } from './events.ts';
 import { GENERAL, createIdea, listIdeas, getIdea, linkChat, touchIdea, addToIdea, hasCode } from './ideas.ts';
 import { projectsWithDescriptions } from './inbox.ts';
@@ -167,7 +167,7 @@ function activityContext(a: NonNullable<ReturnType<typeof getActivity>>) {
 This conversation is about an activity from ${a.source_name} (${a.type ?? 'activity'}${a.assigned_by ? `, assigned by ${a.assigned_by}` : ''}${a.deadline ? `, due ${a.deadline.slice(0, 10)}` : ''}):
 "${a.title}"
 ${a.description}${a.notes ? `\n\nNotes on it in ${a.source_name}:\n${a.notes}` : ''}
-${r ? `\nAn assessment of the code found (read-only, before this conversation):
+${a.task_id ? (() => { const t = getTask(a.task_id!); return t ? `\nA build of it ran (task ${t.id}, ${t.status}${t.branch ? `, branch ${t.branch}` : ''}). ${t.status === 'merged' ? 'It is merged into the project.' : 'Its changes are on its own branch, not in the main folder until the developer merges: your working folder here is that build\'s copy, so what you read includes its changes. `git diff` against the base shows what it changed.'}${t.result ? `\nIts summary: ${t.result.slice(0, 1500)}` : ''}\n` : ''; })() : ''}${r ? `\nAn assessment of the code found (read-only, before this conversation):
 - Built: ${r.built}; effort: ${r.effort}
 - Today: ${r.state}${r.wrong ? `\n- Likely wrong: ${r.wrong}` : ''}
 - How: ${r.fix}` : '\nIt hasn\'t been assessed yet.'}
@@ -252,8 +252,13 @@ export function codeGuard(root: string) {
 
 async function answer(c: Chat, reply: Msg, code = false) {
   // The sandbox copy, or the real folder the developer linked to this project (read-only here, same fence).
+  // An activity with a build not merged yet: the chat reads the build's own copy (its branch), so "is it built? tested?"
+  // is answered from the changes, not from the main folder that doesn't have them yet (2026-12-17).
+  const act = c.activity_id ? getActivity(c.activity_id) : undefined;
+  const build = act?.task_id ? getTask(act.task_id) : undefined;
+  const buildDir = build?.worktree && !['merged', 'discarded'].includes(build.status) && existsSync(build.worktree) ? build.worktree : null;
   const root = code && c.project && c.project !== GENERAL
-    ? (repoDir(c.project) ?? linkedFolder(c.project)) : null;
+    ? (buildDir ?? repoDir(c.project) ?? linkedFolder(c.project)) : null;
   const looked = new Set<string>(); let doing = '';   // what it read, searched and checked, for the phone
   const past = messages(c.id).filter(m => m.id !== reply.id && m.status === 'done').slice(-HISTORY);
   const last = past.pop()!;

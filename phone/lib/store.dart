@@ -61,6 +61,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   final Map<String, Json> chats = {};              // quick chats with Claude, by id
   final Map<String, List<Json>> chatMessages = {}; // their messages, oldest first (loaded when a chat is opened)
   int lastId = 0;
+  final _seenIds = <int>{};   // ids applied lately (a LinkedHashSet: oldest first)
 
   /// The Mac's power, keep-awake, away mode and network (from `mac` events).
   Json? mac;
@@ -162,6 +163,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     usage = null;
     mac = null;
     lastId = 0;
+    _seenIds.clear();
     lostSince = null;
   }
 
@@ -282,9 +284,12 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     // Stored events have an id: skip ones already seen (a replay overlaps live events). Passing ones (id 0: which Claude
     // Code sessions are open, and what they're doing) aren't stored or replayed: always apply them. (2026-12-16: they
     // were all dropped here, so a session's spinner only changed when the phone reconnected.)
+    // Skip only events already applied: they can arrive out of order (2026-12-17: a notification raised while sending a
+    // permission request went out first, and the request, numbered lower, was dropped as "already seen").
     if (id != 0) {
-      if (id <= lastId) return;
-      lastId = id;
+      if (!_seenIds.add(id)) return;
+      if (_seenIds.length > 5000) _seenIds.remove(_seenIds.first);
+      if (id > lastId) lastId = id;
     }
     final data = e['data'];
     final taskId = e['task_id'] as String?;

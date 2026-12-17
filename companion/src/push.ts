@@ -56,7 +56,9 @@ export async function notify(title: string, body: string, data: Record<string, s
   const sound: Sound = loud === true ? 'loud' : loud === false ? 'quiet' : loud;
   const at = now();
   const id = Number(db.prepare('insert into notices (title, body, data, sound, at) values (?, ?, ?, ?, ?)').run(title, body, JSON.stringify(data), sound, at).lastInsertRowid);
-  emit(null, 'notice', { id, title, body, data, sound, at });
+  // After the event that caused it has gone out (emit runs listeners in turn: sent from inside one, this would reach the
+  // phone first, numbered higher).
+  setImmediate(() => emit(null, 'notice', { id, title, body, data, sound, at }));
   const sa = account(); if (!sa) return 0;
   const tokens = db.prepare('select token from push_tokens').all() as { token: string }[];
   if (!tokens.length) return 0;

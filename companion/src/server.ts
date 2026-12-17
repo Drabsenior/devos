@@ -219,7 +219,9 @@ export function makeServer(token: string) {
       if (req.method === 'GET' && url.pathname === '/api/activities') return send(res, 200, { activities: listActivities(url.searchParams.get('project') ?? undefined), sources: listSources() });
       if (req.method === 'POST' && url.pathname === '/api/activities/bulk') { const b = await body(req);
         return send(res, 200, { results: await bulk((b.ids as string[] ?? []).map(String), String(b.action ?? ''), b.on !== false) }); }
-      const am = url.pathname.match(/^\/api\/activities\/([a-z0-9-]+:[0-9a-zA-Z-]+)(?:\/(assess|build|background|done|crm-done|say))?$/);
+      // An activity's id has a colon (source:id), which the phone sends encoded (%3A): match on the decoded path.
+      let apath = url.pathname; try { apath = decodeURIComponent(apath); } catch {}
+      const am = apath.match(/^\/api\/activities\/([a-z0-9-]+:[0-9a-zA-Z-]+)(?:\/(assess|build|background|done|crm-done|say))?$/);
       if (am && req.method === 'GET' && !am[2]) { const a = getActivity(am[1]); return a ? send(res, 200, { activity: a }) : send(res, 404, { error: 'no such activity' }); }
       if (am && req.method === 'POST' && am[2]) {
         const b = await body(req); const id = am[1];

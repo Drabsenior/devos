@@ -76,7 +76,7 @@ export function addVoiceMemo(audio: Buffer, ext: string, ask = false, clientId: 
   if (clientId) {   // the phone retries until it hears back: the same recording arriving twice is one memo
     const seen = db.prepare('select * from inbox where client_id = ?').get(clientId) as { id: string; audio: string | null; status: string } | undefined;
     // A memo streamed live whose stream broke: the phone sends the whole recording, which takes over that item.
-    if (seen && seen.status === 'recording' && !seen.audio && MIME[ext] && audio.length >= 1000) {
+    if (seen && (seen.status === 'recording' || seen.status === 'new') && !seen.audio && MIME[ext] && audio.length >= 1000) {
       dropLive(seen.id);
       writeFileSync(`${AUDIO_DIR}${seen.id}.${ext}`, audio, { mode: 0o600 });
       set(seen.id, { audio: `${seen.id}.${ext}`, text: '' });

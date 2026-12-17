@@ -9,6 +9,7 @@ import 'activities_screen.dart';
 import 'ideas_screen.dart';
 import 'screens.dart';
 import 'store.dart';
+import 'swipe.dart';
 import 'usage_screen.dart';
 import 'work_screen.dart';
 
@@ -120,14 +121,12 @@ class _NoticesScreenState extends State<NoticesScreen> {
                       itemBuilder: (context, i) {
                         final n = list[i];
                         final fresh = (n['id'] as int) > _seenBefore;
-                        // Swipe either way to remove it.
-                        return Dismissible(
+                        // Swipe left to remove it (no question: a notification is a copy of what happened).
+                        return SwipeToDelete(
                           key: ValueKey('notice-${n['id']}'),
-                          background: Container(color: theme.colorScheme.errorContainer, alignment: Alignment.centerLeft,
-                              padding: const EdgeInsets.symmetric(horizontal: 24), child: Icon(Icons.delete_outline, color: theme.colorScheme.onErrorContainer)),
-                          secondaryBackground: Container(color: theme.colorScheme.errorContainer, alignment: Alignment.centerRight,
-                              padding: const EdgeInsets.symmetric(horizontal: 24), child: Icon(Icons.delete_outline, color: theme.colorScheme.onErrorContainer)),
-                          onDismissed: (_) => widget.store.removeNotice(n['id'] as int).catchError((_) {}),
+                          radius: 0,
+                          label: 'Remove',
+                          onDelete: () => widget.store.removeNotice(n['id'] as int).catchError((_) {}),
                           child: ListTile(
                           leading: CircleAvatar(
                             backgroundColor: fresh ? theme.colorScheme.primaryContainer : theme.colorScheme.surfaceContainerHighest,

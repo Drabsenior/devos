@@ -666,6 +666,19 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       _upsertIdea(await _post('/api/ideas', {'project': project, 'text': text, 'urgency': urgency}));
   /// `changes`: any of urgency, status, project, title, text, snooze_days.
   Future<Json> updateIdea(String id, Json changes) async => _upsertIdea(await _post('/api/ideas/$id', changes));
+  /// Delete a note for good (and its conversation). Gone here at once; put back if the Mac refuses.
+  Future<void> deleteIdea(String id) async {
+    final old = ideas.remove(id);
+    notifyListeners();
+    try {
+      await _post('/api/ideas/$id/delete');
+    } catch (e) {
+      if (old != null) ideas[id] = old;
+      notifyListeners();
+      rethrow;
+    }
+  }
+
   Future<void> mergeIdea(String id, String into) async {
     _upsertIdea(await _post('/api/ideas/$id/merge', {'into': into}));
     ideas.remove(id);

@@ -142,6 +142,8 @@ setInterval(() => {
     if (l.ended || Date.now() - l.last < STALE_MS) continue;
     lives.delete(l.id);
     const st = (db.prepare('select status from inbox where id = ?').get(l.id) as { status: string } | undefined)?.status;
-    if (st === 'recording') set(l.id, { status: 'recording', error: 'The recording stopped arriving. Your phone sends the whole memo when it reconnects.' });
+    // Shown as a failed memo (Dismiss), not "turning speech into text" forever; the whole recording, if the phone still
+    // has it, takes the item over when it arrives (addVoiceMemo).
+    if (st === 'recording') set(l.id, { status: 'new', error: "This memo didn't fully arrive. If your phone still has it, it's sent when the Mac answers; otherwise dismiss it." });
   }
 }, 30_000).unref();

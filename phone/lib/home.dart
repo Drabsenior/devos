@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'autorun_screen.dart';
 import 'compose.dart';
 import 'ideas_screen.dart'
-    show NotesScreen, NoteTile, ProjectsListScreen, noteRank, projectLabel;
+    show NotesScreen, NoteTile, ProjectsListScreen, noteRank, projectLabel, swipeNote;
 import 'note_screen.dart' show showNote;
 import 'prompts_screen.dart';
 import 'screens.dart';
@@ -214,12 +214,15 @@ class HomeScreen extends StatelessWidget {
                 onTap: () => go(NotesScreen(store: store)),
               ),
             for (final i in dueNotes)
-              Card(
-                margin: const EdgeInsets.only(bottom: 8),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: NoteTile(store: store, idea: i, showProject: true),
-                ),
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: swipeNote(context, store, i, radius: 20, Card(
+                  margin: EdgeInsets.zero,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: NoteTile(store: store, idea: i, showProject: true, swipe: false),
+                  ),
+                )),
               ),
             ..._active(context, store),
             if (store.work.isNotEmpty) ...[

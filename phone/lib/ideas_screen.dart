@@ -6,6 +6,7 @@ import 'compose.dart' show AddFab;
 import 'inbox_screen.dart' show ThoughtCard, showError;
 import 'screens.dart';
 import 'store.dart';
+import 'swipe.dart';
 
 /// Notes (milestone 6; "ideas" in the code and API): type or talk one at the bottom and keep going. DevOS files it
 /// under a project and guesses how urgent it is (marked "guessed" until you change it). Notes are grouped by project
@@ -281,18 +282,57 @@ class _ProjectNotesScreenState extends State<ProjectNotesScreen> {
       );
 }
 
+/// A note row (or a card holding one) that deletes the note on a swipe left, after asking: a note can matter.
+Widget swipeNote(BuildContext context, Store store, Json idea, Widget child, {double radius = 16}) => SwipeToDelete(
+      key: ValueKey('note-${idea['id']}'),
+      radius: radius,
+      confirm: () async {
+        final replies = (idea['replies'] as num?)?.toInt() ?? 0;
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Delete this note?'),
+            content: Text('"${idea['title']}"'
+                '${replies > 0 ? ' and its conversation ($replies ${replies == 1 ? 'reply' : 'replies'})' : ''} will be deleted for good.'
+                '${idea['status'] == 'building' ? ' The task started from it stays.' : ''}'),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Keep it')),
+              FilledButton(
+                style: FilledButton.styleFrom(backgroundColor: Theme.of(ctx).colorScheme.error, foregroundColor: Theme.of(ctx).colorScheme.onError),
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Delete'),
+              ),
+            ],
+          ),
+        );
+        return ok == true;
+      },
+      onDelete: () async {
+        final m = ScaffoldMessenger.of(context);
+        try {
+          await store.deleteIdea(idea['id'] as String);
+          m.showSnackBar(const SnackBar(content: Text('Note deleted'), duration: Duration(seconds: 3)));
+        } catch (e) {
+          m.showSnackBar(SnackBar(content: Text('Couldn\'t delete it: ${'$e'.replaceFirst('Exception: ', '')}')));
+        }
+      },
+      child: child,
+    );
+
 class NoteTile extends StatelessWidget {
-  const NoteTile({super.key, required this.store, required this.idea, this.showProject = false});
+  const NoteTile({super.key, required this.store, required this.idea, this.showProject = false, this.swipe = true});
   final Store store;
   final Json idea;
   final bool showProject;
+  /// Swipe left to delete it (off when the row sits in a card that swipes as a whole: see [swipeNote]).
+  final bool swipe;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final u = idea['urgency'] as String?;
     final status = idea['status'] as String;
-    return Semantics(
+    final tile = Semantics(
       container: true,
       child: ListTile(
         // its own item for screen readers, not merged into the project card
@@ -325,6 +365,7 @@ class NoteTile extends StatelessWidget {
         onTap: () => showNote(context, store, idea['id'] as String),
       ),
     );
+    return swipe ? swipeNote(context, store, idea, tile) : tile;
   }
 }
 

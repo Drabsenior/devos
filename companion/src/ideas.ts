@@ -167,6 +167,18 @@ export function mergeIdea(id: string, into: string) {
   return merged;
 }
 
+/** Delete a note for good (the phone's swipe, after asking): its conversation goes with it, and the memo or message it
+ *  was filed from is hidden so it doesn't come back. A task already started from it stays. */
+export function deleteIdea(id: string) {
+  const i = getRow(id); if (!i) throw new Error('no such note');
+  const chat = (i as any).chat_id as string | null;
+  if (chat) { db.prepare('delete from chat_messages where chat_id = ?').run(chat); db.prepare('delete from chats where id = ?').run(chat); emit(null, 'chat_deleted', { id: chat }); }
+  db.prepare("update inbox set status = 'dismissed', updated_at = ? where idea_id = ?").run(now(), id);
+  db.prepare('delete from ideas where id = ?').run(id);
+  db.prepare('update ideas set similar_to = null where similar_to = ?').run(id);
+  emit(null, 'idea_removed', { id });
+}
+
 /** Start building an idea now (projects with code only): it becomes a task, and the idea shows "building". */
 /** `auto`: queue it in the "run before usage resets" list (the developer's explicit choice; notes never run by themselves). */
 export function ideaToTask(id: string, queue = false, auto = false, when: 'leftover' | 'reset' = 'leftover') {

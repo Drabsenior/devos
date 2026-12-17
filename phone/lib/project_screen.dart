@@ -2,7 +2,7 @@
 // stand. Finished and dropped things are folded away.
 import 'package:flutter/material.dart';
 
-import 'ideas_screen.dart' show NoteTile, noteRank, projectLabel, statusLabels, general;
+import 'ideas_screen.dart' show NoteTile, noteRank, projectLabel, statusLabels, general, swipeNote;
 import 'screens.dart' as s show TaskScreen, statusLabel, taskStatusIcon, newTask, ConnectionChip;
 import 'activities_screen.dart';
 import 'store.dart';
@@ -50,9 +50,12 @@ class ProjectScreen extends StatelessWidget {
                   onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => s.TaskScreen(store: store, taskId: t['id'] as String))),
                 ),
               );
-          Widget note(Json i) => Card(
-                margin: const EdgeInsets.only(bottom: 8),
-                child: Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: NoteTile(store: store, idea: i)),
+          Widget note(Json i) => Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: swipeNote(context, store, i, radius: 20, Card(
+                  margin: EdgeInsets.zero,
+                  child: Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: NoteTile(store: store, idea: i, swipe: false)),
+                )),
               );
           Widget folded(String title, List<Widget> children) => children.isEmpty
               ? const SizedBox.shrink()

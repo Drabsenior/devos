@@ -23,7 +23,7 @@ import { startLive, addPcm, endLive } from './voicelive.ts';
 import { usageStatus, poll as pollUsage, setNotifySettings } from './usage.ts';
 import { addThought, editThought, act, route, listInbox, routerStats, projectsWithDescriptions, setProjectDescription } from './inbox.ts';
 import { eventsSince, lastEventId, subscribe, taskEvents } from './events.ts';
-import { listIdeas, createIdea, updateIdea, ideaToTask, addIdeaProject, checkReminders, mergeIdea, addToIdea, GENERAL } from './ideas.ts';
+import { listIdeas, createIdea, updateIdea, ideaToTask, addIdeaProject, checkReminders, mergeIdea, addToIdea, deleteIdea, GENERAL } from './ideas.ts';
 import { openTerminal, listTerminals, closeTerminal, screenText, attachViewer } from './terminal.ts';
 import { readFileSync } from 'node:fs';
 
@@ -93,7 +93,8 @@ export function makeServer(token: string) {
         if (cid) { spoken.set(cid, out); setTimeout(() => spoken.delete(cid), 3_600_000).unref(); }
         return send(res, 200, out);
       }
-      const dm = url.pathname.match(/^\/api\/ideas\/([0-9a-f]{8})(\/task|\/merge)?$/);
+      const dm = url.pathname.match(/^\/api\/ideas\/([0-9a-f]{8})(\/task|\/merge|\/delete)?$/);
+      if (dm && req.method === 'POST' && dm[2] === '/delete') { deleteIdea(dm[1]); return send(res, 200, { ok: true }); }
       if (dm && req.method === 'POST' && dm[2] === '/merge') { const b = await body(req); return send(res, 200, { idea: mergeIdea(dm[1], String(b.into ?? '')) }); }
       if (dm && req.method === 'POST' && dm[2]) { const b = await body(req); return send(res, 200, ideaToTask(dm[1], !!b.queue, !!b.auto, b.when === 'reset' ? 'reset' : 'leftover')); }
       if (req.method === 'POST' && url.pathname === '/api/transcribe') {   // words only: a spoken task goes into the field for you to check

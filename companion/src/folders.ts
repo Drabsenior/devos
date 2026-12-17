@@ -87,10 +87,21 @@ export const linkedShort = (project: string) => { const f = linkedFolder(project
 // without asking. Risky commands, secrets, and writes outside the task's own copy still ask; pushing, deploying and
 // publishing are still refused. Off by default.
 if (!new Set((db.prepare('pragma table_info(projects)').all() as { name: string }[]).map(c => c.name)).has('bypass')) db.exec('alter table projects add column bypass integer not null default 0');
-export const bypassOn = (project: string) => !!(db.prepare('select bypass from projects where name = ?').get(project) as { bypass: number } | undefined)?.bypass;
+// The developer wants it for every project (2026-12-18): "bypass_all" makes it the default, projects linked later
+// included. A project's own switch still wins: 1 = on, 2 = turned off for that project, 0 = the default.
+const bypassAll = () => (db.prepare("select value from settings where key = 'bypass_all'").get() as { value: string } | undefined)?.value === '1';
+export const bypassOn = (project: string) => {
+  const v = (db.prepare('select bypass from projects where name = ?').get(project) as { bypass: number } | undefined)?.bypass ?? 0;
+  return v === 1 || (v === 0 && bypassAll());
+};
 export function setBypass(project: string, on: boolean) {
-  const r = db.prepare('update projects set bypass = ? where name = ?').run(on ? 1 : 0, project);
-  if (!r.changes) db.prepare("insert into projects (name, description, updated_at, kind, bypass) values (?, '', ?, 'repo', ?)").run(project, new Date().toISOString(), on ? 1 : 0);
+  const r = db.prepare('update projects set bypass = ? where name = ?').run(on ? 1 : 2, project);
+  if (!r.changes) db.prepare("insert into projects (name, description, updated_at, kind, bypass) values (?, '', ?, 'repo', ?)").run(project, new Date().toISOString(), on ? 1 : 2);
+}
+export function setBypassAll(on: boolean) {
+  db.exec('create table if not exists settings (key text primary key, value text not null)');
+  db.prepare("insert into settings (key, value) values ('bypass_all', ?) on conflict(key) do update set value = excluded.value").run(on ? '1' : '0');
+  db.prepare('update projects set bypass = 0').run();   // every project back to the default
 }
 
 // "Builds get your .env" per project (asked 2026-12-18): a copy of the project's .env files goes into each build's

@@ -5,7 +5,7 @@ const root = process.argv[2]; if (!root) throw new Error('scratch dir required')
 rmSync(root, { recursive: true, force: true }); process.env.DEVOS_DATA = `${root}/data/`;
 const { db, now } = await import('../src/db.ts');
 const { dontAsk } = await import('../src/agent.ts');
-const { setBypass, bypassOn } = await import('../src/folders.ts');
+const { setBypass, bypassOn, setBypassAll } = await import('../src/folders.ts');
 const results: string[] = [];
 const check = (name: string, ok: boolean, detail = '') => results.push(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` (${detail})` : ''}`);
 
@@ -32,6 +32,11 @@ check('writing in the real project folder still asks', await decide('Write', { f
 check('a web search runs', await decide('WebSearch', { query: 'x' }) === 'allow');
 setBypass('demo', false);
 check('turned off again', !bypassOn('demo'));
+setBypassAll(true);
+check('"all projects" makes it the default', bypassOn('demo') && bypassOn('linked-later'));
+setBypass('demo', false);
+check("…and a project's own switch still turns it off", !bypassOn('demo') && bypassOn('linked-later'));
+setBypassAll(false);
 
 console.log(results.join('\n'));
 const failed = results.filter(x => x.startsWith('FAIL')).length;

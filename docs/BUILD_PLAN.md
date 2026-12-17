@@ -348,3 +348,5 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   copy (mode 600, kept out of commits through git's exclude), so scripts and tests connect like the developer's own
   runs. Claude still can't open them (the secrets guard). The build is told the data is real: reads and dry runs only,
   explicit go-ahead before writes, messages or charges (an instruction, not a lock). Since 2026-12-18 it is the default for every project (`env_all`), a project's own switch still turning it off. Tested: `scripts/env-test.ts` (9/9).
+- **"Don't ask" is the default for every project too** (2026-12-18, `bypass_all`), each project able to turn it off.
+  Tested: `scripts/bypass-test.ts` (14/14).

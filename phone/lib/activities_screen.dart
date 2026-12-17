@@ -1,13 +1,15 @@
 // Activities from other systems (the ingestor, asked 2026-12-16): CutCRM's activities assigned to you, in the project
 // they belong to. Each is assessed against the code (built? what's wrong? how to fix?), sorted by priority and
 // deadline. Long-press to select several (or all) and assess, build, switch to the background or mark done at once.
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import 'busy.dart';
 import 'inbox_screen.dart' show CaptureBar;
 import 'note_screen.dart' show replyStyle, ChatBubble;
-import 'screens.dart' show ConnectionChip, TaskProgress, HomeButton, ChangesScreen, ApprovalCard;
+import 'screens.dart' show ConnectionChip, TaskProgress, HomeButton, ChangesScreen, ApprovalCard, TaskScreen;
 import 'store.dart';
 import 'scroll_down.dart';
 
@@ -298,7 +300,6 @@ class ActivityScreen extends StatefulWidget {
 class _ActivityScreenState extends State<ActivityScreen> {
   bool _busy = false;
   final _scroll = ScrollController();
-  final _buildKey = GlobalKey();
   int _seen = -1;
 
   Widget _sessionBar(ThemeData theme, Json a, String? taskId, List<Json> msgs, bool writing) {
@@ -307,6 +308,9 @@ class _ActivityScreenState extends State<ActivityScreen> {
     if (working) {
       final log = store.log[taskId] ?? const <Json>[];
       final last = log.lastWhere((e) => e['kind'] == 'tool' || e['kind'] == 'text', orElse: () => const {});
+      // How long the current step has run: a slow install looks alive, not stuck.
+      final since = DateTime.tryParse(log.isEmpty ? '' : '${log.last['at']}');
+      final mins = since == null ? 0 : DateTime.now().difference(since).inMinutes;
       final step = last.isEmpty
           ? ''
           : last['kind'] == 'tool'
@@ -328,11 +332,10 @@ class _ActivityScreenState extends State<ActivityScreen> {
               if (ts == 'running') const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) else const Icon(Icons.front_hand_outlined, size: 18),
               const SizedBox(width: 10),
               Expanded(child: Text(words, style: theme.textTheme.titleSmall)),
+              // The build's own page: the whole live log, its questions, a follow-up box. (Scrolling up to the card on this
+              // page did nothing: a long list doesn't build what's far off screen.)
               TextButton(
-                onPressed: () {
-                  final c = _buildKey.currentContext;
-                  if (c != null) Scrollable.ensureVisible(c, duration: const Duration(milliseconds: 450), curve: Curves.easeOutCubic);
-                },
+                onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => TaskScreen(store: store, taskId: taskId))),
                 child: const Text('Show progress'),
               ),
             ]),
@@ -340,6 +343,11 @@ class _ActivityScreenState extends State<ActivityScreen> {
               Padding(
                 padding: const EdgeInsets.only(top: 4, right: 8),
                 child: Text(step, maxLines: 2, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace')),
+              ),
+            if (ts == 'running' && mins >= 1)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text('Running for $mins min${mins >= 8 ? ' (installs and test runs can be slow)' : ''}', style: theme.textTheme.labelSmall),
               ),
             for (final ap in store.pending(taskId)) ApprovalCard(key: ValueKey('bar-approval-${ap['id']}'), store: store, approval: ap),
           ]),
@@ -365,15 +373,21 @@ class _ActivityScreenState extends State<ActivityScreen> {
   }
   Store get store => widget.store;
 
+  Timer? _tick;   // "running for N min" moves on even when the build is quiet (a long install)
+
   @override
   void initState() {
     super.initState();
+    _tick = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted) setState(() {});
+    });
     final cid = store.activities[widget.id]?['chat_id'] as String?;
     if (cid != null && (store.chatMessages[cid] ?? const []).isEmpty) store.openChat(cid).catchError((_) {});
   }
 
   @override
   void dispose() {
+    _tick?.cancel();
     _scroll.dispose();
     super.dispose();
   }
@@ -534,7 +548,7 @@ class _ActivityScreenState extends State<ActivityScreen> {
                         children: [MarkdownBody(data: r['notes'] as String, selectable: true, styleSheet: replyStyle(theme))],
                       ),
                   ],
-                  if (taskId != null) KeyedSubtree(key: _buildKey, child: TaskProgress(store: store, taskId: taskId)),
+                  if (taskId != null) TaskProgress(store: store, taskId: taskId),
                   const SizedBox(height: 12),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,

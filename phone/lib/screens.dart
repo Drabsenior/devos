@@ -564,8 +564,9 @@ class _Entry extends StatelessWidget {
               ? '⏸ Stopped by your session limit. It continues by itself when the session resets.'
               : "⏸ Couldn't resume after ${d['failures']} tries. Tap Resume once the Mac is online.",
           style: const TextStyle(color: Colors.orange, fontWeight: FontWeight.w600)),
+      // A follow-up can carry a whole conversation: its first lines here, the build has all of it.
       'resumed' => Text(d['auto'] == true ? '↻ Resumed automatically' : '↻ You: ${d['message']}',
-          style: const TextStyle(fontWeight: FontWeight.w600)),
+          maxLines: 4, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
       'stuck' => Text('⚠ No activity for ${((d['idle_s'] as num) / 60).round()} min', style: const TextStyle(color: Colors.orange)),
       'preapproved' => Text('Runs without asking: ${(d['labels'] as List).join(' · ')}',
           style: const TextStyle(fontSize: 12, color: Colors.grey)),

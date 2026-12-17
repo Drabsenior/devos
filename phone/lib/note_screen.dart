@@ -7,7 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'busy.dart';
 import 'ideas_screen.dart';
 import 'inbox_screen.dart' show CaptureBar, ThoughtCard, showError;
-import 'screens.dart' show TaskScreen, TaskProgress;
+import 'screens.dart' show TaskScreen, TaskProgress, HomeButton;
 import 'store.dart';
 
 /// Open a note: its words, its reminder, where it stands, and its conversation with Claude.
@@ -196,7 +196,7 @@ class _NoteScreenState extends State<NoteScreen> {
       final buildId = idea?['task_id'] as String?;
       _follow(msgs, buildId == null ? 0 : (store.log[buildId]?.length ?? 0) + store.pending(buildId).length + (store.tasks[buildId]?['status'] == 'running' ? 0 : 1));
       if (idea == null && item == null) {
-        return Scaffold(appBar: AppBar(), body: const Center(child: Text('This note is gone (merged or removed).')));
+        return Scaffold(appBar: AppBar(actions: const [HomeButton()]), body: const Center(child: Text('This note is gone (merged or removed).')));
       }
       final writing = msgs.isNotEmpty && msgs.last['status'] == 'writing';
       if (widget.ask && !_asked && idea != null) {
@@ -207,6 +207,7 @@ class _NoteScreenState extends State<NoteScreen> {
         appBar: AppBar(
           title: Text(idea == null ? 'Filing…' : '${projectLabel(idea['project'])}${guessed(idea, 'project')}'),
           actions: [
+            const HomeButton(),
             if (idea != null)
               PopupMenuButton<String>(
                 tooltip: 'More',

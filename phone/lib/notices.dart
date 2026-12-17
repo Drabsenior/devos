@@ -4,6 +4,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'activities_screen.dart';
 import 'busy.dart';
@@ -90,6 +91,7 @@ class _NoticesScreenState extends State<NoticesScreen> {
           final list = widget.store.notices;
           return Scaffold(
             appBar: AppBar(title: const Text('Notifications'), actions: [
+              const HomeButton(),
               if (list.isNotEmpty)
                 BusyButton.text(
                   onPressed: () async {
@@ -183,7 +185,12 @@ class _NoticePopupState extends State<NoticePopup> {
       _visible = true;
     });
     _hide?.cancel();
-    _hide = Timer(const Duration(seconds: 5), _close);
+    // A question for you (permission, a task that can't go on) stays until you tap or swipe it; others go after 7 s.
+    if (n['sound'] == 'loud') {
+      HapticFeedback.heavyImpact();
+    } else {
+      _hide = Timer(const Duration(seconds: 7), _close);
+    }
   }
 
   void _close() {
@@ -202,7 +209,7 @@ class _NoticePopupState extends State<NoticePopup> {
           curve: Curves.easeOutCubic,
           left: 12,
           right: 12,
-          top: _visible ? MediaQuery.paddingOf(context).top + 8 : -140,
+          top: _visible ? MediaQuery.paddingOf(context).top + 8 : -200,
           child: GestureDetector(
             onVerticalDragEnd: (d) => (d.primaryVelocity ?? 0) < 0 ? _close() : null,
             onTap: () {
@@ -211,22 +218,39 @@ class _NoticePopupState extends State<NoticePopup> {
               if (nav != null) openNotice(nav, widget.store, (n['data'] as Json?) ?? const {});
               widget.store.markNoticesSeen();
             },
-            child: Material(
-              elevation: 6,
-              color: theme.colorScheme.secondaryContainer,
-              borderRadius: BorderRadius.circular(20),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-                child: Row(children: [
-                  Icon(noticeIcon(n), color: theme.colorScheme.onSecondaryContainer),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(n['body'] as String,
-                        maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: theme.colorScheme.onSecondaryContainer)),
-                  ),
-                ]),
-              ),
-            ),
+            child: Builder(builder: (context) {
+              final urgent = n['sound'] == 'loud';
+              final bg = urgent ? theme.colorScheme.tertiaryContainer : theme.colorScheme.secondaryContainer;
+              final fg = urgent ? theme.colorScheme.onTertiaryContainer : theme.colorScheme.onSecondaryContainer;
+              final head = switch (n['sound']) {
+                'loud' => (n['body'] as String).contains('approval') ? 'Needs your permission' : 'Needs you',
+                'done' => 'Task update',
+                _ => 'DevOS',
+              };
+              return Material(
+                elevation: 10,
+                shadowColor: Colors.black54,
+                color: bg,
+                borderRadius: BorderRadius.circular(24),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
+                  child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    CircleAvatar(radius: 20, backgroundColor: fg.withValues(alpha: 0.12), child: Icon(noticeIcon(n), color: fg)),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text(head, style: theme.textTheme.titleMedium?.copyWith(color: fg, fontWeight: FontWeight.w700)),
+                        const SizedBox(height: 2),
+                        Text(n['body'] as String, maxLines: 3, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodyMedium?.copyWith(color: fg)),
+                        const SizedBox(height: 6),
+                        Text(urgent ? 'Tap to answer · swipe up to hide' : 'Tap to open', style: theme.textTheme.labelSmall?.copyWith(color: fg.withValues(alpha: 0.7))),
+                      ]),
+                    ),
+                    IconButton(visualDensity: VisualDensity.compact, onPressed: _close, icon: Icon(Icons.close, size: 18, color: fg)),
+                  ]),
+                ),
+              );
+            }),
           ),
         ),
     ]);

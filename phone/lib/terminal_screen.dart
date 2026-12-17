@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'busy.dart';
+import 'screens.dart' show HomeButton;
 import 'store.dart';
 
 /// Terminal fallback (ADR 0011): a shell on the Mac for fixing something by hand. The Mac keeps the screen; the
@@ -73,7 +74,7 @@ class _TerminalsScreenState extends State<TerminalsScreen> {
     final projects = widget.store.projects;
     final list = _list;
     return Scaffold(
-      appBar: AppBar(title: const Text('Terminals'), actions: [BusyIconButton(tooltip: 'Refresh', onPressed: _load, icon: const Icon(Icons.refresh))]),
+      appBar: AppBar(title: const Text('Terminals'), actions: [const HomeButton(), BusyIconButton(tooltip: 'Refresh', onPressed: _load, icon: const Icon(Icons.refresh))]),
       body: ListView(padding: const EdgeInsets.all(16), children: [
         Text('A shell on your Mac, for fixing something by hand. Agents keep running in their own task views.',
             style: Theme.of(context).textTheme.bodyMedium),

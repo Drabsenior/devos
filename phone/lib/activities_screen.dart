@@ -7,7 +7,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'busy.dart';
 import 'inbox_screen.dart' show CaptureBar;
 import 'note_screen.dart' show replyStyle, ChatBubble;
-import 'screens.dart' show ConnectionChip, TaskProgress;
+import 'screens.dart' show ConnectionChip, TaskProgress, HomeButton;
 import 'store.dart';
 
 const _built = {'yes': 'Built', 'partly': 'Partly built', 'no': 'Not built', 'unclear': 'Unclear'};
@@ -367,7 +367,7 @@ class _ActivityScreenState extends State<ActivityScreen> {
         builder: (context, _) {
           final theme = Theme.of(context);
           final a = store.activities[widget.id];
-          if (a == null) return Scaffold(appBar: AppBar(), body: const Center(child: Text('This activity is gone.')));
+          if (a == null) return Scaffold(appBar: AppBar(actions: const [HomeButton()]), body: const Center(child: Text('This activity is gone.')));
           final r = a['assessment'] as Json?;
           final small = theme.textTheme.bodySmall;
           final taskId = a['task_id'] as String?;

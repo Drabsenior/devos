@@ -7,6 +7,7 @@ import 'busy.dart';
 import 'ideas_screen.dart' show projectLabel;
 import 'live_screen.dart' show LiveSessionScreen;
 import 'note_screen.dart' show showNote;
+import 'screens.dart' show HomeButton;
 import 'prompts_screen.dart' show ago;
 import 'store.dart';
 
@@ -175,7 +176,7 @@ class _WorkScreenState extends State<WorkScreen> {
             byProject.putIfAbsent(w['project'] as String, () => []).add(w);
           }
           return Scaffold(
-            appBar: AppBar(title: const Text('Unfinished work')),
+            appBar: AppBar(title: const Text('Unfinished work'), actions: const [HomeButton()]),
             body: RefreshIndicator(
               onRefresh: _load,
               child: ListView(padding: const EdgeInsets.fromLTRB(12, 4, 12, 40), children: [

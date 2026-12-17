@@ -58,8 +58,9 @@ class ConnectionChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final (color, word) = store.live ? (Colors.green, 'live') : (store.lostSince != null ? (Colors.red, 'offline') : (Colors.amber, 'connecting'));
-    // The bell sits beside it on every page that shows the connection.
+    // The bell sits beside it on every page that shows the connection, and Home on every page but Home.
     return Row(mainAxisSize: MainAxisSize.min, children: [
+      if (Navigator.of(context).canPop()) const HomeButton(),
       NoticeBell(store: store),
       Padding(
         padding: const EdgeInsets.only(right: 4),
@@ -72,6 +73,19 @@ class ConnectionChip extends StatelessWidget {
       ),
     ]);
   }
+}
+
+/// Straight back to the dashboard, however many pages deep (Back alone can go round in circles: note → task → note).
+class HomeButton extends StatelessWidget {
+  const HomeButton({super.key});
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+        tooltip: 'Home',
+        visualDensity: VisualDensity.compact,
+        icon: const Icon(Icons.home_outlined),
+        onPressed: () => Navigator.of(context).popUntil((r) => r.isFirst),
+      );
 }
 
 void showConnection(BuildContext context, Store store) => showDialog(context: context, builder: (_) => _ConnectionDialog(store: store));
@@ -489,7 +503,7 @@ class _TaskScreenState extends State<TaskScreen> {
                 );
               }),
             ),
-            for (final a in waiting) _ApprovalCard(store: store, approval: a),
+            for (final a in waiting) ApprovalCard(key: ValueKey('approval-${a['id']}'), store: store, approval: a),
             if (t != null) _TaskActions(store: store, task: t),
           ]),
         );
@@ -558,17 +572,27 @@ class _Entry extends StatelessWidget {
   }
 }
 
-class _ApprovalCard extends StatefulWidget {
-  const _ApprovalCard({required this.store, required this.approval});
+class ApprovalCard extends StatefulWidget {
+  const ApprovalCard({super.key, required this.store, required this.approval, this.header});
   final Store store;
   final Json approval;
+  /// Above the question, e.g. which task asks (on Home).
+  final Widget? header;
 
   @override
-  State<_ApprovalCard> createState() => _ApprovalCardState();
+  State<ApprovalCard> createState() => _ApprovalCardState();
 }
 
-class _ApprovalCardState extends State<_ApprovalCard> {
+class _ApprovalCardState extends State<ApprovalCard> {
   bool _busy = false;
+
+  // A new question in the same place starts fresh (2026-12-17: after Allow, the next question reused this card with
+  // its buttons still disabled, and looked like it hadn't come).
+  @override
+  void didUpdateWidget(ApprovalCard old) {
+    super.didUpdateWidget(old);
+    if (old.approval['id'] != widget.approval['id']) _busy = false;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -581,6 +605,7 @@ class _ApprovalCardState extends State<_ApprovalCard> {
         child: Padding(
           padding: const EdgeInsets.all(12),
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            if (widget.header != null) ...[widget.header!, const SizedBox(height: 6)],
             const Text('The agent wants to:', style: TextStyle(fontWeight: FontWeight.bold)),
             const SizedBox(height: 6),
             Text(a['title'] as String, style: const TextStyle(fontFamily: 'monospace')),
@@ -646,7 +671,7 @@ class _ChangesScreenState extends State<ChangesScreen> {
   Widget build(BuildContext context) {
     final c = _c;
     return Scaffold(
-      appBar: AppBar(title: const Text('Changes'), actions: [BusyIconButton(tooltip: 'Refresh', onPressed: _load, icon: const Icon(Icons.refresh))]),
+      appBar: AppBar(title: const Text('Changes'), actions: [const HomeButton(), BusyIconButton(tooltip: 'Refresh', onPressed: _load, icon: const Icon(Icons.refresh))]),
       body: _error != null
           ? Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(_error!, textAlign: TextAlign.center)))
           : c == null
@@ -1235,7 +1260,7 @@ class _LeaveScreenState extends State<LeaveScreen> {
     final tasks = c == null ? <Json>[] : (c['tasks'] as List).cast<Json>();
     final onPower = c != null && (c['checks'] as List).cast<Json>().any((k) => k['id'] == 'power' && k['level'] == 'ok');
     return Scaffold(
-      appBar: AppBar(title: const Text('Before you leave'), actions: [BusyIconButton(tooltip: 'Refresh', onPressed: _load, icon: const Icon(Icons.refresh))]),
+      appBar: AppBar(title: const Text('Before you leave'), actions: [const HomeButton(), BusyIconButton(tooltip: 'Refresh', onPressed: _load, icon: const Icon(Icons.refresh))]),
       body: _error != null
           ? Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(_error!, textAlign: TextAlign.center)))
           : c == null
@@ -1394,7 +1419,7 @@ class TaskProgress extends StatelessWidget {
           if (entries.isEmpty && running) const Text('Starting…', style: TextStyle(color: Colors.grey)),
           for (final e in entries) _Entry(e: e),
           if (running) _workingLine(entries),
-          for (final a in store.pending(taskId)) _ApprovalCard(store: store, approval: a),
+          for (final a in store.pending(taskId)) ApprovalCard(key: ValueKey('approval-${a['id']}'), store: store, approval: a),
           if (!running) _TaskActions(store: store, task: t),
         ]),
       ),

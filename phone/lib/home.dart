@@ -30,7 +30,7 @@ class HomeScreen extends StatelessWidget {
       final tasks = store.sortedTasks;
       int count(bool Function(String) f) =>
           tasks.where((t) => f(t['status'] as String)).length;
-      final running = count((s) => s == 'running' || s == 'paused_offline');
+      final running = count((s) => s == 'running' || s == 'paused_offline' || s == 'waiting_approval');
       final review = count(
         (s) => const {'done', 'failed', 'interrupted'}.contains(s),
       );
@@ -187,14 +187,26 @@ class HomeScreen extends StatelessWidget {
                 sub: 'Kept on your phone until the Mac has it${store.voiceError == null ? '' : ' · last try: ${store.voiceError}'}',
                 onTap: () => store.flushVoice(),
               ),
+            // A task waiting for your permission needs you now: answer it right here (or open the task).
             for (final ap in approvals)
-              _DueCard(
-                icon: Icons.front_hand,
-                title: ap['title'] as String,
-                sub:
-                    '${store.tasks[ap['task_id']]?['project'] ?? ''} · waiting for Allow or Deny',
-                onTap: () => go(
-                  TaskScreen(store: store, taskId: ap['task_id'] as String),
+              ApprovalCard(
+                key: ValueKey('home-approval-${ap['id']}'),
+                store: store,
+                approval: ap,
+                header: InkWell(
+                  onTap: () => go(TaskScreen(store: store, taskId: ap['task_id'] as String)),
+                  child: Row(children: [
+                    const Icon(Icons.front_hand, size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '${store.tasks[ap['task_id']]?['project'] ?? 'A task'} needs your permission',
+                        style: theme.textTheme.titleSmall,
+                      ),
+                    ),
+                    const Text('Open'),
+                    const Icon(Icons.chevron_right, size: 18),
+                  ]),
                 ),
               ),
             for (final t in stuck)
@@ -253,7 +265,10 @@ class HomeScreen extends StatelessWidget {
     }
 
     // Only the most recent few of each kind (asked 2026-12-16): the rest are on their own pages.
-    final allRunning = store.sortedTasks.where((t) => const {'running', 'paused_offline', 'queued'}.contains(t['status'])).toList();
+    // Waiting for you first, then working, then queued.
+    final allRunning = store.sortedTasks.where((t) => const {'waiting_approval', 'running', 'paused_offline', 'queued'}.contains(t['status'])).toList()
+      ..sort((a, b) => const ['waiting_approval', 'running', 'paused_offline', 'queued'].indexOf(a['status'] as String)
+          .compareTo(const ['waiting_approval', 'running', 'paused_offline', 'queued'].indexOf(b['status'] as String)));
     final running = allRunning.take(3).toList();
     final allTalks = store.ideas.values.where((i) => i['chat_id'] != null && within(i['touched_at'], const Duration(days: 1))).toList()
       ..sort((a, b) => '${b['touched_at']}'.compareTo('${a['touched_at']}'));

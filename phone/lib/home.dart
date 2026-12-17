@@ -304,10 +304,11 @@ class HomeScreen extends StatelessWidget {
         if (shown < total) TextButton(onPressed: () => go(TasksScreen(store: store)), child: const Text('All tasks')),
       ]),
       const SizedBox(height: 8),
-      for (final l in live) LiveRow(store: store, session: l),
+      // DevOS's own tasks first (waiting for you, then working), then Claude Code sessions open on the Mac.
       for (final t in running)
         row(Icons.play_circle_outline, t['prompt'] as String, '${t['project']} · ${statusLabel(t)}',
             () => go(TaskScreen(store: store, taskId: t['id'] as String)), trailing: taskStatusIcon(t['status'] as String)),
+      for (final l in live) LiveRow(store: store, session: l),
       for (final i in talks)
         row(Icons.forum_outlined, i['title'] as String, '${projectLabel(i['project'])} · conversation · ${ago(i['touched_at'] as String?)}',
             () => showNote(context, store, i['id'] as String)),

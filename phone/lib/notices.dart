@@ -210,7 +210,14 @@ class _NoticePopupState extends State<NoticePopup> {
           left: 12,
           right: 12,
           top: _visible ? MediaQuery.paddingOf(context).top + 8 : -200,
-          child: GestureDetector(
+          child: AnimatedScale(
+            scale: _visible ? 1 : 0.85,
+            duration: const Duration(milliseconds: 420),
+            curve: Curves.easeOutBack,
+            child: AnimatedOpacity(
+            opacity: _visible ? 1 : 0,
+            duration: const Duration(milliseconds: 220),
+            child: GestureDetector(
             onVerticalDragEnd: (d) => (d.primaryVelocity ?? 0) < 0 ? _close() : null,
             onTap: () {
               _close();
@@ -220,8 +227,9 @@ class _NoticePopupState extends State<NoticePopup> {
             },
             child: Builder(builder: (context) {
               final urgent = n['sound'] == 'loud';
-              final bg = urgent ? theme.colorScheme.tertiaryContainer : theme.colorScheme.secondaryContainer;
-              final fg = urgent ? theme.colorScheme.onTertiaryContainer : theme.colorScheme.onSecondaryContainer;
+              // Solid, bright colours that stand out over any page (2026-12-17: the muted container tones looked faded).
+              final bg = urgent ? const Color(0xFFFFB300) : theme.colorScheme.primary;
+              final fg = urgent ? Colors.black : theme.colorScheme.onPrimary;
               final head = switch (n['sound']) {
                 'loud' => (n['body'] as String).contains('approval') ? 'Needs your permission' : 'Needs you',
                 'done' => 'Task update',
@@ -251,6 +259,8 @@ class _NoticePopupState extends State<NoticePopup> {
                 ),
               );
             }),
+          ),
+          ),
           ),
         ),
     ]);

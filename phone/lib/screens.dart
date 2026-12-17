@@ -1,7 +1,12 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
+import 'package:record/record.dart';
+
 import 'busy.dart';
+import 'inbox_screen.dart' show kMemoConfig;
 import 'note_screen.dart' show replyStyle;
 import 'notices.dart' show NoticeBell;
 
@@ -1012,6 +1017,46 @@ class _TaskActions extends StatefulWidget {
 class _TaskActionsState extends State<_TaskActions> {
   final _msg = TextEditingController();
   bool _busy = false;
+  // Say the follow-up instead of typing it: the words land in the box to check, then Send.
+  final _rec = AudioRecorder();
+  bool _recording = false, _hearing = false;
+
+  @override
+  void dispose() {
+    _rec.dispose();
+    _msg.dispose();
+    super.dispose();
+  }
+
+  Future<void> _mic() async {
+    final m = ScaffoldMessenger.of(context);
+    if (_recording) {
+      final path = await _rec.stop();
+      setState(() {
+        _recording = false;
+        _hearing = path != null;
+      });
+      if (path == null) return;
+      try {
+        final words = await widget.store.transcribe(path);
+        _msg.text = [_msg.text.trim(), words].where((x) => x.isNotEmpty).join(' ');
+      } catch (e) {
+        m.showSnackBar(SnackBar(content: Text(busyError(e, "Couldn't turn it into text"))));
+      } finally {
+        try {
+          File(path).deleteSync();
+        } catch (_) {}
+        if (mounted) setState(() => _hearing = false);
+      }
+      return;
+    }
+    if (!await _rec.hasPermission()) {
+      m.showSnackBar(const SnackBar(content: Text('DevOS needs the microphone. Allow it in Settings → Apps → DevOS.')));
+      return;
+    }
+    await _rec.start(kMemoConfig, path: await widget.store.recordingPath());
+    setState(() => _recording = true);
+  }
 
   Future<void> _do(Future<void> Function() f) async {
     setState(() => _busy = true);
@@ -1162,14 +1207,23 @@ class _TaskActionsState extends State<_TaskActions> {
                     maxLines: 4,
                     decoration: InputDecoration(
                       isDense: true,
-                      hintText: status == 'done' ? 'Ask for a follow-up…' : 'Resume (sends "continue")',
+                      hintText: _recording ? 'Listening… tap stop when done' : _hearing ? 'Turning it into text…'
+                          : status == 'done' ? 'Ask for a follow-up…' : 'Resume (sends "continue")',
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 4),
+                IconButton(
+                  tooltip: _recording ? 'Stop' : 'Say it',
+                  onPressed: _busy || _hearing ? null : _mic,
+                  style: _recording ? IconButton.styleFrom(backgroundColor: Theme.of(context).colorScheme.errorContainer) : null,
+                  icon: _hearing
+                      ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                      : Icon(_recording ? Icons.stop : Icons.mic_none),
+                ),
                 BusyIconButton(
                   filled: true,
-                  onPressed: _busy
+                  onPressed: _busy || _recording || _hearing
                       ? null
                       : () => _do(() async {
                             final text = _msg.text.trim();

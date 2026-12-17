@@ -183,7 +183,7 @@ class _NotesScreenState extends State<NotesScreen> {
                         Padding(
                           padding: const EdgeInsets.all(24),
                           child: Text(
-                            'No notes yet. Type one below, or tap the microphone and just talk.\n\nDevOS files each note under a project and guesses how urgent it is. You can change both later.',
+                            'No notes yet. Tap + to type one, or tap its microphone and just talk.\n\nDevOS files each note under a project and guesses how urgent it is. You can change both later.',
                             style: theme.textTheme.bodyMedium,
                             textAlign: TextAlign.center,
                           ),

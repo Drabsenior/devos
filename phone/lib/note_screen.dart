@@ -297,7 +297,7 @@ class _NoteScreenState extends State<NoteScreen> {
                         ? null
                         : idea['has_code'] == true
                         ? () => _build()
-                        : () async => showError(context, '${projectLabel(idea['project'])} has no code folder on the Mac. Move the note to the project it belongs to (menu → Move), then Build it.'),
+                        : () async => showError(context, '${projectLabel(idea['project'])} has no code folder on the Mac. Move the note to the project it belongs to (⋮ at the top → Move to another project), then Build it.'),
                     icon: Icons.play_arrow,
                     label: const Text('Build it'),
                   ),

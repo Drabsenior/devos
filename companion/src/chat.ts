@@ -139,15 +139,14 @@ How to answer:
 - Be concrete and practical. Say plainly when something is a guess.
 - End with one good question only when it would help them decide.
 - You don't change code in this chat. When they ask you to implement, fix or build something, don't refuse or explain:
-  say in one line that the "Build it" button below the chat starts it as a task in the project, then give the short plan
-  the task will follow.${styleFor(project)}
+  ${howToBuild(note, act)}${styleFor(project)}
 ${web ? `- When the answer depends on recent facts (news, new tools, releases, prices, current APIs), search the web first,
   then name your sources briefly at the end.` : ''}
 ${code ? `You can read the code of "${project}" (your working folder), read-only: Read, Grep, Glob, and git's read commands
 through Bash (log, show, status, branch incl. -r, tag, diff, ls-files). Nothing else is allowed, and nothing can be
 changed. When they ask what is built, how something works or where it is, look before answering: search, read the few
 files that matter, and name them. For "is it deployed?", check git (is it on the main branch, pushed to origin, tagged)
-and any deploy config, say what that shows and how sure you are: the code alone can't prove what is live.` : `You can't see their code in this chat. If a question needs it, say so in one line: they can turn on "Look in the code" for a project with code.`}
+and any deploy config, say what that shows and how sure you are: the code alone can't prove what is live.` : `You can't see their code in this chat. If a question needs it, say so in one line: ${howToSeeCode(note)}`}
 Now: ${new Date().toLocaleString('en-GB', { dateStyle: 'full', timeStyle: 'short' })}.
 
 Their projects:
@@ -156,6 +155,32 @@ ${recent ? `\nWhat they've been doing lately (newest first):\n${recent}\n` : ''}
 "${note.title}"
 ${note.text}` : ''}
 ${project && project !== GENERAL ? `\nOther open notes in "${project}":\n${notes || '(none)'}` : ''}${act ? activityContext(act) : ''}`;
+}
+
+// What the phone shows under this chat right now, so Claude names only buttons that are there (2026-12-17: it pointed
+// to a "Build it" button the page didn't have). Keep in step with note_screen.dart and activities_screen.dart.
+export function howToBuild(note: ReturnType<typeof getIdea>, act: ReturnType<typeof getActivity>): string {
+  const plan = 'then give the short plan the task will follow.';
+  if (act) {
+    const t = act.task_id ? getTask(act.task_id) : undefined;
+    if (!t || ['discarded'].includes(t.status)) return `say in one line that the "Build now" button on this activity (just above this conversation, under the switch "Work on it in the background") starts it, with this conversation; ${plan}`;
+    if (t.status === 'merged') return 'say in one line that this activity\'s build is already merged; for more work they can start a new task from the project page ("New task"), and give the short plan.';
+    if (['running', 'waiting_approval', 'queued', 'paused_offline'].includes(t.status)) return `say in one line that a build of this activity is already ${t.status === 'queued' ? 'queued' : 'working'}, and that the box "Ask for a follow-up…" in its card on this page sends it more to do once it's done; ${plan}`;
+    return `say in one line that the box "Ask for a follow-up…" in the build's card on this page sends the build more to do (it continues on its branch), and "Review changes" there shows what it changed; ${plan}`;
+  }
+  if (note) {
+    if (!note.has_code) return `say in one line that "${note.project}" has no code on this Mac, so it can't be built from here: they can move the note to the project with the code (the ⋮ menu at the top → "Move to another project"), then "Build it" appears below this chat; ${plan}`;
+    if (note.status === 'idea') return `say in one line that the "Build it" button just above the message box starts it as a task in "${note.project}", with this conversation (the ⋮ menu also has "Queue it" and "Run automatically"); ${plan}`;
+    if (note.status === 'building') return 'say in one line that a task is already building this note: they can open it from the note (scroll up) and send it a follow-up there; then give the short plan.';
+    return `say in one line that this note is already ${note.status}; for more work they can start a new task in "${note.project}" (project page → "New task"); ${plan}`;
+  }
+  return `say in one line that they can save your answer as a note ("Save to note" under it) and build it from the note; ${plan}`;
+}
+
+export function howToSeeCode(note: ReturnType<typeof getIdea>): string {
+  if (note && (note.has_code || (note as any).can_read)) return 'they can turn on "Look in the code" just above the message box.';
+  if (note) return `"${note.project}" has no code folder linked on this Mac: they can link it on the project's page ("Link its folder"), then "Look in the code" appears above the message box.`;
+  return 'this chat has no project with code.';
 }
 
 /** An activity's conversation: Claude starts from what was asked and what the assessment found, and the developer
@@ -175,8 +200,8 @@ ${a.task_id ? (() => { const t = getTask(a.task_id!); return t ? `\nA build of i
 The developer is here to refine this: to add detail, correct what the request means, or disagree with the assessment.
 Their word on what they want wins over the assessment and over your own reading. Check the code when it matters, then say
 plainly what changes: the scope, the approach, the files, the size of the job. Keep it short. When they've settled
-something, restate it in one line starting with "**Agreed:**" so it's clear what the build will do. The build (the
-"Build now" button on this activity) gets this whole conversation.`;
+something, restate it in one line starting with "**Agreed:**" so it's clear what the build will do. Whatever is
+built next from this activity gets this whole conversation.`;
 }
 
 function update(mid: string, f: Partial<Msg>) {

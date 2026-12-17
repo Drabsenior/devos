@@ -163,10 +163,10 @@ export function howToBuild(note: ReturnType<typeof getIdea>, act: ReturnType<typ
   const plan = 'then give the short plan the task will follow.';
   if (act) {
     const t = act.task_id ? getTask(act.task_id) : undefined;
-    if (!t || ['discarded'].includes(t.status)) return `say in one line that the "Build now" button on this activity (just above this conversation, under the switch "Work on it in the background") starts it, with this conversation; ${plan}`;
-    if (t.status === 'merged') return 'say in one line that this activity\'s build is already merged; for more work they can start a new task from the project page ("New task"), and give the short plan.';
+    if (!t || ['discarded'].includes(t.status)) return `say in one line that the "Build what we agreed" button right under this conversation starts the build with it; ${plan}`;
+    if (t.status === 'merged') return `say in one line that the last build is merged, and the "Build what we agreed" button right under this conversation starts a new build with what you settle here; ${plan}`;
     if (['running', 'waiting_approval', 'queued', 'paused_offline'].includes(t.status)) return `say in one line that a build of this activity is already ${t.status === 'queued' ? 'queued' : 'working'}, and that the box "Ask for a follow-up…" in its card on this page sends it more to do once it's done; ${plan}`;
-    return `say in one line that the box "Ask for a follow-up…" in the build's card on this page sends the build more to do (it continues on its branch), and "Review changes" there shows what it changed; ${plan}`;
+    return `say in one line that the "Build what we agreed" button right under this conversation sends what you've settled here to the build (it continues on its branch), and "Review changes" in the build's card shows what it changed; ${plan}`;
   }
   if (note) {
     if (!note.has_code) return `say in one line that "${note.project}" has no code on this Mac, so it can't be built from here: they can move the note to the project with the code (the ⋮ menu at the top → "Move to another project"), then "Build it" appears below this chat; ${plan}`;

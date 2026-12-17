@@ -1,7 +1,7 @@
 // The phone's way in: a small HTTP API plus one WebSocket for live events. Bound only to the Tailscale address
 // (or 127.0.0.1), and every request needs the token (ADR 0010). Liveness comes from heartbeats, and the phone
 // catches up from its last event id after any reconnect.
-import { listSources, upsertSource, pull, listActivities, getActivity, bulk, reassess, startBuild, setBackground, markDone, markDoneThere, activitySay } from './ingest.ts';
+import { listSources, upsertSource, pull, listActivities, getActivity, bulk, reassess, startBuild, setBackground, markDone, markDoneThere, activitySay, buildAgreed } from './ingest.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -223,11 +223,12 @@ export function makeServer(token: string) {
         return send(res, 200, { results: await bulk((b.ids as string[] ?? []).map(String), String(b.action ?? ''), b.on !== false) }); }
       // An activity's id has a colon (source:id), which the phone sends encoded (%3A): match on the decoded path.
       let apath = url.pathname; try { apath = decodeURIComponent(apath); } catch {}
-      const am = apath.match(/^\/api\/activities\/([a-z0-9-]+:[0-9a-zA-Z-]+)(?:\/(assess|build|background|done|crm-done|say))?$/);
+      const am = apath.match(/^\/api\/activities\/([a-z0-9-]+:[0-9a-zA-Z-]+)(?:\/(assess|build|build-agreed|background|done|crm-done|say))?$/);
       if (am && req.method === 'GET' && !am[2]) { const a = getActivity(am[1]); return a ? send(res, 200, { activity: a }) : send(res, 404, { error: 'no such activity' }); }
       if (am && req.method === 'POST' && am[2]) {
         const b = await body(req); const id = am[1];
         if (am[2] === 'assess') return send(res, 200, { activity: reassess(id) });
+        if (am[2] === 'build-agreed') return send(res, 200, { activity: buildAgreed(id) });
         if (am[2] === 'say') { const r = activitySay(id, String(b.text ?? '')); return send(res, 200, { ...r, activity: getActivity(id) }); }
         if (am[2] === 'build') return send(res, 200, { activity: startBuild(id, b.background === true) });
         if (am[2] === 'background') return send(res, 200, { activity: setBackground(id, b.on !== false) });

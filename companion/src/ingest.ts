@@ -11,7 +11,7 @@ import { db, now, getTask } from './db.ts';
 import { emit, subscribe } from './events.ts';
 import { linkedFolder, repoDir } from './folders.ts';
 import { codeGuard, say } from './chat.ts';
-import { startTask } from './agent.ts';
+import { startTask, resume } from './agent.ts';
 import { setAutoRun } from './autorun.ts';
 import { notify } from './push.ts';
 import { cutcrm } from './sources/cutcrm.ts';
@@ -235,6 +235,19 @@ before doing it. Run the relevant checks or tests before you finish, and end wit
   let t = startTask(a.project, prompt, background);
   if (background) t = setAutoRun(t.id, true, 'leftover');
   return save(id, { task_id: t.id, status: 'building', background: background ? 1 : a.background });
+}
+
+/** "Build what we agreed": the conversation goes to the build. With a finished build, it continues on its branch with
+ *  what was settled since (the latest word wins); with none (or a merged or discarded one), a new build starts. */
+export function buildAgreed(id: string) {
+  const a = getRow(id); if (!a) throw new Error('no such activity');
+  const t = a.task_id ? getTask(a.task_id) : undefined;
+  if (!t || ['merged', 'discarded'].includes(t.status)) { if (t) save(id, { task_id: null }); return startBuild(id, false); }
+  if (['running', 'waiting_approval', 'queued', 'paused_offline'].includes(t.status)) throw new Error('the build is still working: send it this once it has finished');
+  const talk = conversation(a);
+  if (!talk) throw new Error('nothing has been talked through yet');
+  resume(t.id, `The developer talked this activity through after your last run. Do what they settled (their latest word wins over the original request and your earlier plan), then run the relevant checks or tests and end with what you changed and how to verify it.\n\nThe conversation:\n\n${talk}`);
+  return save(id, { status: 'building' });
 }
 
 export function setBackground(id: string, on: boolean) {

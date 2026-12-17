@@ -503,6 +503,20 @@ class _ActivityScreenState extends State<ActivityScreen> {
                           'and the build follows what you settle here.', style: small),
                     ),
                   for (final m in msgs) ChatBubble(m: m),
+                  // Turn what was settled into work, right here: a new build, or the finished build continuing with it.
+                  if (msgs.any((m) => m['role'] == 'claude' && m['status'] == 'done') &&
+                      !writing &&
+                      !const ['running', 'waiting_approval', 'queued', 'paused_offline'].contains(a['task_status']))
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: BusyButton(
+                        onPressed: () => _do('build-agreed'),
+                        icon: Icons.play_arrow,
+                        label: Text(taskId == null || const ['merged', 'discarded'].contains(a['task_status'])
+                            ? 'Build what we agreed'
+                            : 'Build what we agreed (continues the build)'),
+                      ),
+                    ),
                   if (stale)
                     Padding(
                       padding: const EdgeInsets.only(top: 8),

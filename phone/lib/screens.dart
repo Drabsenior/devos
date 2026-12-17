@@ -1262,6 +1262,9 @@ class _TaskActionsState extends State<_TaskActions> {
           if (['running', 'waiting_approval', 'interrupted', 'paused_offline', 'needs_you', 'queued', 'done', 'failed'].contains(status) &&
               widget.store.projectDetails.any((p) => p['name'] == t['project'] && p['works'] == true))
             DontAskSwitch(store: widget.store, project: t['project'] as String),
+          if (['running', 'waiting_approval', 'interrupted', 'paused_offline', 'needs_you', 'queued', 'done', 'failed'].contains(status) &&
+              widget.store.projectDetails.any((p) => p['name'] == t['project'] && p['works'] == true))
+            EnvSwitch(store: widget.store, project: t['project'] as String),
           if (_reviewable.contains(status) && t['branch'] != null)
             Padding(
               padding: const EdgeInsets.only(top: 8),
@@ -1576,6 +1579,67 @@ class _DontAskSwitchState extends State<DontAskSwitch> {
       subtitle: Text(on
           ? 'Tasks just work. Risky commands and secrets still ask; push and deploy are refused.'
           : 'Tasks ask you before each command, and before edits outside their copy'),
+      secondary: _busy ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)) : null,
+      value: on,
+      onChanged: _busy ? null : _set,
+    );
+  }
+}
+
+/// "Builds get your .env" (asked 2026-12-18): builds connect to the database like your own runs. Confirmed when turned
+/// on, saying plainly that it's your real data.
+class EnvSwitch extends StatefulWidget {
+  const EnvSwitch({super.key, required this.store, required this.project, this.dense = true});
+  final Store store;
+  final String project;
+  final bool dense;
+  @override
+  State<EnvSwitch> createState() => _EnvSwitchState();
+}
+
+class _EnvSwitchState extends State<EnvSwitch> {
+  bool _busy = false;
+
+  Future<void> _set(bool on) async {
+    final m = ScaffoldMessenger.of(context);
+    if (on) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('Give builds your .env in ${widget.project}?'),
+          content: const Text("A copy of the project's .env goes into each build, so its scripts and tests connect exactly like "
+              "your own runs: to your real data.\n\n"
+              "Claude still can't open or print the file, and it's never committed. Builds are told to only read and do dry runs, "
+              "and to ask you before writing to the database, messaging real people or charging money. That's an instruction, "
+              "not a lock: a script it runs can write. With \"Don't ask\" on, it won't stop to ask first."),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Give builds the .env')),
+          ],
+        ),
+      );
+      if (ok != true) return;
+    }
+    setState(() => _busy = true);
+    try {
+      await widget.store.setEnvFiles(widget.project, on);
+    } catch (e) {
+      m.showSnackBar(SnackBar(content: Text(busyError(e))));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final on = widget.store.projectDetails.any((p) => p['name'] == widget.project && p['env'] == true);
+    return SwitchListTile(
+      dense: widget.dense,
+      contentPadding: widget.dense ? EdgeInsets.zero : null,
+      title: const Text('Builds get your .env'),
+      subtitle: Text(on
+          ? "Builds connect to your real data like your own runs. Writes need your go-ahead (an instruction, not a lock)."
+          : "Builds have no .env: they can't connect to your database"),
       secondary: _busy ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)) : null,
       value: on,
       onChanged: _busy ? null : _set,

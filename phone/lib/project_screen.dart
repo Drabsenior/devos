@@ -3,7 +3,7 @@
 import 'package:flutter/material.dart';
 
 import 'ideas_screen.dart' show NoteTile, noteRank, projectLabel, statusLabels, general, swipeNote;
-import 'screens.dart' as s show TaskScreen, statusLabel, taskStatusIcon, newTask, ConnectionChip, DontAskSwitch;
+import 'screens.dart' as s show TaskScreen, statusLabel, taskStatusIcon, newTask, ConnectionChip, DontAskSwitch, EnvSwitch;
 import 'activities_screen.dart';
 import 'store.dart';
 
@@ -187,6 +187,7 @@ class _FolderRow extends StatelessWidget {
               onChanged: (v) => _setWorks(context, v),
             ),
           if (folder != null && works) s.DontAskSwitch(store: store, project: project, dense: false),
+          if (folder != null && works) s.EnvSwitch(store: store, project: project, dense: false),
         ]),
       );
 }

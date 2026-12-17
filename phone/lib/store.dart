@@ -386,6 +386,13 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  /// "Builds get your .env": a copy of the project's .env goes into each build, so it connects like your own runs.
+  Future<void> setEnvFiles(String project, bool on) async {
+    final j = await _post('/api/projects/${Uri.encodeComponent(project)}/env', {'on': on});
+    projectDetails = List<Json>.from((j['details'] ?? []) as List);
+    notifyListeners();
+  }
+
   Future<void> refreshProjects() async {
     try {
       final r = await http.get(Uri.parse('${pairing!.base}/api/projects'), headers: _headers).timeout(const Duration(seconds: 10));

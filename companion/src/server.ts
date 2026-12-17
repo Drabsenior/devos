@@ -8,7 +8,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { listProjects, startTask, answer, resume, stop, keepWaiting, continueSession } from './agent.ts';
 import { status as macStatus, setAway, powerAction } from './power.ts';
 import { db, listTasks, pendingApprovals } from './db.ts';
-import { findRepos, linkFolder, linkAll, setBypass } from './folders.ts';
+import { findRepos, linkFolder, linkAll, setBypass, setEnvOn } from './folders.ts';
 import { listWork, scan, actOnWork } from './sessions.ts';
 import { liveSessions, sessionActivity } from './live.ts';
 import { changes, merge, discard } from './review.ts';
@@ -145,6 +145,8 @@ export function makeServer(token: string) {
       // Real project folders for "Look in the code" (read-only): the git repositories found, and linking one.
       if (req.method === 'GET' && url.pathname === '/api/folders') return send(res, 200, { folders: await findRepos(url.searchParams.get('fresh') === '1') });
       if (req.method === 'POST' && url.pathname === '/api/folders/link-all') return send(res, 200, { linked: await linkAll(), projects: listProjects(), details: projectsWithDescriptions() });
+      const ev = url.pathname.match(/^\/api\/projects\/([a-z0-9-]{1,40})\/env$/);   // "Builds get your .env"
+      if (ev && req.method === 'POST') { setEnvOn(ev[1], (await body(req)).on === true); emit(null, 'projects', {}); return send(res, 200, { projects: listProjects(), details: projectsWithDescriptions() }); }
       const bp = url.pathname.match(/^\/api\/projects\/([a-z0-9-]{1,40})\/bypass$/);   // "Don't ask" for this project's tasks
       if (bp && req.method === 'POST') { setBypass(bp[1], (await body(req)).on === true); emit(null, 'projects', {}); return send(res, 200, { projects: listProjects(), details: projectsWithDescriptions() }); }
       const fm = url.pathname.match(/^\/api\/projects\/([a-z0-9-]{1,40})\/folder$/);

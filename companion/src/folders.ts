@@ -93,6 +93,13 @@ export function setBypass(project: string, on: boolean) {
   if (!r.changes) db.prepare("insert into projects (name, description, updated_at, kind, bypass) values (?, '', ?, 'repo', ?)").run(project, new Date().toISOString(), on ? 1 : 0);
 }
 
+// "Builds get your .env" per project (asked 2026-12-18): a copy of the project's .env files goes into each build's
+// copy, so its scripts and tests connect like the developer's own runs. Claude still can't open them (the secrets
+// guard), and they're kept out of the build's commits. Off by default.
+if (!new Set((db.prepare('pragma table_info(projects)').all() as { name: string }[]).map(c => c.name)).has('env_files')) db.exec('alter table projects add column env_files integer not null default 0');
+export const envOn = (project: string) => !!(db.prepare('select env_files from projects where name = ?').get(project) as { env_files: number } | undefined)?.env_files;
+export function setEnvOn(project: string, on: boolean) { db.prepare('update projects set env_files = ? where name = ?').run(on ? 1 : 0, project); }
+
 export const worksHere = (project: string) => !!(db.prepare('select works from projects where name = ?').get(project) as { works: number } | undefined)?.works;
 
 /** Projects whose real folder tasks may work in (linked, "Tasks can work here" on, folder still there). */

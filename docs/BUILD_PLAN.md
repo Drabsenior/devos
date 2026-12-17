@@ -344,3 +344,7 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   "Tasks can work here" (confirmed when turned on). Its tasks run commands, edit their own copy and write to the temp
   folder without asking. Still asking: the guard's risky commands (rm -rf, reset --hard, history rewrites, secrets)
   and writes outside the task's copy. Still refused: push, deploy, publish. Tested: `scripts/bypass-test.ts` (12/12).
+- **"Builds get your .env" per project** (asked 2026-12-18): a copy of the project's `.env` files goes into each build's
+  copy (mode 600, kept out of commits through git's exclude), so scripts and tests connect like the developer's own
+  runs. Claude still can't open them (the secrets guard). The build is told the data is real: reads and dry runs only,
+  explicit go-ahead before writes, messages or charges (an instruction, not a lock). Tested: `scripts/env-test.ts` (6/6).

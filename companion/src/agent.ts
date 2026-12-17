@@ -4,7 +4,7 @@
 // awake while tasks work (ADR 0007).
 import { query, type PermissionResult, type Query } from '@anthropic-ai/claude-agent-sdk';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, statSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, statSync, mkdirSync, readFileSync, copyFileSync, chmodSync, rmSync, appendFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { CLAUDE_BIN, MODEL, PROJECTS_DIR, WORKTREES_DIR, STUCK_MS, agentEnv } from './config.ts';
 import { db, now, getTask, getApproval, updateTask, type Task, type Approval } from './db.ts';
@@ -14,10 +14,10 @@ import { canReachApi, looksOffline } from './net.ts';
 import { setBusy, setOnline, asleepMsSince } from './power.ts';
 import { guardFor, remember, suggestedRules, label, danger } from './memory.ts';
 import { onRateLimitEvent, addTaskTokens } from './usage.ts';
-import { repoDir, isReal, workingProjects, SECRET, PROTECTED, bypassOn } from './folders.ts';
+import { repoDir, isReal, workingProjects, SECRET, PROTECTED, bypassOn, envOn } from './folders.ts';
 import { sessionActivity, liveSessions } from './live.ts';
 import { homedir, tmpdir } from 'node:os';
-import { resolve, relative, isAbsolute } from 'node:path';
+import { resolve, relative, isAbsolute, dirname } from 'node:path';
 
 const id = () => randomBytes(4).toString('hex');
 const waiting = new Map<string, (r: PermissionResult) => void>();
@@ -53,6 +53,7 @@ export function startQueued(taskId: string, rules: string[]): Task {
   const base = currentBranch(repo);
   mkdirSync(WORKTREES_DIR, { recursive: true });
   execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', '-b', q.branch!, worktree, base.commit], { stdio: 'pipe' });
+  syncEnv(q.project, worktree);
   const task = updateTask(taskId, { status: 'running', worktree, base_branch: base.branch, base_commit: base.commit, allowed_rules: JSON.stringify(rules) });
   emit(taskId, 'task', task);
   if (rules.length) emit(taskId, 'preapproved', { rules, labels: rules.map(label) });
@@ -141,13 +142,43 @@ You work in the same folder as before, on the developer's own checkout. Rules fo
 - Don't commit, switch branches, stash, reset or discard changes unless the developer asks: leave the work in place for them.
 - Keep replies short: they read them on a phone.`;
 
-const REAL = `This is the developer's real project. You work in your own git worktree on the branch shown by git; the
+const ENV_FILE = /^\.env(\.[\w.-]+)?$/;
+/** "Builds get your .env": copy the project's .env files into the build's copy (never committed: git's exclude), or
+ *  take them out again when the switch is off. Run at the start and before every run, so the switch takes effect. */
+export function syncEnv(project: string, worktree: string) {
+  const repo = repoDir(project); if (!repo || !existsSync(worktree)) return;
+  const files = readdirSync(repo).filter(f => ENV_FILE.test(f) && !/example|sample|template/i.test(f));
+  if (envOn(project)) {
+    try {
+      const exclude = execFileSync('git', ['-C', worktree, 'rev-parse', '--git-path', 'info/exclude'], { encoding: 'utf8' }).trim();
+      const path = exclude.startsWith('/') ? exclude : `${worktree}/${exclude}`;
+      mkdirSync(dirname(path), { recursive: true });
+      const had = existsSync(path) ? readFileSync(path, 'utf8') : '';
+      if (!had.includes('.env*')) appendFileSync(path, '\n# DevOS: the project\'s .env, copied in for builds; never committed\n.env*\n');
+    } catch {}
+    for (const f of files) { copyFileSync(`${repo}/${f}`, `${worktree}/${f}`); chmodSync(`${worktree}/${f}`, 0o600); }
+  } else {
+    for (const f of files) if (existsSync(`${worktree}/${f}`)) try { rmSync(`${worktree}/${f}`); } catch {}
+  }
+}
+
+export const REAL = `This is the developer's real project. You work in your own git worktree on the branch shown by git; the
 developer reviews and merges it from their phone. Rules:
 - Never push, deploy, release or publish, and don't run commands on other machines. DevOS refuses those.
 - Never read, copy or change .env files, keys or other secrets. Untracked files such as .env and node_modules are not in
   this copy: if a step needs secrets, skip it and say so; if dependencies are missing, install them (that asks the developer).
 - Stay inside this folder. Don't touch the developer's own checkout of the project.
 - Commit nothing yourself unless asked: DevOS commits your changes on this branch when you finish.`;
+
+/** The same rules when the developer gave builds their .env ("Builds get your .env"). */
+export const REAL_WITH_ENV = REAL.replace(/- Never read, copy or change \.env files[\s\S]*?that asks the developer\)\./,
+`- A copy of the project's .env is in this folder, so the code connects exactly as on the developer's machine: run the
+  app, scripts and tests normally. Never open, print, search, copy or change .env files, keys or other secrets yourself
+  (DevOS blocks that); let the code load them.
+- It points at the developer's real (production) data. Reading and dry runs are fine. Anything that writes to the
+  database, sends messages or calls to real people, charges money or changes production needs the developer's explicit
+  go-ahead in this conversation first: show what it would do (a dry run), then ask and wait.
+- If dependencies are missing, install them.`);
 
 /** The project's own CLAUDE.md (from the task's copy), since project settings aren't loaded (their allow rules and hooks
  *  would bypass DevOS's checks). */
@@ -173,7 +204,9 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   const unattended = !!getTask(task.id)!.auto_started_at && !byDeveloper;   // a follow-up from the developer is attended
   const dir = task.worktree ?? task.folder!;   // a task's own copy, or the folder of a session continued from the phone
   const real = !task.folder && isReal(task.project);
-  const append = [unattended ? UNATTENDED : '', real ? REAL + projectInstructions(dir) : '', task.folder ? FROM_PHONE : ''].filter(Boolean).join('\n\n');
+  if (task.worktree) syncEnv(task.project, task.worktree);
+  const withEnv = real && !!task.worktree && envOn(task.project);
+  const append = [unattended ? UNATTENDED : '', real ? (withEnv ? REAL_WITH_ENV : REAL) + projectInstructions(dir) : '', task.folder ? FROM_PHONE : ''].filter(Boolean).join('\n\n');
   const q = query({ prompt, options: {
     ...(append ? { systemPrompt: { type: 'preset' as const, preset: 'claude_code' as const, append } } : {}),
     cwd: dir, pathToClaudeCodeExecutable: CLAUDE_BIN, model: MODEL, env: agentEnv(),

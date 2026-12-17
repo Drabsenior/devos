@@ -55,11 +55,17 @@ class _ScrollDownState extends State<ScrollDown> {
                   heroTag: null,
                   tooltip: 'To the bottom',
                   // A long list learns its length as it goes: keep going until the end is really reached.
+                  // One smooth glide, then exact jumps to wherever the end turned out to be (after each frame's layout).
                   onPressed: () async {
                     final c = widget.controller;
-                    for (var i = 0; i < 6 && c.hasClients; i++) {
-                      await c.animateTo(c.position.maxScrollExtent, duration: Duration(milliseconds: i == 0 ? 450 : 200), curve: Curves.easeOutCubic);
-                      if (!c.hasClients || c.position.maxScrollExtent - c.position.pixels < 4) break;
+                    if (!c.hasClients) return;
+                    await c.animateTo(c.position.maxScrollExtent, duration: const Duration(milliseconds: 420), curve: Curves.easeOutCubic);
+                    for (var i = 0; i < 8 && c.hasClients; i++) {
+                      await WidgetsBinding.instance.endOfFrame;
+                      if (!c.hasClients) return;
+                      final end = c.position.maxScrollExtent;
+                      if ((end - c.position.pixels).abs() < 2) break;
+                      c.jumpTo(end);
                     }
                   },
                   child: const Icon(Icons.keyboard_double_arrow_down_rounded),

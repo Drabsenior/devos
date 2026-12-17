@@ -4,6 +4,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
+import 'busy.dart';
 import 'inbox_screen.dart' show CaptureBar;
 import 'note_screen.dart' show replyStyle, ChatBubble;
 import 'screens.dart' show ConnectionChip, TaskProgress;
@@ -124,7 +125,7 @@ class _ActivitiesScreenState extends State<ActivitiesScreen> {
                     ],
                   )
                 : AppBar(title: const Text('Activities'), actions: [
-                    IconButton(tooltip: 'Pull now', onPressed: _busy ? null : _pull, icon: const Icon(Icons.sync)),
+                    BusyIconButton(tooltip: 'Pull now', onPressed: _busy ? null : _pull, icon: const Icon(Icons.sync)),
                     ConnectionChip(store: store),
                   ]),
             body: Column(children: [
@@ -173,10 +174,10 @@ class _ActivitiesScreenState extends State<ActivitiesScreen> {
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
                     child: Wrap(spacing: 8, runSpacing: 8, alignment: WrapAlignment.center, children: [
-                      FilledButton.icon(onPressed: _busy ? null : () => _bulk('build'), icon: const Icon(Icons.play_arrow), label: const Text('Build')),
-                      FilledButton.tonalIcon(onPressed: _busy ? null : () => _bulk('background'), icon: const Icon(Icons.nights_stay_outlined), label: const Text('Background')),
-                      OutlinedButton.icon(onPressed: _busy ? null : () => _bulk('assess'), icon: const Icon(Icons.manage_search), label: const Text('Assess again')),
-                      OutlinedButton.icon(onPressed: _busy ? null : () => _bulk('done'), icon: const Icon(Icons.check), label: const Text('Mark done')),
+                      BusyButton(onPressed: _busy ? null : () => _bulk('build'), icon: Icons.play_arrow, label: const Text('Build')),
+                      BusyButton.tonal(onPressed: _busy ? null : () => _bulk('background'), icon: Icons.nights_stay_outlined, label: const Text('Background')),
+                      BusyButton.outlined(onPressed: _busy ? null : () => _bulk('assess'), icon: Icons.manage_search, label: const Text('Assess again')),
+                      BusyButton.outlined(onPressed: _busy ? null : () => _bulk('done'), icon: Icons.check, label: const Text('Mark done')),
                     ]),
                   ),
                 ),
@@ -448,9 +449,9 @@ class _ActivityScreenState extends State<ActivityScreen> {
                   if (stale)
                     Padding(
                       padding: const EdgeInsets.only(top: 8),
-                      child: FilledButton.tonalIcon(
+                      child: BusyButton.tonal(
                         onPressed: _busy ? null : () => _do('assess'),
-                        icon: const Icon(Icons.manage_search),
+                        icon: Icons.manage_search,
                         label: const Text('Update the assessment with this'),
                       ),
                     ),
@@ -465,15 +466,15 @@ class _ActivityScreenState extends State<ActivityScreen> {
                   ),
                   const SizedBox(height: 8),
                   Wrap(spacing: 8, runSpacing: 8, alignment: WrapAlignment.center, children: [
-                    if (canBuild) FilledButton.icon(onPressed: _busy ? null : () => _do('build'), icon: const Icon(Icons.play_arrow), label: const Text('Build now')),
+                    if (canBuild) BusyButton(onPressed: _busy ? null : () => _do('build'), icon: Icons.play_arrow, label: const Text('Build now')),
                     if (a['status'] != 'done')
-                      OutlinedButton.icon(onPressed: _busy ? null : () => _do('done'), icon: const Icon(Icons.check), label: const Text('Mark done'))
+                      BusyButton.outlined(onPressed: _busy ? null : () => _do('done'), icon: Icons.check, label: const Text('Mark done'))
                     else
-                      OutlinedButton.icon(onPressed: _busy ? null : () => _do('done', {'on': false}), icon: const Icon(Icons.undo), label: const Text('Not done')),
+                      BusyButton.outlined(onPressed: _busy ? null : () => _do('done', {'on': false}), icon: Icons.undo, label: const Text('Not done')),
                     if (a['crm_open'] == 1)
-                      OutlinedButton.icon(onPressed: _busy ? null : () => _crmDone(a), icon: const Icon(Icons.task_alt), label: Text('Done in ${a['source_name'] ?? 'CRM'}')),
+                      BusyButton.outlined(onPressed: _busy ? null : () => _crmDone(a), icon: Icons.task_alt, label: Text('Done in ${a['source_name'] ?? 'CRM'}')),
                     if (a['status'] != 'assessing' && a['status'] != 'new' && !stale)
-                      TextButton(onPressed: _busy ? null : () => _do('assess'), child: const Text('Assess again')),
+                      BusyButton.text(onPressed: _busy ? null : () => _do('assess'), label: const Text('Assess again')),
                   ]),
                 ]),
               ),

@@ -6,6 +6,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'activities_screen.dart';
+import 'busy.dart';
 import 'ideas_screen.dart';
 import 'screens.dart';
 import 'store.dart';
@@ -90,7 +91,7 @@ class _NoticesScreenState extends State<NoticesScreen> {
           return Scaffold(
             appBar: AppBar(title: const Text('Notifications'), actions: [
               if (list.isNotEmpty)
-                TextButton(
+                BusyButton.text(
                   onPressed: () async {
                     final ok = await showDialog<bool>(
                       context: context,
@@ -105,9 +106,9 @@ class _NoticesScreenState extends State<NoticesScreen> {
                     );
                     if (ok != true || !context.mounted) return;
                     final m = ScaffoldMessenger.of(context);
-                    widget.store.clearNotices().catchError((e) => m.showSnackBar(SnackBar(content: Text('$e'.replaceFirst('Exception: ', '')))));
+                    await widget.store.clearNotices().catchError((e) => m.showSnackBar(SnackBar(content: Text('$e'.replaceFirst('Exception: ', '')))));
                   },
-                  child: const Text('Clear all'),
+                  label: const Text('Clear all'),
                 ),
             ]),
             body: list.isEmpty

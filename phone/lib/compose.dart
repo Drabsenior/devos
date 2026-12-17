@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:record/record.dart';
 
+import 'busy.dart';
 import 'ideas_screen.dart' show projectLabel;
 import 'inbox_screen.dart' show kMemoConfig;
 import 'screens.dart' show TaskScreen;
@@ -305,21 +306,21 @@ class _ComposeState extends State<_Compose> {
         if (words.isEmpty && status == 'new')   // no words (silent, or it couldn't be transcribed): try again or throw away
           Wrap(spacing: 8, runSpacing: 8, children: [
             if (item?['audio'] != null)
-              FilledButton.tonalIcon(
+              BusyButton.tonal(
                 onPressed: _busy ? null : () => widget.store.retranscribe(_held!).catchError((e) => setState(() => _error = '$e')),
-                icon: const Icon(Icons.refresh),
+                icon: Icons.refresh,
                 label: const Text('Try again'),
               ),
-            TextButton(onPressed: _busy ? null : () => _act({'action': 'dismiss'}), child: const Text('Discard')),
+            BusyButton.text(onPressed: _busy ? null : () => _act({'action': 'dismiss'}), label: const Text('Discard')),
           ]),
         if (words.isNotEmpty)
           Wrap(spacing: 8, runSpacing: 8, children: [
             for (final (i, b) in buttons.indexed)
               i == 0
-                  ? FilledButton.icon(onPressed: _busy ? null : b.$3, icon: Icon(b.$2), label: Text(b.$1))
-                  : FilledButton.tonalIcon(onPressed: _busy ? null : b.$3, icon: Icon(b.$2), label: Text(b.$1)),
-            for (final b in more) OutlinedButton.icon(onPressed: _busy ? null : b.$3, icon: Icon(b.$2), label: Text(b.$1)),
-            TextButton(onPressed: _busy ? null : () => _act({'action': 'dismiss'}), child: const Text('Discard')),
+                  ? BusyButton(onPressed: _busy ? null : b.$3, icon: b.$2, label: Text(b.$1))
+                  : BusyButton.tonal(onPressed: _busy ? null : b.$3, icon: b.$2, label: Text(b.$1)),
+            for (final b in more) BusyButton.outlined(onPressed: _busy ? null : b.$3, icon: b.$2, label: Text(b.$1)),
+            BusyButton.text(onPressed: _busy ? null : () => _act({'action': 'dismiss'}), label: const Text('Discard')),
           ]),
       ],
       if (_error != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_error!, style: TextStyle(color: theme.colorScheme.error))),

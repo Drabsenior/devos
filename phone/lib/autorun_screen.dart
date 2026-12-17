@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'busy.dart';
 import 'ideas_screen.dart' show noteRank, urgencyColor, urgencyLabels;
 import 'inbox_screen.dart' show showError;
 import 'note_screen.dart' show pickAutoList;
@@ -92,7 +93,7 @@ class _AutoRunScreenState extends State<AutoRunScreen> {
         Widget row(Json t) => _TaskRow(
           store: store,
           t: t,
-          trailing: IconButton(
+          trailing: BusyIconButton(
             tooltip: 'Take it out of the list',
             icon: const Icon(Icons.remove_circle_outline),
             onPressed: () => _do(() => store.setTaskAutoRun(t['id'] as String, false)),

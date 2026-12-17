@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
+import 'busy.dart';
 import 'note_screen.dart' show replyStyle;
 import 'notices.dart' show NoticeBell;
 
@@ -32,13 +33,16 @@ class _PairScreenState extends State<PairScreen> {
           const SizedBox(height: 12),
           TextField(controller: _ctl, maxLines: 3, decoration: InputDecoration(errorText: _error)),
           const SizedBox(height: 12),
-          FilledButton(
-            onPressed: () {
+          BusyButton(
+            onPressed: () async {
               final p = Pairing.parse(_ctl.text);
-              if (p == null) return setState(() => _error = "That isn't a DevOS pairing link.");
-              widget.store.pair(p);
+              if (p == null) {
+                setState(() => _error = "That isn't a DevOS pairing link.");
+                return;
+              }
+              await widget.store.pair(p);
             },
-            child: const Text('Pair'),
+            label: const Text('Pair'),
           ),
         ]),
       ),
@@ -101,7 +105,13 @@ class _ConnectionDialog extends StatelessWidget {
               ],
             ]),
             actions: [
-              if (!store.live) TextButton(onPressed: store.reconnect, child: const Text('Try again')),
+              if (!store.live)
+                BusyButton.text(
+                  onPressed: () async {
+                    if (!await store.reconnect()) throw Exception("Still can't reach your Mac.");
+                  },
+                  label: const Text('Try again'),
+                ),
               TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
             ],
           );
@@ -346,16 +356,16 @@ class _NewTaskSheetState extends State<NewTaskSheet> {
             const SizedBox(height: 12),
             Row(children: [
               Expanded(
-                child: OutlinedButton(
+                child: BusyButton.outlined(
                   onPressed: _busy || _project == null ? null : () => _start(queue: true),
-                  child: const Text('Queue'),
+                  label: const Text('Queue'),
                 ),
               ),
               const SizedBox(width: 12),
               Expanded(
-                child: FilledButton(
+                child: BusyButton(
                   onPressed: _busy || _project == null ? null : _start,
-                  child: Text(_busy ? 'Starting…' : 'Start now'),
+                  label: Text(_busy ? 'Starting…' : 'Start now'),
                 ),
               ),
             ]),
@@ -441,7 +451,7 @@ class _TaskScreenState extends State<TaskScreen> {
             ]),
             actions: [
               if (t != null && t['worktree'] != null && !const ['merged', 'discarded', 'queued'].contains(t['status']))
-                IconButton(
+                BusyIconButton(
                   tooltip: "Terminal in this task's copy",
                   icon: const Icon(Icons.terminal),
                   onPressed: () => openTaskTerminal(context, store, taskId),
@@ -580,9 +590,9 @@ class _ApprovalCardState extends State<_ApprovalCard> {
             ],
             const SizedBox(height: 10),
             Row(children: [
-              Expanded(child: OutlinedButton(onPressed: _busy ? null : () => _send('deny'), child: const Text('Deny'))),
+              Expanded(child: BusyButton.outlined(onPressed: _busy ? null : () => _send('deny'), label: const Text('Deny'))),
               const SizedBox(width: 12),
-              Expanded(child: FilledButton(onPressed: _busy ? null : () => _send('allow'), child: const Text('Allow'))),
+              Expanded(child: BusyButton(onPressed: _busy ? null : () => _send('allow'), label: const Text('Allow'))),
             ]),
           ]),
         ),
@@ -636,7 +646,7 @@ class _ChangesScreenState extends State<ChangesScreen> {
   Widget build(BuildContext context) {
     final c = _c;
     return Scaffold(
-      appBar: AppBar(title: const Text('Changes'), actions: [IconButton(onPressed: _load, icon: const Icon(Icons.refresh))]),
+      appBar: AppBar(title: const Text('Changes'), actions: [BusyIconButton(tooltip: 'Refresh', onPressed: _load, icon: const Icon(Icons.refresh))]),
       body: _error != null
           ? Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(_error!, textAlign: TextAlign.center)))
           : c == null
@@ -654,13 +664,13 @@ class _ChangesScreenState extends State<ChangesScreen> {
                       padding: const EdgeInsets.all(12),
                       child: Row(children: [
                         Expanded(
-                          child: OutlinedButton(onPressed: _busy ? null : () => _confirm('discard', c), child: const Text('Discard')),
+                          child: BusyButton.outlined(onPressed: _busy ? null : () => _confirm('discard', c), label: const Text('Discard')),
                         ),
                         const SizedBox(width: 12),
                         Expanded(
-                          child: FilledButton(
+                          child: BusyButton(
                             onPressed: _busy || !const {'fast-forward', 'clean'}.contains(c['merge']) ? null : () => _confirm('merge', c),
-                            child: Text(_busy ? 'Working…' : 'Merge'),
+                            label: Text(_busy ? 'Working…' : 'Merge'),
                           ),
                         ),
                       ]),
@@ -906,16 +916,16 @@ class MacSheet extends StatelessWidget {
                 const Divider(),
                 Row(children: [
                   Expanded(
-                    child: OutlinedButton.icon(
-                      icon: const Icon(Icons.bedtime_outlined),
+                    child: BusyButton.outlined(
+                      icon: Icons.bedtime_outlined,
                       label: const Text('Sleep'),
                       onPressed: () => _power(context, 'sleep'),
                     ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
-                    child: OutlinedButton.icon(
-                      icon: const Icon(Icons.power_settings_new),
+                    child: BusyButton.outlined(
+                      icon: Icons.power_settings_new,
                       label: const Text('Shut down'),
                       onPressed: () => _power(context, 'shutdown'),
                     ),
@@ -1027,12 +1037,12 @@ class _TaskActionsState extends State<_TaskActions> {
                   Text('No activity for ${(stuckFor / 60).round()} min while the Mac was awake and online. The agent may be stuck.'),
                   const SizedBox(height: 8),
                   Row(children: [
-                    Expanded(child: OutlinedButton(onPressed: _busy ? null : _stop, child: const Text('Stop'))),
+                    Expanded(child: BusyButton.outlined(onPressed: _busy ? null : _stop, label: const Text('Stop'))),
                     const SizedBox(width: 12),
                     Expanded(
-                      child: FilledButton(
+                      child: BusyButton(
                         onPressed: _busy ? null : () => _do(() => widget.store.keepWaiting(id)),
-                        child: const Text('Keep waiting'),
+                        label: const Text('Keep waiting'),
                       ),
                     ),
                   ]),
@@ -1040,7 +1050,7 @@ class _TaskActionsState extends State<_TaskActions> {
               ),
             )
           else if (working)
-            OutlinedButton.icon(onPressed: _busy ? null : _stop, icon: const Icon(Icons.stop), label: const Text('Stop')),
+            BusyButton.outlined(onPressed: _busy ? null : _stop, icon: Icons.stop, label: const Text('Stop')),
           if (status == 'paused_offline')
             Card(
               color: banner,
@@ -1048,9 +1058,9 @@ class _TaskActionsState extends State<_TaskActions> {
                 leading: const Icon(Icons.cloud_off),
                 title: const Text('Paused: the Mac is offline'),
                 subtitle: const Text('It resumes by itself when the internet is back.'),
-                trailing: TextButton(
+                trailing: BusyButton.text(
                   onPressed: _busy ? null : () => _do(() => widget.store.resume(id)),
-                  child: const Text('Resume now'),
+                  label: const Text('Resume now'),
                 ),
               ),
             ),
@@ -1103,16 +1113,16 @@ class _TaskActionsState extends State<_TaskActions> {
           if (status == 'queued')
             Row(children: [
               Expanded(
-                child: OutlinedButton(
+                child: BusyButton.outlined(
                   onPressed: _busy ? null : () => _do(() => widget.store.finish(id, 'discard')),
-                  child: const Text('Remove'),
+                  label: const Text('Remove'),
                 ),
               ),
               const SizedBox(width: 12),
               Expanded(
-                child: FilledButton(
+                child: BusyButton(
                   onPressed: _busy ? null : () => _do(() => widget.store.startQueued(id)),
-                  child: const Text('Start now'),
+                  label: const Text('Start now'),
                 ),
               ),
             ]),
@@ -1132,7 +1142,8 @@ class _TaskActionsState extends State<_TaskActions> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                IconButton.filled(
+                BusyIconButton(
+                  filled: true,
                   onPressed: _busy
                       ? null
                       : () => _do(() async {
@@ -1224,7 +1235,7 @@ class _LeaveScreenState extends State<LeaveScreen> {
     final tasks = c == null ? <Json>[] : (c['tasks'] as List).cast<Json>();
     final onPower = c != null && (c['checks'] as List).cast<Json>().any((k) => k['id'] == 'power' && k['level'] == 'ok');
     return Scaffold(
-      appBar: AppBar(title: const Text('Before you leave'), actions: [IconButton(onPressed: _load, icon: const Icon(Icons.refresh))]),
+      appBar: AppBar(title: const Text('Before you leave'), actions: [BusyIconButton(tooltip: 'Refresh', onPressed: _load, icon: const Icon(Icons.refresh))]),
       body: _error != null
           ? Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(_error!, textAlign: TextAlign.center)))
           : c == null
@@ -1256,9 +1267,9 @@ class _LeaveScreenState extends State<LeaveScreen> {
                     top: false,
                     child: Padding(
                       padding: const EdgeInsets.all(12),
-                      child: FilledButton(
+                      child: BusyButton(
                         onPressed: _busy || tasks.isEmpty ? null : _go,
-                        child: Text(_busy ? 'Starting…' : 'Start ${tasks.length} task${tasks.length == 1 ? '' : 's'}'),
+                        label: Text(_busy ? 'Starting…' : 'Start ${tasks.length} task${tasks.length == 1 ? '' : 's'}'),
                       ),
                     ),
                   ),

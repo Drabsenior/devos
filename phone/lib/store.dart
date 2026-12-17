@@ -216,7 +216,15 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// Try to reach the Mac again now (the status dialog's "Try again").
-  void reconnect() => _connect();
+  /// Try to reach the Mac now; true once it answers (up to 10 s).
+  Future<bool> reconnect() async {
+    _connect();
+    final until = DateTime.now().add(const Duration(seconds: 10));
+    while (!live && DateTime.now().isBefore(until)) {
+      await Future.delayed(const Duration(milliseconds: 250));
+    }
+    return live;
+  }
 
   void _tick() {
     if (pairing == null) return;

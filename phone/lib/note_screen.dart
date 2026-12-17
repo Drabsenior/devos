@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'busy.dart';
 import 'ideas_screen.dart';
 import 'inbox_screen.dart' show CaptureBar, ThoughtCard, showError;
 import 'screens.dart' show TaskScreen, TaskProgress;
@@ -244,15 +245,15 @@ class _NoteScreenState extends State<NoteScreen> {
                   if (msgs.isEmpty && chatId == null)
                     // What next, once you've said it: chat about it, or start it as a task. Or nothing: it's kept.
                     Wrap(spacing: 8, runSpacing: 8, children: [
-                      FilledButton.tonalIcon(
+                      BusyButton.tonal(
                         onPressed: _busy || idea == null ? null : () => _do(() => store.noteAsk(_ideaId!, code: _code)),
-                        icon: const Icon(Icons.forum_outlined),
+                        icon: Icons.forum_outlined,
                         label: const Text('Chat'),
                       ),
                       if (idea?['has_code'] == true && idea?['status'] == 'idea')
-                        OutlinedButton.icon(
+                        BusyButton.outlined(
                           onPressed: _busy ? null : () => _build(),
-                          icon: const Icon(Icons.play_arrow),
+                          icon: Icons.play_arrow,
                           label: const Text('Start as task'),
                         ),
                     ])
@@ -288,13 +289,13 @@ class _NoteScreenState extends State<NoteScreen> {
                 // Turn what was talked through into work: a task in the project gets the note and this conversation.
                 if (idea['status'] == 'idea') ...[
                   const SizedBox(width: 8),
-                  FilledButton.tonalIcon(
+                  BusyButton.tonal(
                     onPressed: _busy
                         ? null
                         : idea['has_code'] == true
                         ? () => _build()
-                        : () => showError(context, '${projectLabel(idea['project'])} has no code folder on the Mac. Move the note to the project it belongs to (menu → Move), then Build it.'),
-                    icon: const Icon(Icons.play_arrow, size: 18),
+                        : () async => showError(context, '${projectLabel(idea['project'])} has no code folder on the Mac. Move the note to the project it belongs to (menu → Move), then Build it.'),
+                    icon: Icons.play_arrow,
                     label: const Text('Build it'),
                   ),
                 ],
@@ -385,8 +386,8 @@ class _NoteScreenState extends State<NoteScreen> {
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text('Looks like your note "${similar['title']}" (${projectLabel(similar['project'])})', style: theme.textTheme.bodyMedium),
               Wrap(spacing: 8, children: [
-                TextButton(onPressed: () => _merge(similar['id'] as String), child: const Text('Merge into it')),
-                TextButton(onPressed: () => _change({'keep_separate': true}), child: const Text('Keep both')),
+                BusyButton.text(onPressed: () => _merge(similar['id'] as String), label: const Text('Merge into it')),
+                BusyButton.text(onPressed: () => _change({'keep_separate': true}), label: const Text('Keep both')),
               ]),
             ]),
           ),
@@ -485,14 +486,14 @@ class _NoteScreenState extends State<NoteScreen> {
       const SizedBox(height: 14),
       Wrap(spacing: 8, runSpacing: 4, children: [
         if (idea['has_code'] == true && status == 'idea') ...[
-          FilledButton.icon(onPressed: _busy ? null : () => _build(), icon: const Icon(Icons.play_arrow), label: const Text('Build it now')),
-          OutlinedButton(onPressed: _busy ? null : () => _build(queue: true), child: const Text('Queue it')),
-          OutlinedButton.icon(
+          BusyButton(onPressed: _busy ? null : () => _build(), icon: Icons.play_arrow, label: const Text('Build it now')),
+          BusyButton.outlined(onPressed: _busy ? null : () => _build(queue: true), label: const Text('Queue it')),
+          BusyButton.outlined(
             onPressed: _busy ? null : () async {
               final when = await pickAutoList(context);
               if (when != null) await _build(auto: when);
             },
-            icon: const Icon(Icons.schedule),
+            icon: Icons.schedule,
             label: const Text('Run automatically'),
           ),
         ],
@@ -590,7 +591,7 @@ String _looked(Json m) {
 class ChatBubble extends StatelessWidget {
   const ChatBubble({super.key, required this.m, this.onKeep});
   final Json m;
-  final void Function(String id)? onKeep;
+  final Future<void> Function(String id)? onKeep;
 
   @override
   Widget build(BuildContext context) {
@@ -654,10 +655,10 @@ class ChatBubble extends StatelessWidget {
           if (!you && m['status'] == 'done' && onKeep != null)
             Align(
               alignment: Alignment.centerRight,
-              child: TextButton.icon(
+              child: BusyButton.text(
                 style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
                 onPressed: () => onKeep!(m['id'] as String),
-                icon: const Icon(Icons.note_add_outlined, size: 18),
+                icon: Icons.note_add_outlined,
                 label: const Text('Save to note'),
               ),
             ),

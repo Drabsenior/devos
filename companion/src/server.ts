@@ -195,7 +195,11 @@ export function makeServer(token: string) {
       if (req.method === 'POST' && im) {
         if (im[2] === 'route') { void route(im[1]); return send(res, 200, { ok: true }); }
         if (im[2] === 'edit') return send(res, 200, { item: editThought(im[1], String((await body(req)).text ?? '')) });
-        if (im[2] === 'transcribe') { void transcribe(im[1], true); return send(res, 200, { ok: true }); }   // a retry skips the silence check
+        if (im[2] === 'transcribe') {   // a retry skips the silence check
+          const it = db.prepare('select audio from inbox where id = ?').get(im[1]) as { audio: string | null } | undefined;
+          if (!it?.audio) return send(res, 422, { error: "There's no recording of this memo on the Mac to transcribe: it never fully arrived." });
+          void transcribe(im[1], true); return send(res, 200, { ok: true });
+        }
         return send(res, 200, { item: act(im[1], await body(req)) });
       }
       // The phone's whole picture of tasks after a reconnect (it can't rely on replayed events alone: the replay holds the

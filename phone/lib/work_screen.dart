@@ -2,6 +2,8 @@
 // with the folder's git state. Done, not now (a day), not work, or keep it as a note with its own reminders.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
+import 'busy.dart';
 import 'ideas_screen.dart' show projectLabel;
 import 'live_screen.dart' show LiveSessionScreen;
 import 'note_screen.dart' show showNote;
@@ -120,16 +122,16 @@ Future<void> showWork(BuildContext context, Store store, Json w) => showModalBot
                   },
                 ),
               const SizedBox(height: 8),
-              FilledButton.icon(
+              BusyButton(
                 onPressed: () => act('note', 'Kept as a note: it reminds you until it\'s done'),
-                icon: const Icon(Icons.note_add_outlined),
+                icon: Icons.note_add_outlined,
                 label: const Text('Keep as a note'),
               ),
               const SizedBox(height: 8),
               Wrap(spacing: 8, runSpacing: 8, children: [
-                OutlinedButton(onPressed: () => act('snooze', 'Back tomorrow'), child: const Text('Not now')),
-                OutlinedButton(onPressed: () => act('done', 'Marked done'), child: const Text('Done')),
-                TextButton(onPressed: () => act('dismiss', 'Won\'t show again'), child: const Text('Not work')),
+                BusyButton.outlined(onPressed: () => act('snooze', 'Back tomorrow'), label: const Text('Not now')),
+                BusyButton.outlined(onPressed: () => act('done', 'Marked done'), label: const Text('Done')),
+                BusyButton.text(onPressed: () => act('dismiss', 'Won\'t show again'), label: const Text('Not work')),
               ]),
             ]),
           ),

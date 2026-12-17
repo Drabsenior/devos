@@ -336,3 +336,7 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   notes and the assessment, can look in the code (read-only), takes the developer's word on intent and restates what's
   settled as "**Agreed:**". "Update the assessment with this" redoes the assessment with the conversation; the build
   gets the whole conversation (the latest word wins).
+- **Buttons show they're working** (asked 2026-12-17): every button whose action goes to the Mac (`BusyButton`,
+  `BusyIconButton` in `phone/lib/busy.dart`) is disabled with a small spinner until the Mac answers, and says what
+  went wrong if it fails ("Couldn't reach your Mac", "didn't answer in time: it may still be doing it"). Pickers stay
+  open with the spinner until it's done. "Try again" on a memo only shows when there's something to retry.

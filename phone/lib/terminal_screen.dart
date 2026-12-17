@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'busy.dart';
 import 'store.dart';
 
 /// Terminal fallback (ADR 0011): a shell on the Mac for fixing something by hand. The Mac keeps the screen; the
@@ -72,7 +73,7 @@ class _TerminalsScreenState extends State<TerminalsScreen> {
     final projects = widget.store.projects;
     final list = _list;
     return Scaffold(
-      appBar: AppBar(title: const Text('Terminals'), actions: [IconButton(tooltip: 'Refresh', onPressed: _load, icon: const Icon(Icons.refresh))]),
+      appBar: AppBar(title: const Text('Terminals'), actions: [BusyIconButton(tooltip: 'Refresh', onPressed: _load, icon: const Icon(Icons.refresh))]),
       body: ListView(padding: const EdgeInsets.all(16), children: [
         Text('A shell on your Mac, for fixing something by hand. Agents keep running in their own task views.',
             style: Theme.of(context).textTheme.bodyMedium),
@@ -90,7 +91,7 @@ class _TerminalsScreenState extends State<TerminalsScreen> {
             ),
           ),
           const SizedBox(width: 12),
-          FilledButton.icon(onPressed: _new, icon: const Icon(Icons.add), label: const Text('New terminal')),
+          BusyButton(onPressed: _new, icon: Icons.add, label: const Text('New terminal')),
         ]),
         const SizedBox(height: 24),
         Text('Open on the Mac', style: Theme.of(context).textTheme.titleMedium),
@@ -108,7 +109,7 @@ class _TerminalsScreenState extends State<TerminalsScreen> {
                 '${t['viewers']} watching',
               ].join(' · ')),
               onTap: () => openTerminalPage(context, widget.store, t['id'] as String),
-              trailing: IconButton(tooltip: 'Close', icon: const Icon(Icons.close), onPressed: () => _close(t['id'] as String)),
+              trailing: BusyIconButton(tooltip: 'Close', icon: const Icon(Icons.close), onPressed: () => _close(t['id'] as String)),
             ),
           ),
       ]),

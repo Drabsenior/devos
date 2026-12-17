@@ -11,6 +11,7 @@ import 'live_memo.dart' show kRecordService;
 import 'ideas_screen.dart';
 import 'screens.dart';
 import 'note_screen.dart' show showNote;
+import 'busy.dart';
 import 'store.dart';
 
 /// How every memo is recorded: AAC at 32 kbit/s, 16 kHz mono. Clear speech at about 240 KB a minute (WAV was 2 MB),
@@ -215,7 +216,8 @@ class _ThoughtCardState extends State<ThoughtCard> {
   bool _busy = false;
   bool _full = false;
 
-  Future<void> _act(Json choice, {bool open = false}) async {
+  /// True when the Mac did it.
+  Future<bool> _act(Json choice, {bool open = false}) async {
     setState(() => _busy = true);
     try {
       await widget.store.actOnThought(widget.item['id'] as String, choice);
@@ -228,8 +230,10 @@ class _ThoughtCardState extends State<ThoughtCard> {
           ),
         );
       }
+      return true;
     } catch (e) {
       if (mounted) showError(context, e);
+      return false;
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -278,9 +282,16 @@ class _ThoughtCardState extends State<ThoughtCard> {
     builder: (_) => _ChooseSheet(
       store: widget.store,
       item: widget.item,
-      onChoice: (c, open) {
-        Navigator.pop(context);
-        _act(c, open: open);
+      // The sheet stays open, its button spinning, until the Mac has done it; then it closes (and opens the task).
+      onChoice: (c, open) async {
+        final sheet = Navigator.of(context);
+        final ok = await _act(c);
+        if (!mounted) return;
+        sheet.pop();
+        final taskId = widget.store.inbox[widget.item['id']]?['task_id'] as String?;
+        if (ok && open && taskId != null) {
+          Navigator.push(context, MaterialPageRoute(builder: (_) => TaskScreen(store: widget.store, taskId: taskId)));
+        }
       },
     ),
   );
@@ -356,15 +367,18 @@ class _ThoughtCardState extends State<ThoughtCard> {
               Wrap(
                 spacing: 8,
                 children: [
-                  TextButton(
-                    onPressed: () => (item['text'] as String).isEmpty
-                        ? widget.store.retranscribe(item['id'] as String)
-                        : widget.store.resortThought(item['id'] as String),
-                    child: const Text('Try again'),
-                  ),
+                  // Try again needs something to work from: the words, or the recording. A memo that never arrived has
+                  // neither, so it only offers Dismiss.
+                  if ((item['text'] as String).isNotEmpty || item['audio'] != null)
+                    BusyButton.text(
+                      onPressed: () => (item['text'] as String).isEmpty
+                          ? widget.store.retranscribe(item['id'] as String)
+                          : widget.store.resortThought(item['id'] as String),
+                      label: const Text('Try again'),
+                    ),
                   if ((item['text'] as String).isNotEmpty) OutlinedButton(onPressed: _choose, child: const Text('Choose…')),
                   if ((item['text'] as String).isEmpty)
-                    TextButton(onPressed: () => _act({'action': 'dismiss'}), child: const Text('Dismiss')),
+                    BusyButton.text(onPressed: () => _act({'action': 'dismiss'}), label: const Text('Dismiss')),
                 ],
               ),
             ] else if (status == 'new') ...[
@@ -376,12 +390,12 @@ class _ThoughtCardState extends State<ThoughtCard> {
                 children: [
                   ..._primary(s),
                   if (s['decision'] != 'idea')
-                    TextButton(
+                    BusyButton.text(
                       onPressed: () => _act({'action': 'idea', 'project': _noteProject(s)}),
-                      child: const Text('Just keep it as a note'),
+                      label: const Text('Just keep it as a note'),
                     ),
                   TextButton(onPressed: _choose, child: const Text('Something else…')),
-                  TextButton(onPressed: _editText, child: const Text('Edit text')),
+                  BusyButton.text(onPressed: _editText, label: const Text('Edit text')),
                 ],
               ),
             ] else if (status == 'sent')
@@ -407,9 +421,9 @@ class _ThoughtCardState extends State<ThoughtCard> {
               Wrap(
                 spacing: 8,
                 children: [
-                  FilledButton(onPressed: () => _act({'action': 'idea'}), child: const Text('File it')),
+                  BusyButton(onPressed: () => _act({'action': 'idea'}), label: const Text('File it')),
                   TextButton(onPressed: _choose, child: const Text('Something else…')),
-                  TextButton(onPressed: () => _act({'action': 'dismiss'}), child: const Text('Dismiss')),
+                  BusyButton.text(onPressed: () => _act({'action': 'dismiss'}), label: const Text('Dismiss')),
                 ],
               ),
           ],
@@ -427,31 +441,31 @@ class _ThoughtCardState extends State<ThoughtCard> {
     switch (s['decision']) {
       case 'idea': // sorted before notes were filed by themselves
         return [
-          FilledButton(onPressed: () => _act({'action': 'idea'}), child: const Text('File it')),
+          BusyButton(onPressed: () => _act({'action': 'idea'}), label: const Text('File it')),
         ];
       case 'new_task':
         return [
-          FilledButton(onPressed: () => _act({'action': 'start', 'project': project}, open: true), child: const Text('Start')),
-          OutlinedButton(onPressed: () => _act({'action': 'queue', 'project': project}), child: const Text('Queue')),
+          BusyButton(onPressed: () => _act({'action': 'start', 'project': project}, open: true), label: const Text('Start')),
+          BusyButton.outlined(onPressed: () => _act({'action': 'queue', 'project': project}), label: const Text('Queue')),
         ];
       case 'follow_up':
         return [
-          FilledButton(
+          BusyButton(
             onPressed: () => _act({'action': 'follow_up', 'project': project, 'task_id': s['task_id']}, open: true),
-            child: const Text('Send as follow-up'),
+            label: const Text('Send as follow-up'),
           ),
         ];
       case 'new_project':
         return [
-          FilledButton(
+          BusyButton(
             onPressed: () => _act({'action': 'new_project', 'project': project}, open: true),
-            child: const Text('Create and start'),
+            label: const Text('Create and start'),
           ),
         ];
       default:
         return [
-          FilledButton(onPressed: () => _act({'action': 'idea'}), child: const Text('File it')),
-          OutlinedButton(onPressed: () => _act({'action': 'dismiss'}), child: const Text('Dismiss')),
+          BusyButton(onPressed: () => _act({'action': 'idea'}), label: const Text('File it')),
+          BusyButton.outlined(onPressed: () => _act({'action': 'dismiss'}), label: const Text('Dismiss')),
         ];
     }
   }
@@ -525,7 +539,7 @@ class _ChooseSheet extends StatefulWidget {
   const _ChooseSheet({required this.store, required this.item, required this.onChoice});
   final Store store;
   final Json item;
-  final void Function(Json choice, bool open) onChoice;
+  final Future<void> Function(Json choice, bool open) onChoice;
 
   @override
   State<_ChooseSheet> createState() => _ChooseSheetState();
@@ -584,9 +598,9 @@ class _ChooseSheetState extends State<_ChooseSheet> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                FilledButton(
+                BusyButton(
                   onPressed: () => widget.onChoice({'action': 'idea', if (_ideaProject != null) 'project': _ideaProject}, false),
-                  child: const Text('File it'),
+                  label: const Text('File it'),
                 ),
               ],
             ),
@@ -603,14 +617,14 @@ class _ChooseSheetState extends State<_ChooseSheet> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                FilledButton(
+                BusyButton(
                   onPressed: _project == null ? null : () => widget.onChoice({'action': 'start', 'project': _project}, true),
-                  child: const Text('Start'),
+                  label: const Text('Start'),
                 ),
                 const SizedBox(width: 6),
-                OutlinedButton(
+                BusyButton.outlined(
                   onPressed: _project == null ? null : () => widget.onChoice({'action': 'queue', 'project': _project}, false),
-                  child: const Text('Queue'),
+                  label: const Text('Queue'),
                 ),
               ],
             ),
@@ -639,14 +653,14 @@ class _ChooseSheetState extends State<_ChooseSheet> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                FilledButton(
+                BusyButton(
                   onPressed: nameOk ? () => widget.onChoice({'action': 'new_project', 'project': name}, true) : null,
-                  child: const Text('Create and start'),
+                  label: const Text('Create and start'),
                 ),
               ],
             ),
             const Divider(height: 24),
-            TextButton(onPressed: () => widget.onChoice({'action': 'dismiss'}, false), child: const Text('Dismiss')),
+            BusyButton.text(onPressed: () => widget.onChoice({'action': 'dismiss'}, false), label: const Text('Dismiss')),
           ],
         ),
       ),

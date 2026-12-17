@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'busy.dart';
 import 'note_screen.dart' show showNote;
 import 'project_screen.dart' show showProject;
 import 'compose.dart' show AddFab;
@@ -450,7 +451,7 @@ class ProjectsListScreen extends StatelessWidget {
         final theme = Theme.of(context);
         return Scaffold(
           appBar: AppBar(title: const Text('Projects'), actions: [
-            IconButton(
+            BusyIconButton(
               tooltip: 'Link all project folders on the Mac',
               icon: const Icon(Icons.create_new_folder_outlined),
               onPressed: () async {
@@ -487,7 +488,7 @@ class ProjectsListScreen extends StatelessWidget {
                     '${p['has_code'] == true ? 'Code here · ' : 'Notes only · '}'
                     '${p['own'] == true ? p['description'] : 'no description yet'}',
                   ),
-                  trailing: IconButton(tooltip: 'Describe', icon: const Icon(Icons.edit_outlined), onPressed: () => _describe(context, p)),
+                  trailing: BusyIconButton(tooltip: 'Describe', icon: const Icon(Icons.edit_outlined), onPressed: () => _describe(context, p)),
                   onTap: () => showProject(context, store, p['name'] as String),
                 ),
             ],

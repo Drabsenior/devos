@@ -12,6 +12,7 @@ import 'notices.dart' show NoticeBell;
 
 import 'project_screen.dart' show showProject;
 import 'terminal_screen.dart';
+import 'chat_build.dart';
 import 'scroll_down.dart';
 import 'store.dart';
 
@@ -465,6 +466,7 @@ class _TaskScreenState extends State<TaskScreen> {
         final waiting = store.pending(taskId);
         return Scaffold(
           appBar: AppBar(
+            bottom: chatBuildBar(context, store, onBuild: true, taskId: taskId),
             title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(t?['project'] as String? ?? 'Task'),
               Text(t == null ? '' : statusLabel(t), style: Theme.of(context).textTheme.bodySmall),

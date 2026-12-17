@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'busy.dart';
 import 'ideas_screen.dart';
 import 'inbox_screen.dart' show CaptureBar, ThoughtCard, showError;
+import 'chat_build.dart';
 import 'screens.dart' show TaskScreen, TaskProgress, HomeButton;
 import 'store.dart';
 import 'scroll_down.dart';
@@ -206,6 +207,7 @@ class _NoteScreenState extends State<NoteScreen> {
       }
       return Scaffold(
         appBar: AppBar(
+          bottom: idea == null ? null : chatBuildBar(context, store, onBuild: false, ideaId: _ideaId),
           title: Text(idea == null ? 'Filing…' : '${projectLabel(idea['project'])}${guessed(idea, 'project')}'),
           actions: [
             const HomeButton(),

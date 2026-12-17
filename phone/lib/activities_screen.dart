@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import 'busy.dart';
+import 'chat_build.dart';
 import 'inbox_screen.dart' show CaptureBar;
 import 'note_screen.dart' show replyStyle, ChatBubble;
 import 'screens.dart' show ConnectionChip, TaskProgress, HomeButton, ChangesScreen, ApprovalCard, TaskScreen;
@@ -335,7 +336,7 @@ class _ActivityScreenState extends State<ActivityScreen> {
               // The build's own page: the whole live log, its questions, a follow-up box. (Scrolling up to the card on this
               // page did nothing: a long list doesn't build what's far off screen.)
               TextButton(
-                onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => TaskScreen(store: store, taskId: taskId))),
+                onPressed: () => Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => TaskScreen(store: store, taskId: taskId))),
                 child: const Text('Show progress'),
               ),
             ]),
@@ -487,7 +488,11 @@ class _ActivityScreenState extends State<ActivityScreen> {
                   ]),
                 );
           return Scaffold(
-            appBar: AppBar(title: Text(a['source_name'] as String? ?? 'Activity'), actions: [ConnectionChip(store: store)]),
+            appBar: AppBar(
+              title: Text(a['source_name'] as String? ?? 'Activity'),
+              actions: [ConnectionChip(store: store)],
+              bottom: chatBuildBar(context, store, onBuild: false, activityId: widget.id),
+            ),
             body: Column(children: [
               if (_busy) const LinearProgressIndicator(),
               ScrollDownExpanded(

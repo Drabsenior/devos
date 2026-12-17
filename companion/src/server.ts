@@ -8,7 +8,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { listProjects, startTask, answer, resume, stop, keepWaiting, continueSession } from './agent.ts';
 import { status as macStatus, setAway, powerAction } from './power.ts';
 import { db, listTasks, pendingApprovals } from './db.ts';
-import { findRepos, linkFolder, linkAll } from './folders.ts';
+import { findRepos, linkFolder, linkAll, setBypass } from './folders.ts';
 import { listWork, scan, actOnWork } from './sessions.ts';
 import { liveSessions, sessionActivity } from './live.ts';
 import { changes, merge, discard } from './review.ts';
@@ -22,7 +22,7 @@ import { addVoiceMemo, transcribe, geminiKey, speechToText } from './voice.ts';
 import { startLive, addPcm, endLive } from './voicelive.ts';
 import { usageStatus, poll as pollUsage, setNotifySettings } from './usage.ts';
 import { addThought, editThought, act, route, listInbox, routerStats, projectsWithDescriptions, setProjectDescription, releaseHeld } from './inbox.ts';
-import { eventsSince, lastEventId, subscribe, taskEvents } from './events.ts';
+import { eventsSince, lastEventId, subscribe, taskEvents, emit } from './events.ts';
 import { listIdeas, createIdea, updateIdea, ideaToTask, addIdeaProject, checkReminders, mergeIdea, addToIdea, deleteIdea, GENERAL } from './ideas.ts';
 import { openTerminal, listTerminals, closeTerminal, screenText, attachViewer } from './terminal.ts';
 import { readFileSync } from 'node:fs';
@@ -145,6 +145,8 @@ export function makeServer(token: string) {
       // Real project folders for "Look in the code" (read-only): the git repositories found, and linking one.
       if (req.method === 'GET' && url.pathname === '/api/folders') return send(res, 200, { folders: await findRepos(url.searchParams.get('fresh') === '1') });
       if (req.method === 'POST' && url.pathname === '/api/folders/link-all') return send(res, 200, { linked: await linkAll(), projects: listProjects(), details: projectsWithDescriptions() });
+      const bp = url.pathname.match(/^\/api\/projects\/([a-z0-9-]{1,40})\/bypass$/);   // "Don't ask" for this project's tasks
+      if (bp && req.method === 'POST') { setBypass(bp[1], (await body(req)).on === true); emit(null, 'projects', {}); return send(res, 200, { projects: listProjects(), details: projectsWithDescriptions() }); }
       const fm = url.pathname.match(/^\/api\/projects\/([a-z0-9-]{1,40})\/folder$/);
       if (fm && req.method === 'POST') { const b = await body(req);
         return send(res, 200, { folder: linkFolder(fm[1], b.path ? String(b.path) : null, b.work === true), projects: listProjects(), details: projectsWithDescriptions() }); }

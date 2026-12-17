@@ -12,11 +12,12 @@ import { emit } from './events.ts';
 import { currentBranch, snapshot } from './review.ts';
 import { canReachApi, looksOffline } from './net.ts';
 import { setBusy, setOnline, asleepMsSince } from './power.ts';
-import { guardFor, remember, suggestedRules, label } from './memory.ts';
+import { guardFor, remember, suggestedRules, label, danger } from './memory.ts';
 import { onRateLimitEvent, addTaskTokens } from './usage.ts';
-import { repoDir, isReal, workingProjects, SECRET, PROTECTED } from './folders.ts';
+import { repoDir, isReal, workingProjects, SECRET, PROTECTED, bypassOn } from './folders.ts';
 import { sessionActivity, liveSessions } from './live.ts';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
+import { resolve, relative, isAbsolute } from 'node:path';
 
 const id = () => randomBytes(4).toString('hex');
 const waiting = new Map<string, (r: PermissionResult) => void>();
@@ -182,7 +183,7 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
     hooks: { PreToolUse: [
       { matcher: 'Bash', hooks: [guardFor(unattended || real || !!task.folder)] },   // risky commands always ask; outward ones refused when unattended or in a real project
       { matcher: 'Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Glob', hooks: [secretGuard] }] },
-    canUseTool: (tool, input, o) => askPhone(task.id, tool, input, o) } });
+    canUseTool: (tool, input, o) => bypassOn(task.project) ? dontAsk(task.id, dir, tool, input, o) : askPhone(task.id, tool, input, o) } });
   const l: Live = { q, lastEventAt: Date.now(), stuck: false, stopRequested: false };
   live.set(task.id, l); refreshBusy();
   try {
@@ -283,6 +284,21 @@ export function startWatchdog() {
 }
 
 /** Park the request in the approval queue and wait, as long as it takes, for the phone (spike 02: waits of 10+ min work). */
+/** "Don't ask" is on for the project: allow without asking, except what's risky (the guard's list, asked on the phone)
+ *  and writing outside the task's own copy (the temp folder is fine: test scripts). The guard hooks still run first:
+ *  pushing, deploying and publishing are refused, secrets stay unread. */
+export function dontAsk(taskId: string, dir: string, tool: string, input: Record<string, unknown>, o: { signal: AbortSignal; suggestions?: unknown; decisionReason?: string }): Promise<PermissionResult> {
+  const allow = Promise.resolve({ behavior: 'allow' as const, updatedInput: input });
+  if (tool === 'AskUserQuestion') return askPhone(taskId, tool, input, o);
+  if (tool === 'Bash') return danger(String(input.command ?? '')) ? askPhone(taskId, tool, input, o) : allow;
+  if (['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(tool)) {
+    const p = resolve(dir, String(input.file_path ?? input.notebook_path ?? ''));
+    const inside = (root: string) => { const r = relative(root, p); return r === '' || (!r.startsWith('..') && !isAbsolute(r)); };
+    return [dir, tmpdir(), '/tmp', '/private/tmp'].some(inside) ? allow : askPhone(taskId, tool, input, o);
+  }
+  return allow;
+}
+
 function askPhone(taskId: string, tool: string, input: Record<string, unknown>,
   { signal, suggestions, decisionReason }: { signal: AbortSignal; suggestions?: unknown; decisionReason?: string }): Promise<PermissionResult> {
   if (tool === 'AskUserQuestion') return Promise.resolve({ behavior: 'deny', message: "Questions can't be answered from the phone yet. Make a reasonable choice and say which." });

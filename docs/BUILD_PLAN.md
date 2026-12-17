@@ -340,3 +340,7 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   `BusyIconButton` in `phone/lib/busy.dart`) is disabled with a small spinner until the Mac answers, and says what
   went wrong if it fails ("Couldn't reach your Mac", "didn't answer in time: it may still be doing it"). Pickers stay
   open with the spinner until it's done. "Try again" on a memo only shows when there's something to retry.
+- **"Don't ask" per project** (asked 2026-12-17), like Claude Code's bypass permissions, on the project page under
+  "Tasks can work here" (confirmed when turned on). Its tasks run commands, edit their own copy and write to the temp
+  folder without asking. Still asking: the guard's risky commands (rm -rf, reset --hard, history rewrites, secrets)
+  and writes outside the task's copy. Still refused: push, deploy, publish. Tested: `scripts/bypass-test.ts` (12/12).

@@ -83,6 +83,16 @@ export function linkedFolder(project: string): string | null {
 export const linkedShort = (project: string) => { const f = linkedFolder(project); return f ? short(f) : null; };
 
 /** Whether tasks may work in the project's linked folder. */
+// "Don't ask" per project (asked 2026-12-17), like Claude Code's bypass permissions: tasks run commands and edit files
+// without asking. Risky commands, secrets, and writes outside the task's own copy still ask; pushing, deploying and
+// publishing are still refused. Off by default.
+if (!new Set((db.prepare('pragma table_info(projects)').all() as { name: string }[]).map(c => c.name)).has('bypass')) db.exec('alter table projects add column bypass integer not null default 0');
+export const bypassOn = (project: string) => !!(db.prepare('select bypass from projects where name = ?').get(project) as { bypass: number } | undefined)?.bypass;
+export function setBypass(project: string, on: boolean) {
+  const r = db.prepare('update projects set bypass = ? where name = ?').run(on ? 1 : 0, project);
+  if (!r.changes) db.prepare("insert into projects (name, description, updated_at, kind, bypass) values (?, '', ?, 'repo', ?)").run(project, new Date().toISOString(), on ? 1 : 0);
+}
+
 export const worksHere = (project: string) => !!(db.prepare('select works from projects where name = ?').get(project) as { works: number } | undefined)?.works;
 
 /** Projects whose real folder tasks may work in (linked, "Tasks can work here" on, folder still there). */

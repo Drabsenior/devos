@@ -379,6 +379,13 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  /// "Don't ask" for a project's tasks (like Claude Code's bypass permissions, inside DevOS's safety lines).
+  Future<void> setBypass(String project, bool on) async {
+    final j = await _post('/api/projects/${Uri.encodeComponent(project)}/bypass', {'on': on});
+    projectDetails = List<Json>.from((j['details'] ?? []) as List);
+    notifyListeners();
+  }
+
   Future<void> refreshProjects() async {
     try {
       final r = await http.get(Uri.parse('${pairing!.base}/api/projects'), headers: _headers).timeout(const Duration(seconds: 10));

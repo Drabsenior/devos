@@ -46,9 +46,10 @@ class _ScrollDownState extends State<ScrollDown> {
             right: 16,
             bottom: 12,
             child: IgnorePointer(
-              ignoring: !_show,
+              ignoring: !_show || MediaQuery.viewInsetsOf(context).bottom > 0,
               child: AnimatedScale(
-                scale: _show ? 1 : 0,
+                // Hidden while typing: the keyboard shrinks the page and the button would cover what you're typing near.
+                scale: _show && MediaQuery.viewInsetsOf(context).bottom == 0 ? 1 : 0,
                 duration: const Duration(milliseconds: 220),
                 curve: _show ? Curves.easeOutBack : Curves.easeIn,
                 child: FloatingActionButton.small(

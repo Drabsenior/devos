@@ -470,25 +470,6 @@ class _ActivityScreenState extends State<ActivityScreen> {
                         children: [MarkdownBody(data: r['notes'] as String, selectable: true, styleSheet: replyStyle(theme))],
                       ),
                   ],
-                  // The conversation: add detail or push back on the assessment; the build gets all of it.
-                  const Divider(height: 32),
-                  Text('Talk it through', style: theme.textTheme.titleMedium),
-                  if (msgs.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 4),
-                      child: Text('Add detail or push back on the assessment: what it should and shouldn\'t do. Claude can look in the code, '
-                          'and the build follows what you settle here.', style: small),
-                    ),
-                  for (final m in msgs) ChatBubble(m: m),
-                  if (stale)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: BusyButton.tonal(
-                        onPressed: _busy ? null : () => _do('assess'),
-                        icon: Icons.manage_search,
-                        label: const Text('Update the assessment with this'),
-                      ),
-                    ),
                   if (taskId != null) TaskProgress(store: store, taskId: taskId),
                   const SizedBox(height: 12),
                   SwitchListTile(
@@ -510,6 +491,27 @@ class _ActivityScreenState extends State<ActivityScreen> {
                     if (a['status'] != 'assessing' && a['status'] != 'new' && !stale)
                       BusyButton.text(onPressed: _busy ? null : () => _do('assess'), label: const Text('Assess again')),
                   ]),
+                  // The conversation last, right above the box: what you send and the reply show where you're looking
+                  // (2026-12-17: above the build's log, a sent message appeared out of sight and looked lost).
+                  // The conversation: add detail or push back on the assessment; the build gets all of it.
+                  const Divider(height: 32),
+                  Text('Talk it through', style: theme.textTheme.titleMedium),
+                  if (msgs.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text('Add detail or push back on the assessment: what it should and shouldn\'t do. Claude can look in the code, '
+                          'and the build follows what you settle here.', style: small),
+                    ),
+                  for (final m in msgs) ChatBubble(m: m),
+                  if (stale)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: BusyButton.tonal(
+                        onPressed: _busy ? null : () => _do('assess'),
+                        icon: Icons.manage_search,
+                        label: const Text('Update the assessment with this'),
+                      ),
+                    ),
                 ]),
               ),
               CaptureBar(

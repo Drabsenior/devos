@@ -356,6 +356,24 @@ class _ActivityScreenState extends State<ActivityScreen> {
     }
     if (!msgs.any((m) => m['role'] == 'claude' && m['status'] == 'done') || writing) return const SizedBox.shrink();
     final again = taskId != null && !const ['merged', 'discarded'].contains(ts);
+    // Offered again only when something new was said since the build last started (2026-12-18: after a build finished,
+    // the same button sat there as if nothing had been built).
+    if (again) {
+      final log = store.log[taskId] ?? const <Json>[];
+      // When the build last got its instructions: started, or the latest follow-up sent to it.
+      final started = [
+        '${store.tasks[taskId]?['created_at'] ?? ''}',
+        for (final e in log)
+          if (e['kind'] == 'resumed') '${e['at']}',
+      ].reduce((x, y) => y.compareTo(x) > 0 ? y : x);
+      final lastSaid = msgs.where((m) => m['role'] == 'you').map((m) => '${m['at']}').fold<String>('', (x, y) => y.compareTo(x) > 0 ? y : x);
+      if (lastSaid.isEmpty || lastSaid.compareTo(started) <= 0) {
+        return Padding(
+          padding: const EdgeInsets.only(top: 10, left: 4),
+          child: Text('The build has everything said here. Say more and "Build what we agreed" comes back.', style: theme.textTheme.bodySmall),
+        );
+      }
+    }
     return Padding(
       padding: const EdgeInsets.only(top: 10),
       child: BusyButton(

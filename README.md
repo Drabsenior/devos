@@ -1,21 +1,35 @@
 # DevOS
 
-Run Claude Code agents on my Mac and manage them from my phone: start a task, approve what the agent asks for, watch it work, then review the diff and merge, from anywhere.
+A personal development OS: Claude Code agents run on my Mac, in my real projects, and I run the whole day from my phone. I start and steer work, answer the agent's questions, review and merge, talk ideas through by voice, and pull work in from other systems. It keeps going while I'm away.
 
 - `companion/`: TypeScript/Node service on the Mac. It drives the installed Claude Code through the **Claude Agent SDK** and serves the phone over its own built-in Tailscale machine (ADR 0014).
-- `phone/`: Flutter app (Android first, iPhone too).
-- `docs/`: the spike summary, 14 architecture decision records and the build plan.
+- `phone/`: Flutter app (Android first; the iPhone build compiles).
+- `docs/`: the spike summary, 14 architecture decision records and the build plan (16 milestones).
+
+## What makes it different
+
+Claude Code already has ways to reach a session from elsewhere. DevOS is built around something else: a whole working day across many projects, run from a phone, on my own machine.
+
+- **My Mac, my real projects.** Builds run in the projects I actually work in (33 linked at once, one per repository), with their own tools, dependencies and, by per-project choice, their `.env`, so scripts and tests connect exactly as they do when I run them. Each build still works in its own git worktree and branch, and nothing reaches my code until I tap Merge.
+- **Every Claude Code session I have open, in one place.** Sessions in my terminal and in my editor show up on the phone with what each is doing (working, running a tool, waiting for me, idle). I can continue any of them from the phone, as a copy that leaves the original untouched.
+- **Work comes in by itself.** An ingestor pulls work from other systems on a schedule. The first adapter reads my CRM: activities assigned to me or mentioning me arrive every 4 hours, each is assessed by Claude against the code (built? partly? what's wrong? how to fix?) and ranked by deadline. I can talk it through, build it, and mark it done back in the CRM.
+- **Talk it through, then build what we agreed.** Each note and each activity is a working session with two sides: a **Chat** with a Claude that reads the code but changes nothing, and the **Build** that does the work. A switch moves between them. "Build what we agreed" sends the conversation to the build, and I decide the scope.
+- **Voice first.** A memo streams to the Mac while I talk and is transcribed there with Whisper (free, private, no daily limit). A Haiku router reads it as a fix, a task, a follow-up or a note, and offers the right buttons. Nothing starts without a tap.
+- **Unattended, with guard rails.** Per project, builds can skip permission prompts ("Don't ask"), while a guard hook still asks before risky commands (`rm -rf`, `git reset --hard`, history rewrites, secrets) and refuses push, deploy and publish everywhere. Automatic runs fit the work around my plan's 5-hour and weekly resets. Away mode keeps the Mac awake on power or battery, survives a companion restart, and the phone can put the Mac to sleep or shut it down.
+- **A phone that stays in sync.** Every change is a numbered event. The phone replays what it missed after sleeping, applies events even when they arrive out of order, and reloads tasks and questions on reconnect. Questions from the agent reach the lock screen as push notifications, and a finished task rings with its own chime.
 
 ## What it does
 
-- **Tasks.** Each task is one streaming Agent SDK session in its own git worktree and branch, so parallel agents never touch each other or my checkout. Output streams live to the phone. Every event has an id, so a phone that slept catches up without losing anything.
-- **Approvals from the phone.** Permission requests (`canUseTool`) and the agent's questions wait in a durable queue. The phone gets a push notification (Firebase Cloud Messaging), and I allow or deny with a reason. A request can wait 10+ minutes for an answer.
-- **Review and merge.** A finished task shows its diff and whether it merges cleanly. Merging builds the commit with `git merge-tree` + `commit-tree` and moves the branch only by fast-forward, so no checkout is touched and git refuses to overwrite my uncommitted work.
-- **Working while I'm away.** A "before you leave" check queues tasks and pre-approves their permissions from a user-wide permission memory. A `PreToolUse` guard hook still makes risky commands ask, whatever the saved rules say (it reads git's real subcommand: `git commit -m "push it"` is fine, `git -C x push` is not). DevOS also keeps the Mac awake while agents work, and pauses tasks when the network drops and resumes them afterwards.
-- **Automatic runs before plan usage resets.** Only tasks I put on the list run by themselves. An unattended run is told it is unattended, may not push, deploy, publish or `ssh` at all, and its work is never merged by itself.
-- **Notes and voice.** I type or speak a thought. Gemini transcribes it, and one Haiku call with structured output (JSON schema) cleans it up and files it: project, urgency, task or note. It never starts work without a tap.
-- **Usage view.** The 5-hour and weekly plan usage from `rate_limit_event` and the usage call, per-task tokens from `modelUsage`, and warnings at 70% and 90%. Every projection is labelled as an estimate.
-- **Quick chat and a phone terminal.** The chat streams Claude's reply (about 1–2 s to the first words). The terminal is a PTY plus a server-side headless xterm screen model, so reconnecting shows the exact screen.
+- **Tasks and builds.** Each one is a streaming Agent SDK session in its own worktree and branch, so parallel agents never touch each other or my checkout. Its steps stream live to the phone, Claude Code style (● the step, ⎿ what came back), with a follow-up box (typed or spoken) and Stop.
+- **Questions from the agent.** Permission requests wait in a durable queue and appear on Home, on the task, and under the conversation, with Allow, Deny, and "Allow, and don't ask again in this project". A request can wait 10+ minutes for an answer.
+- **Review and merge.** A finished build shows its diff and whether it merges cleanly. Merging builds the commit with `git merge-tree` + `commit-tree` and moves the branch only by fast-forward, so no checkout is touched and git refuses to overwrite uncommitted work.
+- **Activities from other systems.** Sources are adapters with a schedule and a project (`companion/src/ingest.ts`, `companion/src/sources/`). New items are assessed one at a time, soonest deadline first; changed items are reassessed; items closed at the source close here. The phone lists them by priority and deadline, with multi-select to build, background, reassess or mark done.
+- **Live Claude Code sessions.** Found from the running `claude` processes and their transcripts. Each one can be opened to read along, and continued from the phone.
+- **Notes.** Typed or spoken thoughts are filed under a project with a guessed urgency and reminders. Each note can become a chat (optionally reading the project's code) and then a build. A swipe left deletes one, after asking.
+- **Unfinished work.** Haiku sums up where my recent Claude Code sessions stand (next step, git state), so nothing half-done gets forgotten.
+- **Usage.** 5-hour and weekly plan usage from `rate_limit_event` and the usage call, per-task tokens from `modelUsage`, and warnings at 70% and 90%. Every projection is labelled as an estimate.
+- **Notifications.** Push through Firebase Cloud Messaging, plus an in-app bell with a history (swipe to remove, clear all) and a banner that pops in over any page.
+- **Phone terminal.** A PTY plus a server-side headless xterm screen model, so reconnecting shows the exact screen.
 
 ## How I built it: spike first, with Claude Code
 
@@ -48,15 +62,16 @@ Each finding became an architecture decision record ([`docs/adr/`](docs/adr), 14
 
 ### 3. Milestones with a "done when" test
 
-[`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md) lists ten milestones, each with a concrete check on the real phone. For example, milestone 1 was done when a task started from an Android phone over mobile data, streamed live, had one request approved from the phone, and finished, with nothing lost after locking the phone mid-task.
+[`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md) lists sixteen milestones, each with a concrete check on the real phone, and records what field use showed and changed. For example, milestone 1 was done when a task started from an Android phone over mobile data, streamed live, had one request approved from the phone, and finished, with nothing lost after locking the phone mid-task.
 
 ### 4. Tests the agent runs itself
 
-- **Scripted tests per feature** in `companion/scripts/`: merging, network outages (through a local proxy), permission memory and guard, automatic runs, notes, usage, terminal and chat. Most make no model calls at all; the rest use small Haiku prompts to keep usage low.
+- **Scripted tests per feature** in `companion/scripts/` (27 of them): merging, network outages (through a local proxy), permission memory and guard, "Don't ask", `.env` for builds, automatic runs, notes, the ingestor, live sessions, streamed voice, sync after reconnecting, usage, terminal and chat. Most make no model calls at all; the rest use small Haiku prompts or Whisper on the Mac to keep usage low.
 - **On-device tests on a real Android phone.** Claude Code runs `phone-test.ts` over wireless adb. It reads the screen with uiautomator, taps with `adb input` and saves screenshots, and those screenshots get reviewed rather than only the pass list. These tests found real bugs: a button hidden under Android 16's navigation bar, the keyboard covering the terminal's key bar, and a crash when closing a terminal.
 
 The project's `CLAUDE.md` sets the agent's working rules:
-- agents it starts work only in a sandbox folder;
+- builds work in real projects only in their own worktree and branch, are never pushed or deployed, and never read secrets;
+- Claude Code building DevOS never touches my real projects (tests use throwaway repositories);
 - it asks before changing machine settings;
 - servers bind to `127.0.0.1` or the tailnet, with a token on every request;
 - secrets stay in the Keychain;
@@ -66,6 +81,7 @@ The project's `CLAUDE.md` sets the agent's working rules:
 ## Run it
 
 - Companion: `cd companion && npm install && npm run dev` (needs Claude Code installed and signed in).
+- Voice: `brew install whisper-cpp` and a Whisper model in `companion/data/whisper/` (Gemini is the fallback).
 - Phone: `cd phone && flutter run`.
 
 Personal project, built for my own workflow on macOS and Android.

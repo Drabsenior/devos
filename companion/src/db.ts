@@ -47,6 +47,7 @@ if (!cols.has('folder')) db.exec('alter table tasks add column folder text');   
 if (!cols.has('resume_failures')) db.exec('alter table tasks add column resume_failures integer not null default 0');
 for (const f of readdirSync(DATA)) if (f.startsWith('devos.sqlite')) chmodSync(`${DATA}${f}`, 0o600);
 
+if (!new Set((db.prepare('pragma table_info(tasks)').all() as { name: string }[]).map(c => c.name)).has('env_noted')) db.exec('alter table tasks add column env_noted integer');   // the build has been told whether it has the .env
 export type Task = { id: string; project: string; prompt: string; status: string; branch: string | null; worktree: string | null;
   session_id: string | null; result: string | null; cost_usd: number | null; created_at: string; updated_at: string;
   base_branch: string | null; base_commit: string | null; merged_commit: string | null; resume_failures: number; allowed_rules: string | null;

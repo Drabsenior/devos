@@ -206,6 +206,12 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   const real = !task.folder && isReal(task.project);
   if (task.worktree) syncEnv(task.project, task.worktree);
   const withEnv = real && !!task.worktree && envOn(task.project);
+  // A build that ran without the .env and has it now: say so in this turn, or it trusts its earlier "there's no .env"
+  // (2026-12-18: it did, and kept saying database access was blocked). And the reverse when it's been taken away.
+  const hadEnv = (db.prepare('select env_noted from tasks where id = ?').get(task.id) as { env_noted: number | null } | undefined)?.env_noted ?? null;
+  if (resumeId && withEnv && hadEnv !== 1) prompt = `(Note from DevOS: the project's .env is now in your folder, copied in by the developer's choice, so the app, scripts and tests connect to the database as on the developer's machine. Forget earlier conclusions that you can't reach the database. Don't open or print the file; let the code load it. Reads and dry runs are fine; ask before writes.)\n\n${prompt}`;
+  if (resumeId && !withEnv && hadEnv === 1) prompt = `(Note from DevOS: the project's .env is no longer in your folder: the code can't reach the database now.)\n\n${prompt}`;
+  db.prepare('update tasks set env_noted = ? where id = ?').run(withEnv ? 1 : 0, task.id);
   const append = [unattended ? UNATTENDED : '', real ? (withEnv ? REAL_WITH_ENV : REAL) + projectInstructions(dir) : '', task.folder ? FROM_PHONE : ''].filter(Boolean).join('\n\n');
   const q = query({ prompt, options: {
     ...(append ? { systemPrompt: { type: 'preset' as const, preset: 'claude_code' as const, append } } : {}),

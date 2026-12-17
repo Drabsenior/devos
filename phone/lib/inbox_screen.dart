@@ -332,7 +332,7 @@ class _ThoughtCardState extends State<ThoughtCard> {
               ),
             const SizedBox(height: 2),
             Text(
-              '${item['source'] == 'voice' ? 'spoken' : 'typed'} · ${_ago(item['created_at'] as String)}'
+              '${item['source'] == 'voice' ? 'spoken' : 'typed'} · ${_ago(item['created_at'] as String)}${item['partial'] == 1 ? ' · only part of it arrived' : ''}'
               '${item['transcript'] == null || item['transcript'] == item['text']
                   ? ''
                   : item['clean'] == item['text']

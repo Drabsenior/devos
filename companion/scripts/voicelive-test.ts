@@ -9,7 +9,7 @@ rmSync(root, { recursive: true, force: true }); process.env.DEVOS_DATA = `${root
 // The Whisper model lives in the real data folder (too big to copy); without it, Gemini transcribes.
 process.env.DEVOS_WHISPER_MODEL ??= new URL('../data/whisper/ggml-large-v3-turbo-q5_0.bin', import.meta.url).pathname;
 const { db } = await import('../src/db.ts');
-const { startLive, addPcm, endLive, quietCut, wavOf } = await import('../src/voicelive.ts');
+const { startLive, addPcm, endLive, quietCut, wavOf, expireStale } = await import('../src/voicelive.ts');
 const { addVoiceMemo, speechToText } = await import('../src/voice.ts');
 
 const results: string[] = [];
@@ -67,6 +67,16 @@ const wl = words(liveText), ww = new Set(words(wholeText));
 const overlap = wl.filter(w => ww.has(w)).length / Math.max(1, wl.length);
 check('streamed words match the whole-memo words', overlap > 0.8, `${Math.round(overlap * 100)}% shared; ${wl.length} vs ${ww.size} distinct`);
 console.log(`\n  whole:    ${wholeText}\n  streamed: ${liveText}\n`);
+
+// 4b. A stream that stops halfway (the app closed, the link dropped): what arrived is kept and transcribed, marked partial.
+const c = startLive('test0003', true, false) as any;
+for (let off = 0, n = 0; off < 10 * BPS; off += PIECE, n++) addPcm(c.id, n, data.subarray(off, off + PIECE));
+expireStale(Date.now() + 3 * 60_000);
+const t3 = Date.now();
+while (['transcribing', 'recording'].includes(item(c.id).status) && Date.now() - t3 < 120_000) await sleep(100);
+check('a stream cut off halfway keeps what arrived', item(c.id).partial === 1 && item(c.id).audio === `${c.id}.wav` && item(c.id).text.length > 10, `"${String(item(c.id).text).slice(0, 60)}"`);
+const whole2 = addVoiceMemo(whole, 'wav', false, 'test0003', true) as any;
+check('…and the whole recording, arriving later, takes it over', whole2.id === c.id && item(c.id).partial === 0);
 
 // 5. The whole memo at once, for comparison.
 const t2 = Date.now();

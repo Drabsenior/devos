@@ -137,13 +137,22 @@ async function finish(l: Live) {
 export function dropLive(id: string) { const l = lives.get(id); if (l) { l.ended = true; lives.delete(id); } }
 
 /** Streams that stopped arriving: say so. The phone sends the whole recording when it can, which takes the item over. */
-setInterval(() => {
+export function expireStale(nowMs = Date.now()) {
   for (const l of lives.values()) {
-    if (l.ended || Date.now() - l.last < STALE_MS) continue;
+    if (l.ended || nowMs - l.last < STALE_MS) continue;
     lives.delete(l.id);
     const st = (db.prepare('select status from inbox where id = ?').get(l.id) as { status: string } | undefined)?.status;
-    // Shown as a failed memo (Dismiss), not "turning speech into text" forever; the whole recording, if the phone still
-    // has it, takes the item over when it arrives (addVoiceMemo).
-    if (st === 'recording') set(l.id, { status: 'new', error: "This memo didn't fully arrive. If your phone still has it, it's sent when the Mac answers; otherwise dismiss it." });
+    if (st !== 'recording') continue;
+    // What arrived is kept and transcribed, marked partial (2026-12-17: a memo cut off mid-stream was lost whole). If
+    // the phone still has the whole recording, it takes the item over when it arrives (addVoiceMemo).
+    const pcm = pcmOf(l);
+    if (pcm.length >= BPS) {
+      writeFileSync(`${AUDIO_DIR}${l.id}.wav`, wavOf(pcm), { mode: 0o600 });
+      set(l.id, { audio: `${l.id}.wav`, partial: 1 });
+      void transcribe(l.id);
+    } else {
+      set(l.id, { status: 'new', error: "This memo didn't arrive. If your phone still has it, it's sent when the Mac answers; otherwise dismiss it." });
+    }
   }
-}, 30_000).unref();
+}
+setInterval(() => expireStale(), 30_000).unref();

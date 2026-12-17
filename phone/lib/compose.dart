@@ -288,6 +288,11 @@ class _ComposeState extends State<_Compose> {
       if (!labels.contains('Keep as note')) ('Keep as note', Icons.sticky_note_2_outlined, () => _act({'action': 'idea'})),
     ];
     return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+      if (item?['partial'] == 1)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Text('Only part of this memo reached the Mac: the end may be missing.', style: small?.copyWith(color: theme.colorScheme.error)),
+        ),
       if (words.isNotEmpty)
         ConstrainedBox(
           constraints: const BoxConstraints(maxHeight: 220),

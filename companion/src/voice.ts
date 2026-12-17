@@ -36,6 +36,7 @@ if (!cols.has('audio')) db.exec('alter table inbox add column audio text');
 if (!cols.has('transcript')) db.exec('alter table inbox add column transcript text');   // Gemini's words, kept when the text is edited
 if (!cols.has('gemini_usd')) db.exec('alter table inbox add column gemini_usd real');   // transcription, kept apart from Claude spend
 if (!cols.has('clean')) db.exec('alter table inbox add column clean text');
+if (!cols.has('partial')) db.exec('alter table inbox add column partial integer not null default 0');   // only part of a streamed memo arrived
 if (!cols.has('client_id')) db.exec('alter table inbox add column client_id text');   // the phone's id for a recording: a retried upload isn't saved twice             // the router's cleaned-up version
 
 /** The key, read from the Keychain each time (so adding or changing it needs no restart). */
@@ -74,12 +75,12 @@ const MIME: Record<string, string> = { wav: 'audio/wav', m4a: 'audio/m4a', aac: 
 /** Save the memo and start transcribing it. Returns the new inbox item. */
 export function addVoiceMemo(audio: Buffer, ext: string, ask = false, clientId: string | null = null, hold = false) {
   if (clientId) {   // the phone retries until it hears back: the same recording arriving twice is one memo
-    const seen = db.prepare('select * from inbox where client_id = ?').get(clientId) as { id: string; audio: string | null; status: string } | undefined;
+    const seen = db.prepare('select * from inbox where client_id = ?').get(clientId) as { id: string; audio: string | null; status: string; partial?: number } | undefined;
     // A memo streamed live whose stream broke: the phone sends the whole recording, which takes over that item.
-    if (seen && (seen.status === 'recording' || seen.status === 'new') && !seen.audio && MIME[ext] && audio.length >= 1000) {
+    if (seen && ['recording', 'new', 'transcribing', 'routing'].includes(seen.status) && (!seen.audio || seen.partial) && MIME[ext] && audio.length >= 1000) {
       dropLive(seen.id);
       writeFileSync(`${AUDIO_DIR}${seen.id}.${ext}`, audio, { mode: 0o600 });
-      set(seen.id, { audio: `${seen.id}.${ext}`, text: '' });
+      set(seen.id, { audio: `${seen.id}.${ext}`, text: '', partial: 0 });
       void transcribe(seen.id);
       return db.prepare('select * from inbox where id = ?').get(seen.id);
     }

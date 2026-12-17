@@ -7,7 +7,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'busy.dart';
 import 'inbox_screen.dart' show CaptureBar;
 import 'note_screen.dart' show replyStyle, ChatBubble;
-import 'screens.dart' show ConnectionChip, TaskProgress, HomeButton, ChangesScreen;
+import 'screens.dart' show ConnectionChip, TaskProgress, HomeButton, ChangesScreen, ApprovalCard;
 import 'store.dart';
 import 'scroll_down.dart';
 
@@ -298,7 +298,71 @@ class ActivityScreen extends StatefulWidget {
 class _ActivityScreenState extends State<ActivityScreen> {
   bool _busy = false;
   final _scroll = ScrollController();
+  final _buildKey = GlobalKey();
   int _seen = -1;
+
+  Widget _sessionBar(ThemeData theme, Json a, String? taskId, List<Json> msgs, bool writing) {
+    final ts = a['task_status'] as String?;
+    final working = taskId != null && const ['running', 'waiting_approval', 'queued', 'paused_offline'].contains(ts);
+    if (working) {
+      final log = store.log[taskId] ?? const <Json>[];
+      final last = log.lastWhere((e) => e['kind'] == 'tool' || e['kind'] == 'text', orElse: () => const {});
+      final step = last.isEmpty
+          ? ''
+          : last['kind'] == 'tool'
+          ? '${(last['data'] as Json)['title']}'
+          : '${(last['data'] as Json)['text']}'.split('\n').first;
+      final words = switch (ts) {
+        'waiting_approval' => 'Waiting for your permission',
+        'queued' => 'Queued: it starts when your usage has room',
+        'paused_offline' => "Paused: the Mac lost its internet. It resumes by itself",
+        _ => 'Building what you agreed',
+      };
+      return Card(
+        margin: const EdgeInsets.only(top: 10),
+        color: theme.colorScheme.secondaryContainer,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Row(children: [
+              if (ts == 'running') const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) else const Icon(Icons.front_hand_outlined, size: 18),
+              const SizedBox(width: 10),
+              Expanded(child: Text(words, style: theme.textTheme.titleSmall)),
+              TextButton(
+                onPressed: () {
+                  final c = _buildKey.currentContext;
+                  if (c != null) Scrollable.ensureVisible(c, duration: const Duration(milliseconds: 450), curve: Curves.easeOutCubic);
+                },
+                child: const Text('Show progress'),
+              ),
+            ]),
+            if (step.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 4, right: 8),
+                child: Text(step, maxLines: 2, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace')),
+              ),
+            for (final ap in store.pending(taskId)) ApprovalCard(key: ValueKey('bar-approval-${ap['id']}'), store: store, approval: ap),
+          ]),
+        ),
+      );
+    }
+    if (!msgs.any((m) => m['role'] == 'claude' && m['status'] == 'done') || writing) return const SizedBox.shrink();
+    final again = taskId != null && !const ['merged', 'discarded'].contains(ts);
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: BusyButton(
+        onPressed: () async {
+          await _do('build-agreed');
+          // Follow it: the status card takes the button's place, just above the box.
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (_scroll.hasClients) _scroll.animateTo(_scroll.position.maxScrollExtent, duration: const Duration(milliseconds: 300), curve: Curves.easeOut);
+          });
+        },
+        icon: Icons.play_arrow,
+        label: Text(again ? 'Build what we agreed (continues the build)' : 'Build what we agreed'),
+      ),
+    );
+  }
   Store get store => widget.store;
 
   @override
@@ -470,7 +534,7 @@ class _ActivityScreenState extends State<ActivityScreen> {
                         children: [MarkdownBody(data: r['notes'] as String, selectable: true, styleSheet: replyStyle(theme))],
                       ),
                   ],
-                  if (taskId != null) TaskProgress(store: store, taskId: taskId),
+                  if (taskId != null) KeyedSubtree(key: _buildKey, child: TaskProgress(store: store, taskId: taskId)),
                   const SizedBox(height: 12),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
@@ -503,20 +567,9 @@ class _ActivityScreenState extends State<ActivityScreen> {
                           'and the build follows what you settle here.', style: small),
                     ),
                   for (final m in msgs) ChatBubble(m: m),
-                  // Turn what was settled into work, right here: a new build, or the finished build continuing with it.
-                  if (msgs.any((m) => m['role'] == 'claude' && m['status'] == 'done') &&
-                      !writing &&
-                      !const ['running', 'waiting_approval', 'queued', 'paused_offline'].contains(a['task_status']))
-                    Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: BusyButton(
-                        onPressed: () => _do('build-agreed'),
-                        icon: Icons.play_arrow,
-                        label: Text(taskId == null || const ['merged', 'discarded'].contains(a['task_status'])
-                            ? 'Build what we agreed'
-                            : 'Build what we agreed (continues the build)'),
-                      ),
-                    ),
+                  // The session's bottom line, right above the box: the build working (with its questions), or the button
+                  // to build what was settled (2026-12-17: the button vanished on tap and the build ran out of sight).
+                  _sessionBar(theme, a, taskId, msgs, writing),
                   if (stale)
                     Padding(
                       padding: const EdgeInsets.only(top: 8),

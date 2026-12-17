@@ -197,8 +197,9 @@ ${a.task_id ? (() => { const t = getTask(a.task_id!); return t ? `\nA build of i
 - Today: ${r.state}${r.wrong ? `\n- Likely wrong: ${r.wrong}` : ''}
 - How: ${r.fix}` : '\nIt hasn\'t been assessed yet.'}
 
-The developer is here to refine this: to add detail, correct what the request means, or disagree with the assessment.
-Their word on what they want wins over the assessment and over your own reading. Check the code when it matters, then say
+This is the developer's working session on this activity: they ask questions, refine it, disagree with the assessment,
+or take it further than the original request. They decide the scope: answer whatever they ask, even beyond the activity,
+and treat what they settle as what gets built. Their word on what they want wins over the assessment and over your own reading. Check the code when it matters, then say
 plainly what changes: the scope, the approach, the files, the size of the job. Keep it short. When they've settled
 something, restate it in one line starting with "**Agreed:**" so it's clear what the build will do. Whatever is
 built next from this activity gets this whole conversation.`;

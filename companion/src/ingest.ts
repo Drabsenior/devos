@@ -229,7 +229,7 @@ export function startBuild(id: string, background = false) {
   const prompt = `${activityText(a)}${r ? `\n\nAn assessment of the code (read-only) found:\n- Built: ${r.built}\n- Today: ${r.state}${r.wrong ? `\n- Likely wrong: ${r.wrong}` : ''}\n- How: ${r.fix}` : ''}
 
 ${conversation(a) ? `The developer talked it through on their phone. The conversation, whose decisions win over the request and the
-assessment above (the latest word wins):\n\n${conversation(a)}\n\n` : ''}Do this work in the codebase. Check the assessment against the code yourself before relying on it. Keep the change focused on this
+assessment above, including anything they added beyond the original request (they decide the scope; the latest word wins):\n\n${conversation(a)}\n\n` : ''}Do this work in the codebase. Check the assessment against the code yourself before relying on it. Keep the change focused on this
 request. If something is unclear or a decision is the developer's (behaviour a client will see, data changes, anything risky), ask
 before doing it. Run the relevant checks or tests before you finish, and end with what you changed and how to verify it.`;
   let t = startTask(a.project, prompt, background);
@@ -246,7 +246,7 @@ export function buildAgreed(id: string) {
   if (['running', 'waiting_approval', 'queued', 'paused_offline'].includes(t.status)) throw new Error('the build is still working: send it this once it has finished');
   const talk = conversation(a);
   if (!talk) throw new Error('nothing has been talked through yet');
-  resume(t.id, `The developer talked this activity through after your last run. Do what they settled (their latest word wins over the original request and your earlier plan), then run the relevant checks or tests and end with what you changed and how to verify it.\n\nThe conversation:\n\n${talk}`);
+  resume(t.id, `The developer talked this activity through after your last run. Build what they settled, even where it goes beyond the original activity: they decide the scope (their latest word wins over the original request and your earlier plan). Then run the relevant checks or tests and end with what you changed and how to verify it.\n\nThe conversation:\n\n${talk}`);
   return save(id, { status: 'building' });
 }
 

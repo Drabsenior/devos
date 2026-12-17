@@ -12,6 +12,7 @@ import 'notices.dart' show NoticeBell;
 
 import 'project_screen.dart' show showProject;
 import 'terminal_screen.dart';
+import 'scroll_down.dart';
 import 'store.dart';
 
 class PairScreen extends StatefulWidget {
@@ -495,7 +496,8 @@ class _TaskScreenState extends State<TaskScreen> {
                 child: Text('Your Claude Code session, continued from the phone in ${(t!['folder'] as String).replaceFirst(RegExp(r'^/Users/[^/]+'), '~')}. '
                     'Changes stay there, uncommitted; nothing is pushed.', style: Theme.of(context).textTheme.bodySmall),
               ),
-            Expanded(
+            ScrollDownExpanded(
+              controller: _scroll,
               child: Builder(builder: (context) {
                 final working = t?['status'] == 'running' ? _workingLine(entries) : null;
                 final count = entries.length + (working == null ? 0 : 1);

@@ -10,6 +10,7 @@ import 'inbox_screen.dart' show CaptureBar, showError;
 import 'screens.dart' show TaskScreen;
 import 'prompts_screen.dart' show ago;
 import 'store.dart';
+import 'scroll_down.dart';
 
 const _words = {'working': 'Working', 'running_tool': 'Running a tool', 'waiting': 'Waiting for you', 'idle': 'Idle'};
 String liveStatus(Object? s) => _words[s] ?? '$s';
@@ -164,7 +165,8 @@ class _LiveSessionScreenState extends State<LiveSessionScreen> {
         if (_error != null) Padding(padding: const EdgeInsets.all(12), child: Text(_error!, style: TextStyle(color: theme.colorScheme.error))),
         if (s == null && _error == null) const Expanded(child: Center(child: CircularProgressIndicator())),
         if (s != null)
-          Expanded(
+          ScrollDownExpanded(
+            controller: _scroll,
             child: ListView.builder(
               controller: _scroll,
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),

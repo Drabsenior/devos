@@ -9,6 +9,7 @@ import 'ideas_screen.dart';
 import 'inbox_screen.dart' show CaptureBar, ThoughtCard, showError;
 import 'screens.dart' show TaskScreen, TaskProgress, HomeButton;
 import 'store.dart';
+import 'scroll_down.dart';
 
 /// Open a note: its words, its reminder, where it stands, and its conversation with Claude.
 void showNote(BuildContext context, Store store, String ideaId) =>
@@ -235,7 +236,8 @@ class _NoteScreenState extends State<NoteScreen> {
         ),
         body: Column(children: [
           if (_busy) const LinearProgressIndicator(),
-          Expanded(
+          ScrollDownExpanded(
+            controller: _scroll,
             child: ListView(
               controller: _scroll,
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),

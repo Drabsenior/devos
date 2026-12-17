@@ -7,8 +7,9 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'busy.dart';
 import 'inbox_screen.dart' show CaptureBar;
 import 'note_screen.dart' show replyStyle, ChatBubble;
-import 'screens.dart' show ConnectionChip, TaskProgress, HomeButton;
+import 'screens.dart' show ConnectionChip, TaskProgress, HomeButton, ChangesScreen;
 import 'store.dart';
+import 'scroll_down.dart';
 
 const _built = {'yes': 'Built', 'partly': 'Partly built', 'no': 'Not built', 'unclear': 'Unclear'};
 
@@ -393,7 +394,8 @@ class _ActivityScreenState extends State<ActivityScreen> {
             appBar: AppBar(title: Text(a['source_name'] as String? ?? 'Activity'), actions: [ConnectionChip(store: store)]),
             body: Column(children: [
               if (_busy) const LinearProgressIndicator(),
-              Expanded(
+              ScrollDownExpanded(
+                controller: _scroll,
                 child: ListView(controller: _scroll, padding: const EdgeInsets.fromLTRB(16, 8, 16, 24), children: [
                   Text(a['title'] as String, style: theme.textTheme.titleLarge),
                   const SizedBox(height: 8),
@@ -408,6 +410,38 @@ class _ActivityScreenState extends State<ActivityScreen> {
                   ]),
                   const SizedBox(height: 8),
                   Text(activityState(a), style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.primary)),
+                  // The build is finished: what to do next, at the top, not after the whole log (2026-12-17).
+                  if (taskId != null && const ['done', 'merged', 'failed'].contains(a['task_status']))
+                    Card(
+                      margin: const EdgeInsets.only(top: 10),
+                      color: theme.colorScheme.secondaryContainer,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                          Text(
+                            a['task_status'] == 'merged'
+                                ? 'Built and merged.'
+                                : a['task_status'] == 'failed'
+                                ? "The build didn't finish: see the log below."
+                                : 'Built: review the changes and merge them, then mark it done.',
+                            style: theme.textTheme.titleSmall,
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(spacing: 8, runSpacing: 8, children: [
+                            if (a['task_status'] == 'done')
+                              FilledButton.icon(
+                                onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ChangesScreen(store: store, taskId: taskId))),
+                                icon: const Icon(Icons.difference, size: 18),
+                                label: const Text('Review changes'),
+                              ),
+                            if (a['status'] != 'done')
+                              BusyButton.tonal(onPressed: () => _do('done'), icon: Icons.check, label: const Text('Mark done')),
+                            if (a['crm_open'] == 1)
+                              BusyButton.outlined(onPressed: () => _crmDone(a), icon: Icons.task_alt, label: Text('Done in ${a['source_name'] ?? 'CRM'}')),
+                          ]),
+                        ]),
+                      ),
+                    ),
                   section('What was asked', a['description'] as String?),
                   section('Notes in ${a['source_name'] ?? 'the CRM'}', a['notes'] as String?),
                   const Divider(height: 32),

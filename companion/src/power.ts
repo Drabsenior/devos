@@ -6,6 +6,8 @@ import { spawn, execFile, execFileSync, type ChildProcess } from 'node:child_pro
 import { notify } from './push.ts';
 import { tailnetBrief } from './tailnet.ts';
 import { emit } from './events.ts';
+import { db } from './db.ts';
+import { canReachApi } from './net.ts';
 import { embeddedTailnet, missingTools } from './config.ts';
 
 const missing = missingTools();
@@ -35,6 +37,9 @@ export function setAway(on: boolean, why: string) {
   const src = powerSource(), pct = batteryPercent();
   if (on && src === 'battery' && pct !== null && pct <= STOP_AT) throw new Error(`The battery is at ${pct}%. Away mode on battery needs more than ${STOP_AT}%: plug in the charger.`);
   away = on ? { since: new Date().toISOString(), sawLocked: false, warned: false, source: src } : null;
+  // Kept on disk: a restart or a crash of the companion (launchd starts it again) must not end Away mode (2026-12-17).
+  if (away) db.prepare("insert into settings (key, value) values ('away', ?) on conflict(key) do update set value = excluded.value").run(away.since);
+  else db.prepare("delete from settings where key = 'away'").run();
   apply();
   emit(null, 'away', { on, why });
   publish();
@@ -125,6 +130,14 @@ function canShutDown(): Promise<void> {
 }
 
 export function startPowerMonitor() {
+  const saved = (db.prepare("select value from settings where key = 'away'").get() as { value: string } | undefined)?.value;
+  if (saved) {
+    try { setAway(true, 'kept on after the companion restarted'); if (away) away.since = saved; }
+    catch (e) { db.prepare("delete from settings where key = 'away'").run(); push(`Away mode ended after a restart: ${(e as Error).message}`); }
+  }
+  // Is the internet there? Checked every minute, not only when a task fails: the phone shows it (2026-12-17: a check
+  // at start-up on a slow hotspot said "no internet" for hours).
+  setInterval(() => void canReachApi().then(setOnline), 60_000).unref();
   setInterval(() => {
     const now = Date.now();
     if (now - lastTick > 30_000) {   // the process didn't run for 30+ s: the Mac was asleep

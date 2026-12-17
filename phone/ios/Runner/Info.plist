@@ -66,5 +66,16 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>DevOS records voice notes and spoken messages, and turns them into text on your Mac.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>DevOS talks to the companion app on your Mac.</string>
+	<!-- The Mac's companion speaks plain HTTP over your private Tailscale network (encrypted by Tailscale itself,
+	     ADR 0010), which App Transport Security would otherwise refuse. -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
 </dict>
 </plist>

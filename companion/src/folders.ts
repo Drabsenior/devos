@@ -97,8 +97,18 @@ export function setBypass(project: string, on: boolean) {
 // copy, so its scripts and tests connect like the developer's own runs. Claude still can't open them (the secrets
 // guard), and they're kept out of the build's commits. Off by default.
 if (!new Set((db.prepare('pragma table_info(projects)').all() as { name: string }[]).map(c => c.name)).has('env_files')) db.exec('alter table projects add column env_files integer not null default 0');
-export const envOn = (project: string) => !!(db.prepare('select env_files from projects where name = ?').get(project) as { env_files: number } | undefined)?.env_files;
-export function setEnvOn(project: string, on: boolean) { db.prepare('update projects set env_files = ? where name = ?').run(on ? 1 : 0, project); }
+// The developer wants it for every project (2026-12-18): "env_all" makes it the default, projects linked later included.
+// A project's own switch still wins: 1 = on, 2 = turned off for that project, 0 = the default.
+const envAll = () => (db.prepare("select value from settings where key = 'env_all'").get() as { value: string } | undefined)?.value === '1';
+export const envOn = (project: string) => {
+  const v = (db.prepare('select env_files from projects where name = ?').get(project) as { env_files: number } | undefined)?.env_files ?? 0;
+  return v === 1 || (v === 0 && envAll());
+};
+export function setEnvOn(project: string, on: boolean) { db.prepare('update projects set env_files = ? where name = ?').run(on ? 1 : 2, project); }
+export function setEnvAll(on: boolean) {
+  db.prepare("insert into settings (key, value) values ('env_all', ?) on conflict(key) do update set value = excluded.value").run(on ? '1' : '0');
+  db.prepare('update projects set env_files = 0').run();   // every project back to the default
+}
 
 export const worksHere = (project: string) => !!(db.prepare('select works from projects where name = ?').get(project) as { works: number } | undefined)?.works;
 

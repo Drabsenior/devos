@@ -11,7 +11,7 @@ git(repo, 'init', '-q', '-b', 'main'); writeFileSync(`${repo}/app.js`, 'x'); wri
 git(repo, 'add', 'app.js', '.env.example'); git(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init');
 const { db } = await import('../src/db.ts');
 const { syncEnv, REAL, REAL_WITH_ENV } = await import('../src/agent.ts');
-const { setEnvOn, envOn } = await import('../src/folders.ts');
+const { setEnvOn, envOn, setEnvAll } = await import('../src/folders.ts');
 db.prepare("insert or replace into projects (name, description, updated_at, kind) values ('envdemo', '', '2026', 'repo')").run();
 const wt = `${root}/wt`; git(repo, 'worktree', 'add', '-q', '-b', 'devos/t1', wt);
 const results: string[] = []; const check = (n: string, ok: boolean, d = '') => results.push(`${ok ? 'PASS' : 'FAIL'}  ${n}${d ? ` (${d})` : ''}`);
@@ -26,6 +26,12 @@ check('…and never committed', !git(wt, 'diff', '--cached', '--name-only').incl
 check('the build is told it has the .env and must not write to production unasked', REAL_WITH_ENV !== REAL && REAL_WITH_ENV.includes('explicit') && !REAL_WITH_ENV.includes('are not in\n  this copy'));
 setEnvOn('envdemo', false); syncEnv('envdemo', wt);
 check('off again: the copy is removed', !existsSync(`${wt}/.env`));
+setEnvAll(true);
+check('"all projects" makes it the default', envOn('envdemo') && envOn('a-project-linked-later'));
+setEnvOn('envdemo', false);
+check("…and a project's own switch still turns it off", !envOn('envdemo') && envOn('a-project-linked-later'));
+setEnvAll(false);
+check('all off again', !envOn('envdemo') && !envOn('a-project-linked-later'));
 
 console.log(results.join('\n')); const failed = results.filter(x => x.startsWith('FAIL')).length;
 console.log(`\n${results.length - failed}/${results.length} passed`); process.exit(failed ? 1 : 0);

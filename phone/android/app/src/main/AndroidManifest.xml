@@ -2,6 +2,11 @@
     <uses-permission android:name="android.permission.INTERNET"/>
     <!-- Approvals reach the phone while it's locked (Firebase Cloud Messaging). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <!-- Voice memos keep recording when the screen locks or you leave the app (2026-12-17: Android silenced the
+         microphone of a memo whose screen went off, and the words were lost). -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
     <!-- The companion is reached over Tailscale (WireGuard-encrypted), at http://100.x.y.z (ADR 0010). -->
     <application
         android:label="DevOS"
@@ -39,6 +44,10 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+        <service
+            android:name="com.llfbandit.record.service.AudioRecordingService"
+            android:foregroundServiceType="microphone"
+            android:exported="false" />
     </application>
     <!-- Required to query activities that can process text, see:
          https://developer.android.com/training/package-visibility and

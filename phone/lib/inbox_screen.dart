@@ -6,6 +6,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:record/record.dart';
 
+import 'live_memo.dart' show kRecordService;
+
 import 'ideas_screen.dart';
 import 'screens.dart';
 import 'note_screen.dart' show showNote;
@@ -13,7 +15,8 @@ import 'store.dart';
 
 /// How every memo is recorded: AAC at 32 kbit/s, 16 kHz mono. Clear speech at about 240 KB a minute (WAV was 2 MB),
 /// so a long memo uploads in seconds over mobile data. The Mac converts it for Gemini.
-const kMemoConfig = RecordConfig(encoder: AudioEncoder.aacLc, sampleRate: 16000, numChannels: 1, bitRate: 32000, autoGain: true, noiseSuppress: true);
+const kMemoConfig = RecordConfig(encoder: AudioEncoder.aacLc, sampleRate: 16000, numChannels: 1, bitRate: 32000, autoGain: true, noiseSuppress: true,
+    androidConfig: kRecordService);
 
 /// Tasks a thought can be sent to as a follow-up (the companion's resumable statuses).
 const _followable = {'done', 'failed', 'interrupted', 'needs_you', 'paused_offline'};

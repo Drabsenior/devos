@@ -76,7 +76,8 @@ class _ComposeState extends State<_Compose> {
   void dispose() {
     _tick?.cancel();
     _rec.dispose();
-    _live?.cancel().whenComplete(() {});
+    // Closed while recording (Back, a swipe): what was said is kept and sent, as if Stop. Only Cancel throws it away.
+    _live?.stop().catchError((_) => null);
     _text.dispose();
     _focus.dispose();
     super.dispose();

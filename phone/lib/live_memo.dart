@@ -14,7 +14,11 @@ import 'package:record/record.dart';
 
 import 'store.dart';
 
-const kLiveConfig = RecordConfig(encoder: AudioEncoder.pcm16bits, sampleRate: 16000, numChannels: 1, autoGain: true, noiseSuppress: true);
+/// Recorded through a foreground service on Android: the microphone stays on when the screen locks or you switch apps
+/// (without it, Android hands a backgrounded app silence).
+const kRecordService = AndroidRecordConfig(service: AndroidService(title: 'DevOS is recording', content: 'Your voice memo'));
+const kLiveConfig = RecordConfig(encoder: AudioEncoder.pcm16bits, sampleRate: 16000, numChannels: 1, autoGain: true, noiseSuppress: true,
+    androidConfig: kRecordService);
 const _piece = 2 * 32000;   // bytes in 2 s
 
 class LiveMemo {

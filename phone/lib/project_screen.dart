@@ -3,7 +3,7 @@
 import 'package:flutter/material.dart';
 
 import 'ideas_screen.dart' show NoteTile, noteRank, projectLabel, statusLabels, general, swipeNote;
-import 'screens.dart' as s show TaskScreen, statusLabel, taskStatusIcon, newTask, ConnectionChip;
+import 'screens.dart' as s show TaskScreen, statusLabel, taskStatusIcon, newTask, ConnectionChip, DontAskSwitch;
 import 'activities_screen.dart';
 import 'store.dart';
 
@@ -186,66 +186,9 @@ class _FolderRow extends StatelessWidget {
               value: works,
               onChanged: (v) => _setWorks(context, v),
             ),
-          if (folder != null && works) _BypassSwitch(store: store, project: project),
+          if (folder != null && works) s.DontAskSwitch(store: store, project: project, dense: false),
         ]),
       );
-}
-
-/// "Don't ask" (asked 2026-12-17): this project's tasks stop asking permission for ordinary commands and edits, like
-/// Claude Code's bypass. Turning it on is confirmed, with what still asks and what's still refused.
-class _BypassSwitch extends StatefulWidget {
-  const _BypassSwitch({required this.store, required this.project});
-  final Store store;
-  final String project;
-  @override
-  State<_BypassSwitch> createState() => _BypassSwitchState();
-}
-
-class _BypassSwitchState extends State<_BypassSwitch> {
-  bool _busy = false;
-
-  Future<void> _set(bool on) async {
-    final m = ScaffoldMessenger.of(context);
-    if (on) {
-      final ok = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text("Don't ask for this project?"),
-          content: const Text('Its tasks run commands and edit files without asking you, each in its own copy of the project '
-              'on its own branch: nothing reaches your code until you Merge.\n\n'
-              'Still asks you: risky commands (deleting folders, git reset --hard, rewriting history), anything touching '
-              '.env or keys, and writing outside the task\'s copy.\n\nStill refused: pushing, deploying, publishing.'),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text("Don't ask")),
-          ],
-        ),
-      );
-      if (ok != true) return;
-    }
-    setState(() => _busy = true);
-    try {
-      await widget.store.setBypass(widget.project, on);
-    } catch (e) {
-      m.showSnackBar(SnackBar(content: Text('$e'.replaceFirst('Exception: ', ''))));
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final on = widget.store.projectDetails.any((p) => p['name'] == widget.project && p['bypass'] == true);
-    return SwitchListTile(
-      title: const Text("Don't ask"),
-      subtitle: Text(on
-          ? 'Tasks just work. Risky commands and secrets still ask; push and deploy are refused.'
-          : 'Tasks ask you before each command and edit outside their copy'),
-      secondary: _busy ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)) : null,
-      value: on,
-      onChanged: _busy ? null : _set,
-    );
-  }
 }
 
 class _FolderPicker extends StatefulWidget {

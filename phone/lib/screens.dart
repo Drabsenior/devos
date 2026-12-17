@@ -624,11 +624,29 @@ class _ApprovalCardState extends State<ApprovalCard> {
               const SizedBox(width: 12),
               Expanded(child: BusyButton(onPressed: _busy ? null : () => _send('allow'), label: const Text('Allow'))),
             ]),
+            // The shortcut to "Don't ask" for the whole project, from the question that made you want it.
+            if (_project != null && !_bypassed)
+              Align(
+                alignment: Alignment.center,
+                child: BusyButton.text(
+                  onPressed: _busy
+                      ? null
+                      : () async {
+                          if (!await confirmBypass(context, _project!)) return;
+                          await widget.store.setBypass(_project!, true);
+                          await _send('allow');
+                        },
+                  label: Text("Allow, and don't ask again in $_project"),
+                ),
+              ),
           ]),
         ),
       ),
     );
   }
+
+  String? get _project => widget.store.tasks[widget.approval['task_id']]?['project'] as String?;
+  bool get _bypassed => widget.store.projectDetails.any((p) => p['name'] == _project && p['bypass'] == true);
 
   Future<void> _send(String decision) async {
     setState(() => _busy = true);
@@ -1237,6 +1255,10 @@ class _TaskActionsState extends State<_TaskActions> {
                 ),
               ]),
             ),
+          // "Don't ask" for this task's project, right where the questions come (only where tasks work in your code).
+          if (['running', 'waiting_approval', 'interrupted', 'paused_offline', 'needs_you', 'queued', 'done', 'failed'].contains(status) &&
+              widget.store.projectDetails.any((p) => p['name'] == t['project'] && p['works'] == true))
+            DontAskSwitch(store: widget.store, project: t['project'] as String),
           if (_reviewable.contains(status) && t['branch'] != null)
             Padding(
               padding: const EdgeInsets.only(top: 8),
@@ -1495,4 +1517,65 @@ List<Json> withoutRepeat(List<Json> entries) {
     if (e['kind'] == 'text') lastText = text as String?;
   }
   return out;
+}
+
+/// Confirm "Don't ask" for a project: what still asks, what's still refused.
+Future<bool> confirmBypass(BuildContext context, String project) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text("Don't ask in $project?"),
+        content: const Text('Its tasks run commands and edit files without asking you, each in its own copy of the project '
+            'on its own branch: nothing reaches your code until you Merge.\n\n'
+            'Still asks you: risky commands (deleting folders, git reset --hard, rewriting history), anything touching '
+            '.env or keys, and writing outside the task\'s copy.\n\nStill refused: pushing, deploying, publishing.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text("Don't ask")),
+        ],
+      ),
+    ) ==
+    true;
+
+/// The project's "Don't ask" switch (on its page, and on its tasks).
+class DontAskSwitch extends StatefulWidget {
+  const DontAskSwitch({super.key, required this.store, required this.project, this.dense = true});
+  final Store store;
+  final String project;
+  final bool dense;
+  @override
+  State<DontAskSwitch> createState() => _DontAskSwitchState();
+}
+
+class _DontAskSwitchState extends State<DontAskSwitch> {
+  bool _busy = false;
+
+  Future<void> _set(bool on) async {
+    final m = ScaffoldMessenger.of(context);
+    if (on && !await confirmBypass(context, widget.project)) return;
+    setState(() => _busy = true);
+    try {
+      await widget.store.setBypass(widget.project, on);
+    } catch (e) {
+      m.showSnackBar(SnackBar(content: Text(busyError(e))));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final on = widget.store.projectDetails.any((p) => p['name'] == widget.project && p['bypass'] == true);
+    return SwitchListTile(
+      dense: widget.dense,
+      contentPadding: widget.dense ? EdgeInsets.zero : null,
+      title: Text(widget.dense ? "Don't ask in ${widget.project}" : "Don't ask"),
+      subtitle: Text(on
+          ? 'Tasks just work. Risky commands and secrets still ask; push and deploy are refused.'
+          : 'Tasks ask you before each command, and before edits outside their copy'),
+      secondary: _busy ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)) : null,
+      value: on,
+      onChanged: _busy ? null : _set,
+    );
+  }
 }

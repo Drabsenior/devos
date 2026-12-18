@@ -51,7 +51,7 @@ if (!new Set((db.prepare('pragma table_info(tasks)').all() as { name: string }[]
 export type Task = { id: string; project: string; prompt: string; status: string; branch: string | null; worktree: string | null;
   session_id: string | null; result: string | null; cost_usd: number | null; created_at: string; updated_at: string;
   base_branch: string | null; base_commit: string | null; merged_commit: string | null; resume_failures: number; allowed_rules: string | null;
-  auto_run: number; auto_started_at: string | null; auto_when: 'leftover' | 'reset'; auto_added_at: string | null; folder: string | null };
+  auto_run: number; auto_started_at: string | null; auto_when: 'leftover' | 'reset'; auto_added_at: string | null; folder: string | null; next_message?: string | null };
 export type Approval = { id: string; task_id: string; tool: string; input: string; title: string; status: string;
   message: string | null; created_at: string; answered_at: string | null; suggested: string | null; reason: string | null };
 export type Event = { id: number; task_id: string | null; kind: string; data: unknown; at: string };

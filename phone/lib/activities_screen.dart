@@ -7,10 +7,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import 'busy.dart';
-import 'chat_build.dart';
-import 'inbox_screen.dart' show CaptureBar;
-import 'note_screen.dart' show replyStyle, ChatBubble;
-import 'screens.dart' show ConnectionChip, TaskProgress, HomeButton, ChangesScreen, ApprovalCard, TaskScreen;
+import 'session.dart';
+import 'note_screen.dart' show replyStyle;
+import 'screens.dart' show ConnectionChip, HomeButton, ChangesScreen;
 import 'store.dart';
 import 'scroll_down.dart';
 
@@ -302,133 +301,54 @@ class _ActivityScreenState extends State<ActivityScreen> {
   bool _busy = false;
   final _scroll = ScrollController();
   int _seen = -1;
-
-  Widget _sessionBar(ThemeData theme, Json a, String? taskId, List<Json> msgs, bool writing) {
-    final ts = a['task_status'] as String?;
-    final working = taskId != null && const ['running', 'waiting_approval', 'queued', 'paused_offline'].contains(ts);
-    if (working) {
-      final log = store.log[taskId] ?? const <Json>[];
-      final last = log.lastWhere((e) => e['kind'] == 'tool' || e['kind'] == 'text', orElse: () => const {});
-      // How long the current step has run: a slow install looks alive, not stuck.
-      final since = DateTime.tryParse(log.isEmpty ? '' : '${log.last['at']}');
-      final mins = since == null ? 0 : DateTime.now().difference(since).inMinutes;
-      final step = last.isEmpty
-          ? ''
-          : last['kind'] == 'tool'
-          ? '${(last['data'] as Json)['title']}'
-          : '${(last['data'] as Json)['text']}'.split('\n').first;
-      final words = switch (ts) {
-        'waiting_approval' => 'Waiting for your permission',
-        'queued' => 'Queued: it starts when your usage has room',
-        'paused_offline' => "Paused: the Mac lost its internet. It resumes by itself",
-        _ => 'Building what you agreed',
-      };
-      return Card(
-        margin: const EdgeInsets.only(top: 10),
-        color: theme.colorScheme.secondaryContainer,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Row(children: [
-              if (ts == 'running') const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) else const Icon(Icons.front_hand_outlined, size: 18),
-              const SizedBox(width: 10),
-              Expanded(child: Text(words, style: theme.textTheme.titleSmall)),
-              // The build's own page: the whole live log, its questions, a follow-up box. (Scrolling up to the card on this
-              // page did nothing: a long list doesn't build what's far off screen.)
-              TextButton(
-                onPressed: () => Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => TaskScreen(store: store, taskId: taskId))),
-                child: const Text('Show progress'),
-              ),
-            ]),
-            if (step.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 4, right: 8),
-                child: Text(step, maxLines: 2, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace')),
-              ),
-            if (ts == 'running' && mins >= 1)
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: Text('Running for $mins min${mins >= 8 ? ' (installs and test runs can be slow)' : ''}', style: theme.textTheme.labelSmall),
-              ),
-            for (final ap in store.pending(taskId)) ApprovalCard(key: ValueKey('bar-approval-${ap['id']}'), store: store, approval: ap),
-          ]),
-        ),
-      );
-    }
-    if (!msgs.any((m) => m['role'] == 'claude' && m['status'] == 'done') || writing) return const SizedBox.shrink();
-    final again = taskId != null && !const ['merged', 'discarded'].contains(ts);
-    // Offered again only when something new was said since the build last started (2026-12-18: after a build finished,
-    // the same button sat there as if nothing had been built).
-    if (again) {
-      final log = store.log[taskId] ?? const <Json>[];
-      // When the build last got its instructions: started, or the latest follow-up sent to it.
-      final started = [
-        '${store.tasks[taskId]?['created_at'] ?? ''}',
-        for (final e in log)
-          if (e['kind'] == 'resumed') '${e['at']}',
-      ].reduce((x, y) => y.compareTo(x) > 0 ? y : x);
-      final lastSaid = msgs.where((m) => m['role'] == 'you').map((m) => '${m['at']}').fold<String>('', (x, y) => y.compareTo(x) > 0 ? y : x);
-      if (lastSaid.isEmpty || lastSaid.compareTo(started) <= 0) {
-        return Padding(
-          padding: const EdgeInsets.only(top: 10, left: 4),
-          child: Text('The build has everything said here. Say more and "Build what we agreed" comes back.', style: theme.textTheme.bodySmall),
-        );
-      }
-    }
-    return Padding(
-      padding: const EdgeInsets.only(top: 10),
-      child: BusyButton(
-        onPressed: () async {
-          await _do('build-agreed');
-          // Follow it: the status card takes the button's place, just above the box.
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (_scroll.hasClients) _scroll.animateTo(_scroll.position.maxScrollExtent, duration: const Duration(milliseconds: 300), curve: Curves.easeOut);
-          });
-        },
-        icon: Icons.play_arrow,
-        label: Text(again ? 'Build what we agreed (continues the build)' : 'Build what we agreed'),
-      ),
-    );
-  }
   Store get store => widget.store;
-
-  Timer? _tick;   // "running for N min" moves on even when the build is quiet (a long install)
 
   @override
   void initState() {
     super.initState();
-    _tick = Timer.periodic(const Duration(seconds: 30), (_) {
-      if (mounted) setState(() {});
-    });
-    final cid = store.activities[widget.id]?['chat_id'] as String?;
+    final a = store.activities[widget.id];
+    final cid = a?['chat_id'] as String?;
     if (cid != null && (store.chatMessages[cid] ?? const []).isEmpty) store.openChat(cid).catchError((_) {});
+    final tid = a?['task_id'] as String?;
+    if (tid != null) store.loadTaskLog(tid);
   }
 
   @override
   void dispose() {
-    _tick?.cancel();
     _scroll.dispose();
     super.dispose();
   }
 
-  /// Keep the newest words in view while Claude answers (unless scrolled up to read).
+  /// Keep the newest in view as messages and build steps arrive (unless scrolled up to read).
   void _follow(int size) {
     if (size == _seen) return;
     final first = _seen < 0;
     _seen = size;
-    if (first) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_scroll.hasClients) return;
       final p = _scroll.position;
-      if (p.maxScrollExtent - p.pixels < 600) _scroll.animateTo(p.maxScrollExtent, duration: const Duration(milliseconds: 200), curve: Curves.easeOut);
+      if (first) {
+        _scroll.jumpTo(p.maxScrollExtent);
+      } else if (p.maxScrollExtent - p.pixels < 600) {
+        _scroll.animateTo(p.maxScrollExtent, duration: const Duration(milliseconds: 200), curve: Curves.easeOut);
+      }
     });
   }
 
-  Future<void> _say(String text) async {
+  void _toBottom() => WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_scroll.hasClients) _scroll.animateTo(_scroll.position.maxScrollExtent, duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
+      });
+
+  Future<void> _ask(String text) async {
     await store.activitySay(widget.id, text);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scroll.hasClients) _scroll.animateTo(_scroll.position.maxScrollExtent, duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
-    });
+    _toBottom();
+  }
+
+  Future<void> _build(String text) async {
+    final m = ScaffoldMessenger.of(context);
+    final how = await store.sessionBuild('activity', widget.id, text);
+    if (how == 'queued') m.showSnackBar(const SnackBar(content: Text('The build is still working: it gets this the moment it finishes.')));
+    _toBottom();
   }
 
   Future<void> _do(String action, [Json? body]) async {
@@ -467,20 +387,20 @@ class _ActivityScreenState extends State<ActivityScreen> {
           final a = store.activities[widget.id];
           if (a == null) return Scaffold(appBar: AppBar(actions: const [HomeButton()]), body: const Center(child: Text('This activity is gone.')));
           final r = a['assessment'] as Json?;
-          final small = theme.textTheme.bodySmall;
           final taskId = a['task_id'] as String?;
-          final canBuild = taskId == null && a['status'] != 'done' && a['status'] != 'assessing';
+          if (taskId != null && store.log[taskId] == null) store.loadTaskLog(taskId);
           final cid = a['chat_id'] as String?;
           final msgs = cid == null ? const <Json>[] : (store.chatMessages[cid] ?? const <Json>[]);
           final writing = msgs.isNotEmpty && msgs.last['status'] == 'writing';
-          _follow(msgs.length * 100000 + (msgs.isEmpty ? 0 : (msgs.last['text'] as String).length));
-          // Talked since it was last assessed: offer to assess again with what was said.
-          final lastSaid = msgs.where((m) => m['role'] == 'you').map((m) => m['at'] as String).fold<String>('', (x, y) => y.compareTo(x) > 0 ? y : x);
-          final stale = lastSaid.isNotEmpty && !writing && a['status'] == 'assessed' && lastSaid.compareTo(a['assessed_at'] as String? ?? '') > 0;
+          final ts = a['task_status'] as String?;
+          final working = const ['running', 'waiting_approval', 'queued', 'paused_offline'].contains(ts);
+          final steps = taskId == null ? 0 : (store.log[taskId]?.length ?? 0);
+          _follow(msgs.length * 100000 + (msgs.isEmpty ? 0 : (msgs.last['text'] as String).length) + steps * 7);
+          final talked = msgs.isNotEmpty || taskId != null;
           Widget section(String title, String? text) => text == null || text.trim().isEmpty
               ? const SizedBox.shrink()
               : Padding(
-                  padding: const EdgeInsets.only(top: 12),
+                  padding: const EdgeInsets.only(top: 10),
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Text(title, style: theme.textTheme.titleSmall),
                     const SizedBox(height: 4),
@@ -489,143 +409,126 @@ class _ActivityScreenState extends State<ActivityScreen> {
                 );
           return Scaffold(
             appBar: AppBar(
-              title: Text(a['source_name'] as String? ?? 'Activity'),
-              actions: [ConnectionChip(store: store)],
-              bottom: chatBuildBar(context, store, onBuild: false, activityId: widget.id),
+              title: Text(a['title'] as String, maxLines: 1, overflow: TextOverflow.ellipsis),
+              actions: [
+                const HomeButton(),
+                IconButton(
+                  tooltip: 'Build settings',
+                  icon: const Icon(Icons.tune),
+                  onPressed: () => showSessionSettings(
+                    context,
+                    store,
+                    project: a['project'] as String,
+                    taskId: taskId,
+                    extra: SwitchListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Work on it in the background'),
+                      subtitle: const Text('Builds by itself when your usage has room, and asks you when it needs a decision'),
+                      value: a['background'] == 1,
+                      onChanged: a['status'] == 'done' ? null : (v) => _do('background', {'on': v}),
+                    ),
+                  ),
+                ),
+                PopupMenuButton<String>(
+                  tooltip: 'More',
+                  onSelected: (v) => switch (v) {
+                    'done' => _do('done'),
+                    'undone' => _do('done', {'on': false}),
+                    'crm' => _crmDone(a),
+                    'assess' => _do('assess'),
+                    _ => null,
+                  },
+                  itemBuilder: (_) => [
+                    if (a['status'] != 'done') const PopupMenuItem(value: 'done', child: Text('Mark done')) else const PopupMenuItem(value: 'undone', child: Text('Not done')),
+                    if (a['crm_open'] == 1) PopupMenuItem(value: 'crm', child: Text('Mark done in ${a['source_name'] ?? 'the CRM'}')),
+                    if (a['status'] != 'assessing' && a['status'] != 'new') const PopupMenuItem(value: 'assess', child: Text('Assess again (with the conversation)')),
+                  ],
+                ),
+              ],
             ),
             body: Column(children: [
               if (_busy) const LinearProgressIndicator(),
               ScrollDownExpanded(
                 controller: _scroll,
-                child: ListView(controller: _scroll, padding: const EdgeInsets.fromLTRB(16, 8, 16, 24), children: [
-                  Text(a['title'] as String, style: theme.textTheme.titleLarge),
-                  const SizedBox(height: 8),
-                  Wrap(spacing: 6, runSpacing: 6, children: [
+                child: ListView(controller: _scroll, padding: const EdgeInsets.fromLTRB(16, 8, 16, 16), children: [
+                  // What it is: one compact header; the request and the assessment fold away once you're working on it.
+                  Wrap(spacing: 6, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
                     Chip(
+                      visualDensity: VisualDensity.compact,
                       avatar: Icon(Icons.circle, size: 12, color: priorityColor(context, a['priority'])),
                       label: Text('P${a['priority'] ?? '–'}${a['priority_why'] != null ? ' · ${a['priority_why']}' : ''}'),
                     ),
-                    if (a['type'] != null) Chip(label: Text(a['type'] as String)),
-                    if (a['assigned_by'] != null) Chip(label: Text('From ${a['assigned_by']}')),
-                    if (a['contact'] != null) Chip(label: Text(a['contact'] as String)),
+                    Text(activityState(a), style: theme.textTheme.labelLarge?.copyWith(color: theme.colorScheme.primary)),
                   ]),
-                  const SizedBox(height: 8),
-                  Text(activityState(a), style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.primary)),
-                  // The build is finished: what to do next, at the top, not after the whole log (2026-12-17).
-                  if (taskId != null && const ['done', 'merged', 'failed'].contains(a['task_status']))
+                  if (ts == 'done' || ts == 'merged')
                     Card(
-                      margin: const EdgeInsets.only(top: 10),
+                      margin: const EdgeInsets.only(top: 8),
                       color: theme.colorScheme.secondaryContainer,
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-                        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                          Text(
-                            a['task_status'] == 'merged'
-                                ? 'Built and merged.'
-                                : a['task_status'] == 'failed'
-                                ? "The build didn't finish: see the log below."
-                                : 'Built: review the changes and merge them, then mark it done.',
-                            style: theme.textTheme.titleSmall,
-                          ),
-                          const SizedBox(height: 8),
-                          Wrap(spacing: 8, runSpacing: 8, children: [
-                            if (a['task_status'] == 'done')
-                              FilledButton.icon(
-                                onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ChangesScreen(store: store, taskId: taskId))),
-                                icon: const Icon(Icons.difference, size: 18),
-                                label: const Text('Review changes'),
-                              ),
-                            if (a['status'] != 'done')
-                              BusyButton.tonal(onPressed: () => _do('done'), icon: Icons.check, label: const Text('Mark done')),
-                            if (a['crm_open'] == 1)
-                              BusyButton.outlined(onPressed: () => _crmDone(a), icon: Icons.task_alt, label: Text('Done in ${a['source_name'] ?? 'CRM'}')),
-                          ]),
+                        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                        child: Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                          Text(ts == 'merged' ? 'Built and merged.' : 'Built: review, merge, mark done.', style: theme.textTheme.titleSmall),
+                          if (ts == 'done')
+                            TextButton.icon(
+                              onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ChangesScreen(store: store, taskId: taskId!))),
+                              icon: const Icon(Icons.difference, size: 18),
+                              label: const Text('Review changes'),
+                            ),
+                          if (a['status'] != 'done') BusyButton.text(onPressed: () => _do('done'), icon: Icons.check, label: const Text('Mark done')),
+                          if (a['crm_open'] == 1)
+                            BusyButton.text(onPressed: () => _crmDone(a), icon: Icons.task_alt, label: Text('Done in ${a['source_name'] ?? 'CRM'}')),
                         ]),
                       ),
                     ),
-                  section('What was asked', a['description'] as String?),
-                  section('Notes in ${a['source_name'] ?? 'the CRM'}', a['notes'] as String?),
-                  const Divider(height: 32),
-                  if (a['status'] == 'new' || a['status'] == 'assessing')
-                    Row(children: [
-                      const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
-                      const SizedBox(width: 10),
-                      Text(a['status'] == 'assessing' ? 'Claude is reading the code…' : 'Waiting its turn to be assessed', style: small),
-                    ]),
-                  if (a['assess_error'] != null) Text(a['assess_error'] as String, style: small?.copyWith(color: theme.colorScheme.error)),
-                  if (r != null) ...[
-                    Text('In the code', style: theme.textTheme.titleMedium),
-                    const SizedBox(height: 6),
-                    Wrap(spacing: 6, children: [
-                      Chip(label: Text(_built[r['built']] ?? '${r['built']}')),
-                      if (r['effort'] != null) Chip(label: Text('${r['effort']} job')),
-                      if (r['code_work'] == false) const Chip(label: Text('No code change')),
-                    ]),
-                    section('Today', r['state'] as String?),
-                    section('What\'s wrong', r['wrong'] as String?),
-                    section('How to do it', r['fix'] as String?),
-                    if ((r['notes'] as String? ?? '').isNotEmpty)
-                      ExpansionTile(
-                        tilePadding: EdgeInsets.zero,
-                        title: Text('Full assessment', style: theme.textTheme.titleSmall),
-                        children: [MarkdownBody(data: r['notes'] as String, selectable: true, styleSheet: replyStyle(theme))],
+                  Theme(
+                    data: theme.copyWith(dividerColor: Colors.transparent),
+                    child: ExpansionTile(
+                      key: PageStorageKey('details-${widget.id}'),
+                      tilePadding: EdgeInsets.zero,
+                      initiallyExpanded: !talked,
+                      title: Text(r?['summary'] as String? ?? 'What was asked', style: theme.textTheme.titleSmall),
+                      subtitle: Text(
+                        [a['type'], if (a['assigned_by'] != null) 'from ${a['assigned_by']}', if (r != null) (const {'yes': 'built', 'partly': 'partly built', 'no': 'not built'}[r['built']] ?? r['built'])]
+                            .whereType<String>()
+                            .join(' · '),
+                        style: theme.textTheme.bodySmall,
                       ),
-                  ],
-                  if (taskId != null) TaskProgress(store: store, taskId: taskId),
-                  const SizedBox(height: 12),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Work on it in the background'),
-                    subtitle: const Text('It builds on its own when your usage has room, and asks you here when it needs a decision.'),
-                    value: a['background'] == 1,
-                    onChanged: _busy || a['status'] == 'done' ? null : (v) => _do('background', {'on': v}),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(spacing: 8, runSpacing: 8, alignment: WrapAlignment.center, children: [
-                    if (canBuild) BusyButton(onPressed: _busy ? null : () => _do('build'), icon: Icons.play_arrow, label: const Text('Build now')),
-                    if (a['status'] != 'done')
-                      BusyButton.outlined(onPressed: _busy ? null : () => _do('done'), icon: Icons.check, label: const Text('Mark done'))
-                    else
-                      BusyButton.outlined(onPressed: _busy ? null : () => _do('done', {'on': false}), icon: Icons.undo, label: const Text('Not done')),
-                    if (a['crm_open'] == 1)
-                      BusyButton.outlined(onPressed: _busy ? null : () => _crmDone(a), icon: Icons.task_alt, label: Text('Done in ${a['source_name'] ?? 'CRM'}')),
-                    if (a['status'] != 'assessing' && a['status'] != 'new' && !stale)
-                      BusyButton.text(onPressed: _busy ? null : () => _do('assess'), label: const Text('Assess again')),
-                  ]),
-                  // The conversation last, right above the box: what you send and the reply show where you're looking
-                  // (2026-12-17: above the build's log, a sent message appeared out of sight and looked lost).
-                  // The conversation: add detail or push back on the assessment; the build gets all of it.
-                  const Divider(height: 32),
-                  Text('Talk it through', style: theme.textTheme.titleMedium),
-                  if (msgs.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 4),
-                      child: Text('Add detail or push back on the assessment: what it should and shouldn\'t do. Claude can look in the code, '
-                          'and the build follows what you settle here.', style: small),
+                      expandedCrossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        section('What was asked', a['description'] as String?),
+                        section('Notes in ${a['source_name'] ?? 'the CRM'}', a['notes'] as String?),
+                        if (a['status'] == 'new' || a['status'] == 'assessing')
+                          Padding(
+                            padding: const EdgeInsets.only(top: 10),
+                            child: Text(a['status'] == 'assessing' ? 'Claude is reading the code…' : 'Waiting its turn to be assessed', style: theme.textTheme.bodySmall),
+                          ),
+                        if (a['assess_error'] != null) Text(a['assess_error'] as String, style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error)),
+                        if (r != null) ...[
+                          section('In the code today', r['state'] as String?),
+                          section("What's wrong", r['wrong'] as String?),
+                          section('How to do it', r['fix'] as String?),
+                        ],
+                        const SizedBox(height: 8),
+                      ],
                     ),
-                  for (final m in msgs) ChatBubble(m: m),
-                  // The session's bottom line, right above the box: the build working (with its questions), or the button
-                  // to build what was settled (2026-12-17: the button vanished on tap and the build ran out of sight).
-                  _sessionBar(theme, a, taskId, msgs, writing),
-                  if (stale)
+                  ),
+                  const Divider(height: 8),
+                  if (!talked)
                     Padding(
                       padding: const EdgeInsets.only(top: 8),
-                      child: BusyButton.tonal(
-                        onPressed: _busy ? null : () => _do('assess'),
-                        icon: Icons.manage_search,
-                        label: const Text('Update the assessment with this'),
-                      ),
+                      child: Text('Ask about it or push back, then switch the box to Build when you want it done. You decide the scope.',
+                          style: theme.textTheme.bodySmall),
                     ),
+                  ...sessionTimeline(context, store, chatId: cid, taskId: taskId),
                 ]),
               ),
-              CaptureBar(
+              SessionComposer(
                 store: store,
-                hint: writing ? 'Claude is writing…' : 'Add detail, or push back…',
-                onText: _say,
-                onVoice: (path) async {
-                  await _say(await store.transcribe(path));
-                  return '';
-                },
+                writing: writing,
+                buildWorking: working,
+                onAsk: _ask,
+                onBuild: _build,
               ),
             ]),
           );

@@ -14,6 +14,7 @@ import 'project_screen.dart' show showProject;
 import 'terminal_screen.dart';
 import 'chat_build.dart';
 import 'scroll_down.dart';
+import 'session.dart' show showSessionSettings;
 import 'store.dart';
 
 class PairScreen extends StatefulWidget {
@@ -478,6 +479,12 @@ class _TaskScreenState extends State<TaskScreen> {
                   icon: const Icon(Icons.terminal),
                   onPressed: () => openTaskTerminal(context, store, taskId),
                 ),
+              if (t != null && store.projectDetails.any((p) => p['name'] == t['project'] && p['works'] == true))
+                IconButton(
+                  tooltip: 'Build settings',
+                  icon: const Icon(Icons.tune),
+                  onPressed: () => showSessionSettings(context, store, project: t['project'] as String),
+                ),
               ConnectionChip(store: store),
             ],
           ),
@@ -508,7 +515,7 @@ class _TaskScreenState extends State<TaskScreen> {
                   controller: _scroll,
                   padding: const EdgeInsets.all(12),
                   itemCount: count,
-                  itemBuilder: (context, i) => i < entries.length ? _Entry(e: entries[i]) : working!,
+                  itemBuilder: (context, i) => i < entries.length ? TaskEntry(e: entries[i]) : working!,
                 );
               }),
             ),
@@ -521,8 +528,8 @@ class _TaskScreenState extends State<TaskScreen> {
   }
 }
 
-class _Entry extends StatelessWidget {
-  const _Entry({required this.e});
+class TaskEntry extends StatelessWidget {
+  const TaskEntry({super.key, required this.e});
   final Json e;
 
   @override
@@ -1260,13 +1267,6 @@ class _TaskActionsState extends State<_TaskActions> {
                 ),
               ]),
             ),
-          // "Don't ask" for this task's project, right where the questions come (only where tasks work in your code).
-          if (['running', 'waiting_approval', 'interrupted', 'paused_offline', 'needs_you', 'queued', 'done', 'failed'].contains(status) &&
-              widget.store.projectDetails.any((p) => p['name'] == t['project'] && p['works'] == true))
-            DontAskSwitch(store: widget.store, project: t['project'] as String),
-          if (['running', 'waiting_approval', 'interrupted', 'paused_offline', 'needs_you', 'queued', 'done', 'failed'].contains(status) &&
-              widget.store.projectDetails.any((p) => p['name'] == t['project'] && p['works'] == true))
-            EnvSwitch(store: widget.store, project: t['project'] as String),
           if (_reviewable.contains(status) && t['branch'] != null)
             Padding(
               padding: const EdgeInsets.only(top: 8),
@@ -1284,6 +1284,8 @@ class _TaskActionsState extends State<_TaskActions> {
 }
 
 /// While a task runs, a live line under the log, so a long command doesn't look stuck.
+Widget workingLine(List<Json> entries) => _workingLine(entries);
+
 Widget _workingLine(List<Json> entries) {
   final last = entries.isEmpty ? null : entries.last;
   final since = last == null ? null : DateTime.tryParse(last['at'] as String? ?? '');
@@ -1501,7 +1503,7 @@ class TaskProgress extends StatelessWidget {
           ]),
           const Divider(height: 12),
           if (entries.isEmpty && running) const Text('Starting…', style: TextStyle(color: Colors.grey)),
-          for (final e in entries) _Entry(e: e),
+          for (final e in entries) TaskEntry(e: e),
           if (running) _workingLine(entries),
           for (final a in store.pending(taskId)) ApprovalCard(key: ValueKey('approval-${a['id']}'), store: store, approval: a),
           if (!running) _TaskActions(store: store, task: t),

@@ -1,6 +1,7 @@
 // The phone's way in: a small HTTP API plus one WebSocket for live events. Bound only to the Tailscale address
 // (or 127.0.0.1), and every request needs the token (ADR 0010). Liveness comes from heartbeats, and the phone
 // catches up from its last event id after any reconnect.
+import { sessionBuild } from './session.ts';
 import { listSources, upsertSource, pull, listActivities, getActivity, bulk, reassess, startBuild, setBackground, markDone, markDoneThere, activitySay, buildAgreed } from './ingest.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
@@ -227,6 +228,10 @@ export function makeServer(token: string) {
         return send(res, 200, { results: await bulk((b.ids as string[] ?? []).map(String), String(b.action ?? ''), b.on !== false) }); }
       // An activity's id has a colon (source:id), which the phone sends encoded (%3A): match on the decoded path.
       let apath = url.pathname; try { apath = decodeURIComponent(apath); } catch {}
+      // The one box's "Build" (session.ts), for an activity or a note.
+      { let sp = url.pathname; try { sp = decodeURIComponent(sp); } catch {}
+        const sb = sp.match(/^\/api\/session\/(activity|note)\/([a-z0-9-]+(?::[0-9a-zA-Z-]+)?)\/build$/);
+        if (sb && req.method === 'POST') { try { return send(res, 200, sessionBuild(sb[1], sb[2], String((await body(req)).text ?? ''))); } catch (e) { return send(res, 400, { error: (e as Error).message }); } } }
       const am = apath.match(/^\/api\/activities\/([a-z0-9-]+:[0-9a-zA-Z-]+)(?:\/(assess|build|build-agreed|background|done|crm-done|say))?$/);
       if (am && req.method === 'GET' && !am[2]) { const a = getActivity(am[1]); return a ? send(res, 200, { activity: a }) : send(res, 404, { error: 'no such activity' }); }
       if (am && req.method === 'POST' && am[2]) {

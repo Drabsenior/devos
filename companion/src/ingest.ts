@@ -222,14 +222,14 @@ export function activitySay(id: string, text: string) {
 // ---- Doing it ----
 /** Build it: a task in the project with the activity and its assessment. In the background it waits for an
  *  automatic run (when your usage has room) and asks on the phone when it needs you. */
-export function startBuild(id: string, background = false) {
+export function startBuild(id: string, background = false, extra = '') {
   const a = getRow(id); if (!a) throw new Error('no such activity');
   if (a.task_id) { const t = getTask(a.task_id); if (t && !['discarded', 'failed', 'interrupted'].includes(t.status)) throw new Error('it already has a task'); }
   const r = a.assessment ? JSON.parse(a.assessment) : null;
   const prompt = `${activityText(a)}${r ? `\n\nAn assessment of the code (read-only) found:\n- Built: ${r.built}\n- Today: ${r.state}${r.wrong ? `\n- Likely wrong: ${r.wrong}` : ''}\n- How: ${r.fix}` : ''}
 
 ${conversation(a) ? `The developer talked it through on their phone. The conversation, whose decisions win over the request and the
-assessment above, including anything they added beyond the original request (they decide the scope; the latest word wins):\n\n${conversation(a)}\n\n` : ''}Do this work in the codebase. Check the assessment against the code yourself before relying on it. Keep the change focused on this
+assessment above, including anything they added beyond the original request (they decide the scope; the latest word wins):\n\n${conversation(a)}\n\n` : ''}${extra ? `The developer's instruction for this build: ${extra}\n\n` : ''}Do this work in the codebase. Check the assessment against the code yourself before relying on it. Keep the change focused on this
 request. If something is unclear or a decision is the developer's (behaviour a client will see, data changes, anything risky), ask
 before doing it. Run the relevant checks or tests before you finish, and end with what you changed and how to verify it.`;
   let t = startTask(a.project, prompt, background);

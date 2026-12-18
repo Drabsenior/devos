@@ -354,3 +354,10 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   `local.properties`, `key.properties` from anywhere in the checkout (git's ignored list), so a build can build the
   app like the developer's own checkout. With them given, commands that use those files pass; ones that would show
   their contents (`cat`, `grep`, `head`…) still ask, and the Read tool stays blocked. Tested: `scripts/env-test.ts` (12/12).
+- **One page per activity or note** (asked 2026-12-18), like an agent chat in Cursor: the conversation and the build in
+  one timeline (build runs as blocks: open while working, folded to one line with its summary once done), one box at
+  the bottom with **Ask** (talks; reads the code, changes nothing) or **Build** (starts a build, or tells the finished
+  one, with what was discussed since its last run; while it's still working the message waits and goes the moment it
+  finishes: `companion/src/session.ts`). The switches (Don't ask, .env, background) and Review changes / Stop / the
+  build's own page are in a settings sheet (the tune button); Mark done, the CRM, Assess again in the ⋮ menu. A build
+  opened on its own leads back with "Open the conversation".

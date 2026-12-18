@@ -181,7 +181,7 @@ export function deleteIdea(id: string) {
 
 /** Start building an idea now (projects with code only): it becomes a task, and the idea shows "building". */
 /** `auto`: queue it in the "run before usage resets" list (the developer's explicit choice; notes never run by themselves). */
-export function ideaToTask(id: string, queue = false, auto = false, when: 'leftover' | 'reset' = 'leftover') {
+export function ideaToTask(id: string, queue = false, auto = false, when: 'leftover' | 'reset' = 'leftover', extra = '') {
   const i = getRow(id); if (!i) throw new Error('no such note');
   if (!hasCode(i.project)) throw new Error(`${i.project} is notes only: DevOS has no code for it on this Mac`);
   let prompt = i.transcript && i.transcript !== i.text ? `${i.text}\n\n(From a voice memo. Exact words: "${i.transcript}")` : i.text;
@@ -192,6 +192,7 @@ export function ideaToTask(id: string, queue = false, auto = false, when: 'lefto
     const talk = msgs.reverse().map(m => `${m.role === 'you' ? 'Developer' : 'Assistant'}: ${m.text.trim()}`).join('\n\n');
     prompt += `\n\nThe developer talked this through on their phone first. The conversation (the developer's latest word wins):\n\n${talk.slice(-8000)}`;
   }
+  if (extra.trim()) prompt += `\n\nThe developer's instruction for this build: ${extra.trim()}`;
   let t = startTask(i.project, prompt, queue || auto);
   if (auto) t = setAutoRun(t.id, true, when);
   return { idea: save(id, { status: 'building', task_id: t.id }), task: t };

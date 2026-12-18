@@ -7,8 +7,8 @@ import 'package:url_launcher/url_launcher.dart';
 import 'busy.dart';
 import 'ideas_screen.dart';
 import 'inbox_screen.dart' show CaptureBar, ThoughtCard, showError;
-import 'chat_build.dart';
-import 'screens.dart' show TaskScreen, TaskProgress, HomeButton;
+import 'session.dart';
+import 'screens.dart' show TaskScreen, HomeButton;
 import 'store.dart';
 import 'scroll_down.dart';
 
@@ -207,7 +207,6 @@ class _NoteScreenState extends State<NoteScreen> {
       }
       return Scaffold(
         appBar: AppBar(
-          bottom: idea == null ? null : chatBuildBar(context, store, onBuild: false, ideaId: _ideaId),
           title: Text(idea == null ? 'Filing…' : '${projectLabel(idea['project'])}${guessed(idea, 'project')}'),
           actions: [
             const HomeButton(),
@@ -270,8 +269,8 @@ class _NoteScreenState extends State<NoteScreen> {
                     ])
                   else
                     Text('Talking it through', style: theme.textTheme.titleSmall),
-                  for (final m in msgs) ChatBubble(m: m, onKeep: idea == null ? null : (id) => _addToNote(id)),
-                  if (chatId != null && idea?['task_id'] != null) TaskProgress(store: store, taskId: idea!['task_id'] as String),
+                  // One timeline (asked 2026-12-18): the conversation and the build's work, in order.
+                  ...sessionTimeline(context, store, chatId: chatId, taskId: idea?['task_id'] as String?, onKeep: idea == null ? null : (id) => _addToNote(id)),
                 ],
               ],
             ),
@@ -291,19 +290,6 @@ class _NoteScreenState extends State<NoteScreen> {
                   const SizedBox(width: 8),
                 ],
                 Expanded(child: StyleLine(store: store, project: idea['project'] as String?, code: _code)),
-                // Turn what was talked through into work: a task in the project gets the note and this conversation.
-                if (idea['status'] == 'idea') ...[
-                  const SizedBox(width: 8),
-                  BusyButton.tonal(
-                    onPressed: _busy
-                        ? null
-                        : idea['has_code'] == true
-                        ? () => _build()
-                        : () async => showError(context, '${projectLabel(idea['project'])} has no code folder on the Mac. Move the note to the project it belongs to (⋮ at the top → Move to another project), then Build it.'),
-                    icon: Icons.play_arrow,
-                    label: const Text('Build it'),
-                  ),
-                ],
               ]),
             ),
           // Before a conversation, the box adds to the note itself (keep talking it out); after "Chat", it talks to Claude.
@@ -313,6 +299,19 @@ class _NoteScreenState extends State<NoteScreen> {
               hint: 'Add more…',
               onText: (t) => store.noteAdd(_ideaId!, t),
               onVoice: (path) => store.sendRecording(path, toNote: _ideaId!, add: true),
+            )
+          else if (idea != null && idea['has_code'] == true)
+            // One box: Ask talks about it, Build does it (starts the build, or tells the one there is).
+            SessionComposer(
+              store: store,
+              writing: writing,
+              buildWorking: const ['running', 'waiting_approval', 'queued', 'paused_offline'].contains(store.tasks[idea['task_id']]?['status']),
+              onAsk: (t) => store.noteSay(_ideaId!, t, code: _code),
+              onBuild: (t) async {
+                final m = ScaffoldMessenger.of(context);
+                final how = await store.sessionBuild('note', _ideaId!, t);
+                if (how == 'queued') m.showSnackBar(const SnackBar(content: Text('The build is still working: it gets this the moment it finishes.')));
+              },
             )
           else if (idea != null)
             CaptureBar(

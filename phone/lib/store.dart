@@ -789,6 +789,12 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     return errors;
   }
 
+  /// The one box's "Build" for an activity or a note: 'started', 'sent', or 'queued' (sent when the build finishes).
+  Future<String> sessionBuild(String kind, String id, String text) async {
+    final j = await _post('/api/session/$kind/${Uri.encodeComponent(id)}/build', {'text': text});
+    return '${j['how']}';
+  }
+
   Future<Json> pullSource(String id) => _post('/api/sources/$id/pull');
 
   /// Talk about an activity: more detail, or disagreeing with its assessment. Claude's answer streams in.

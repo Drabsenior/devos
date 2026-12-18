@@ -143,24 +143,45 @@ You work in the same folder as before, on the developer's own checkout. Rules fo
 - Keep replies short: they read them on a phone.`;
 
 const ENV_FILE = /^\.env(\.[\w.-]+)?$/;
-/** "Builds get your .env": copy the project's .env files into the build's copy (never committed: git's exclude), or
- *  take them out again when the switch is off. Run at the start and before every run, so the switch takes effect. */
+// Untracked config a project needs to build and run, anywhere in it (2026-12-18: an Android build failed without
+// google-services.json, which only exists in the developer's own checkout): copied with the .env.
+const CONFIG_FILE = /^(google-services\.json|GoogleService-Info\.plist|local\.properties|key\.properties)$/;
+/** The untracked env and config files of the developer's checkout, as paths relative to it. */
+function configFiles(repo: string): string[] {
+  let listed: string[] = [];
+  try { listed = execFileSync('git', ['-C', repo, 'ls-files', '--others', '--ignored', '--exclude-standard', '--directory'], { encoding: 'utf8', maxBuffer: 8 << 20 }).split('\n'); } catch {}
+  const root = readdirSync(repo).filter(f => ENV_FILE.test(f));
+  const nested = listed.filter(p => p && !p.endsWith('/') && CONFIG_FILE.test(p.split('/').pop()!));
+  return [...new Set([...root, ...nested])].filter(f => !/example|sample|template/i.test(f));
+}
+/** "Builds get your .env": copy the project's .env and untracked config files into the build's copy (never committed:
+ *  git's exclude), or take them out again when the switch is off. Run at the start and before every run. */
 export function syncEnv(project: string, worktree: string) {
   const repo = repoDir(project); if (!repo || !existsSync(worktree)) return;
-  const files = readdirSync(repo).filter(f => ENV_FILE.test(f) && !/example|sample|template/i.test(f));
+  const files = configFiles(repo);
   if (envOn(project)) {
     try {
       const exclude = execFileSync('git', ['-C', worktree, 'rev-parse', '--git-path', 'info/exclude'], { encoding: 'utf8' }).trim();
       const path = exclude.startsWith('/') ? exclude : `${worktree}/${exclude}`;
       mkdirSync(dirname(path), { recursive: true });
       const had = existsSync(path) ? readFileSync(path, 'utf8') : '';
-      if (!had.includes('.env*')) appendFileSync(path, '\n# DevOS: the project\'s .env, copied in for builds; never committed\n.env*\n');
+      const want = ['.env*', ...files.filter(f => !ENV_FILE.test(f)).map(f => `/${f}`)].filter(l => !had.split('\n').includes(l));
+      if (want.length) appendFileSync(path, `\n# DevOS: the project's .env and config, copied in for builds; never committed\n${want.join('\n')}\n`);
     } catch {}
-    for (const f of files) { copyFileSync(`${repo}/${f}`, `${worktree}/${f}`); chmodSync(`${worktree}/${f}`, 0o600); }
+    for (const f of files) {
+      if (!existsSync(`${repo}/${f}`)) continue;
+      mkdirSync(dirname(`${worktree}/${f}`), { recursive: true });
+      copyFileSync(`${repo}/${f}`, `${worktree}/${f}`); chmodSync(`${worktree}/${f}`, 0o600);
+    }
   } else {
     for (const f of files) if (existsSync(`${worktree}/${f}`)) try { rmSync(`${worktree}/${f}`); } catch {}
   }
 }
+
+/** With the project's .env and config given to builds, a command may use those files (copy them, build with them);
+ *  only one that would show their contents still asks. */
+const SHOWS = /\b(cat|less|more|head|tail|grep|egrep|rg|awk|sed|strings|xxd|od|base64|jq|bat|nl|cut|sort|uniq|diff|cmp|vi|vim|nano|code|open|pbcopy|curl|wget|scp|nc)\b|\becho\s+\$|\bprintenv\b|\benv\b\s*$/;
+export const showsSecret = (command: string) => SHOWS.test(command);
 
 export const REAL = `This is the developer's real project. You work in your own git worktree on the branch shown by git; the
 developer reviews and merges it from their phone. Rules:
@@ -172,9 +193,10 @@ developer reviews and merges it from their phone. Rules:
 
 /** The same rules when the developer gave builds their .env ("Builds get your .env"). */
 export const REAL_WITH_ENV = REAL.replace(/- Never read, copy or change \.env files[\s\S]*?that asks the developer\)\./,
-`- A copy of the project's .env is in this folder, so the code connects exactly as on the developer's machine: run the
-  app, scripts and tests normally. Never open, print, search, copy or change .env files, keys or other secrets yourself
-  (DevOS blocks that); let the code load them.
+`- A copy of the project's .env and its untracked config (google-services.json, GoogleService-Info.plist,
+  local.properties…) is in this folder, as in the developer's own checkout: build, run the app, scripts and tests
+  normally. Use those files freely (build with them, copy them where a tool expects them), but never print, search or
+  show their contents, and don't change them.
 - It points at the developer's real (production) data. Reading and dry runs are fine. Anything that writes to the
   database, sends messages or calls to real people, charges money or changes production needs the developer's explicit
   go-ahead in this conversation first: show what it would do (a dry run), then ask and wait.
@@ -209,7 +231,7 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   // A build that ran without the .env and has it now: say so in this turn, or it trusts its earlier "there's no .env"
   // (2026-12-18: it did, and kept saying database access was blocked). And the reverse when it's been taken away.
   const hadEnv = (db.prepare('select env_noted from tasks where id = ?').get(task.id) as { env_noted: number | null } | undefined)?.env_noted ?? null;
-  if (resumeId && withEnv && hadEnv !== 1) prompt = `(Note from DevOS: the project's .env is now in your folder, copied in by the developer's choice, so the app, scripts and tests connect to the database as on the developer's machine. Forget earlier conclusions that you can't reach the database. Don't open or print the file; let the code load it. Reads and dry runs are fine; ask before writes.)\n\n${prompt}`;
+  if (resumeId && withEnv && hadEnv !== 1) prompt = `(Note from DevOS: the project's .env and untracked config files (google-services.json, local.properties and the like) are now in your folder, copied in by the developer's choice, so builds, the app, scripts and tests work and connect as on the developer's machine. Forget earlier conclusions that these files are missing or that you can't reach the database. Use them freely, but don't print their contents. Reads and dry runs are fine; ask before writes to real data.)\n\n${prompt}`;
   if (resumeId && !withEnv && hadEnv === 1) prompt = `(Note from DevOS: the project's .env is no longer in your folder: the code can't reach the database now.)\n\n${prompt}`;
   db.prepare('update tasks set env_noted = ? where id = ?').run(withEnv ? 1 : 0, task.id);
   const append = [unattended ? UNATTENDED : '', real ? (withEnv ? REAL_WITH_ENV : REAL) + projectInstructions(dir) : '', task.folder ? FROM_PHONE : ''].filter(Boolean).join('\n\n');
@@ -220,7 +242,7 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
     // This task's pre-approvals, plus edits inside its own worktree (it's on its own branch; nothing merges unreviewed).
     allowedTools: [...JSON.parse(getTask(task.id)!.allowed_rules ?? '[]'), `Edit(/${dir}/**)`],
     hooks: { PreToolUse: [
-      { matcher: 'Bash', hooks: [guardFor(unattended || real || !!task.folder)] },   // risky commands always ask; outward ones refused when unattended or in a real project
+      { matcher: 'Bash', hooks: [withEnv ? envGuard(guardFor(unattended || real || !!task.folder)) : guardFor(unattended || real || !!task.folder)] },   // risky commands always ask; outward ones refused when unattended or in a real project
       { matcher: 'Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Glob', hooks: [secretGuard] }] },
     canUseTool: (tool, input, o) => bypassOn(task.project) ? dontAsk(task.id, dir, tool, input, o) : askPhone(task.id, tool, input, o) } });
   const l: Live = { q, lastEventAt: Date.now(), stuck: false, stopRequested: false };
@@ -326,10 +348,23 @@ export function startWatchdog() {
 /** "Don't ask" is on for the project: allow without asking, except what's risky (the guard's list, asked on the phone)
  *  and writing outside the task's own copy (the temp folder is fine: test scripts). The guard hooks still run first:
  *  pushing, deploying and publishing are refused, secrets stay unread. */
+const SECRET_WHY = 'touches a secrets file (.env, keys)';
+/** The guard, except that using (not showing) the project's .env and config passes when builds have been given them. */
+const envGuard = (guard: (input: any) => Promise<any>) => async (input: any) => {
+  const cmd = String(input?.tool_input?.command ?? '');
+  if (input?.tool_name === 'Bash' && danger(cmd) === SECRET_WHY && !showsSecret(cmd)) return {};
+  return guard(input);
+};
+
 export function dontAsk(taskId: string, dir: string, tool: string, input: Record<string, unknown>, o: { signal: AbortSignal; suggestions?: unknown; decisionReason?: string }): Promise<PermissionResult> {
   const allow = Promise.resolve({ behavior: 'allow' as const, updatedInput: input });
   if (tool === 'AskUserQuestion') return askPhone(taskId, tool, input, o);
-  if (tool === 'Bash') return danger(String(input.command ?? '')) ? askPhone(taskId, tool, input, o) : allow;
+  if (tool === 'Bash') {
+    const cmd = String(input.command ?? ''), why = danger(cmd);
+    const t = getTask(taskId);
+    if (why === SECRET_WHY && t && t.worktree && envOn(t.project) && !showsSecret(cmd)) return allow;
+    return why ? askPhone(taskId, tool, input, o) : allow;
+  }
   if (['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(tool)) {
     const p = resolve(dir, String(input.file_path ?? input.notebook_path ?? ''));
     const inside = (root: string) => { const r = relative(root, p); return r === '' || (!r.startsWith('..') && !isAbsolute(r)); };

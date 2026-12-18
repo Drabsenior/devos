@@ -350,3 +350,7 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   explicit go-ahead before writes, messages or charges (an instruction, not a lock). Since 2026-12-18 it is the default for every project (`env_all`), a project's own switch still turning it off. Tested: `scripts/env-test.ts` (9/9).
 - **"Don't ask" is the default for every project too** (2026-12-18, `bypass_all`), each project able to turn it off.
   Tested: `scripts/bypass-test.ts` (14/14).
+- **Untracked config comes with the .env** (2026-12-18): `google-services.json`, `GoogleService-Info.plist`,
+  `local.properties`, `key.properties` from anywhere in the checkout (git's ignored list), so a build can build the
+  app like the developer's own checkout. With them given, commands that use those files pass; ones that would show
+  their contents (`cat`, `grep`, `head`…) still ask, and the Read tool stays blocked. Tested: `scripts/env-test.ts` (12/12).

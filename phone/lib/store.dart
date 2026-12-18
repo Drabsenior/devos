@@ -85,9 +85,29 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   /// Tasks flagged as possibly stuck (no activity for minutes while the Mac was awake and online).
   final Map<String, int> stuck = {};
 
+  /// Builds whose turn is over but whose background commands still run (the run stays up for them), by task id.
+  final Map<String, List<Json>> background = {};
+
+  /// Stop pressed (2026-12-18: a Stop lost to a dropped connection did nothing, and nothing said so): 'pending' until the
+  /// Mac has it (kept on the phone and sent again when the Mac answers), then 'sent' until the build has ended.
+  final Map<String, String> stopState = {};
+  final Map<String, DateTime> _stopSentAt = {};
+  /// A Stop the Mac took but that hasn't ended the build after 20 s.
+  bool stopSlow(String taskId) => stopState[taskId] == 'sent' && DateTime.now().difference(_stopSentAt[taskId] ?? DateTime.now()) > const Duration(seconds: 20);
+
+  /// Which Claude builds and chats run on (from /api/claude): the Mac's model and effort unless picked here.
+  Json? claude;
+
+  /// False until the first sync with the Mac after the app opened: screens show "Syncing" instead of empty lists.
+  bool synced = false;
+
   WebSocketChannel? _ch;
   StreamSubscription<dynamic>? _sub;
   bool _open = false;
+  bool _connecting = false;   // a handshake in flight: not cancelled by the next retry (a slow Tailscale wake-up needs it)
+  int _failures = 0;          // failed tries in a row: the retry waits 1, 2, 4, 8, then 15 s
+  String _shownStatus = '';
+  DateTime _lastNotify = DateTime(2000);
   DateTime? _lastMsg, _lastTry, lostSince;
   Timer? _timer;
 
@@ -131,6 +151,9 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     final prefs = await SharedPreferences.getInstance();
     pairing = Pairing.parse(prefs.getString('pairing') ?? '');
     seenNotice = prefs.getInt('seen_notice') ?? 0;
+    for (final id in prefs.getStringList('pending_stops') ?? const <String>[]) {
+      stopState[id] = 'pending';
+    }
     loaded = true;
     notifyListeners();
     if (pairing != null) _start();
@@ -155,7 +178,11 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     _ch?.sink.close();
     _ch = null;
     _open = false;
+    _connecting = false;
+    synced = false;
     tasks.clear();
+    background.clear();
+    stopState.clear();
     approvals.clear();
     log.clear();
     stuck.clear();
@@ -195,10 +222,16 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     _sub?.cancel();
     _ch?.sink.close();
     _replaying = true;   // what arrives before "caught_up" happened while away: listed, not popped up
-    final ch = WebSocketChannel.connect(Uri.parse('ws://${p.host}:${p.port}/ws?t=${p.token}&since=$lastId'));
+    _connecting = true;
+    // A phone with nothing yet (just opened) asks for no replay and loads the current state instead: replaying the
+    // stored history drew every old state in turn (2026-12-18: the dashboard flashed through days-old numbers on opening).
+    final since = lastId == 0 ? -1 : lastId;
+    final ch = WebSocketChannel.connect(Uri.parse('ws://${p.host}:${p.port}/ws?t=${p.token}&since=$since'));
     _ch = ch;
     void lost([Object? _]) {
       if (_ch != ch) return;
+      if (_connecting) _failures++;
+      _connecting = false;
       _open = false;
       lostSince ??= _lastMsg ?? DateTime.now();
       notifyListeners();
@@ -206,6 +239,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
 
     ch.ready.then((_) {
       if (_ch != ch) return;
+      _connecting = false;
+      _failures = 0;
       _open = true;
       _lastMsg = DateTime.now();
       lostSince = null;
@@ -213,6 +248,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       refreshProjects();
       _sendPushToken();
       flushVoice();
+      _sendPendingStops();
     }, onError: lost);
     _sub = ch.stream.listen(_onMessage, onDone: lost, onError: lost);
   }
@@ -220,6 +256,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   /// Try to reach the Mac again now (the status dialog's "Try again").
   /// Try to reach the Mac now; true once it answers (up to 10 s).
   Future<bool> reconnect() async {
+    _failures = 0;
     _connect();
     final until = DateTime.now().add(const Duration(seconds: 10));
     while (!live && DateTime.now().isBefore(until)) {
@@ -232,14 +269,40 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     if (pairing == null) return;
     final stale = !_open || _age > _staleAfter;
     if (stale && _open) lostSince ??= _lastMsg;
-    if (stale && DateTime.now().difference(_lastTry ?? DateTime(2000)) > const Duration(seconds: 5)) _connect();
+    final sinceTry = DateTime.now().difference(_lastTry ?? DateTime(2000));
+    if (stale) {
+      // A handshake in flight gets 10 s before it counts as failed; after a failure the next try waits 1, 2, 4, 8, then
+      // 15 s (it used to retry every 5 s, cancelling a slow handshake that was about to succeed).
+      if (_connecting && sinceTry > const Duration(seconds: 10)) {
+        _connecting = false;
+        _failures++;
+      }
+      final wait = Duration(seconds: [1, 2, 4, 8, 15][min(_failures, 4)]);
+      if (!_connecting && sinceTry > wait) _connect();
+    }
     if (voicePending > 0 && live && DateTime.now().difference(_lastFlush ?? DateTime(2000)) > const Duration(seconds: 30)) flushVoice();
-    notifyListeners(); // keeps "since HH:MM" and statuses fresh
+    if (live && stopState.containsValue('pending')) _sendPendingStops();
+    // Redraw when the status chip would change, and every 10 s for "x min ago" texts; never mid-replay (old states).
+    if (_replaying && _open) return;
+    final st = status;
+    if (st != _shownStatus || DateTime.now().difference(_lastNotify) > const Duration(seconds: 10)) {
+      _shownStatus = st;
+      notifyListeners();
+    }
+  }
+
+  @override
+  void notifyListeners() {
+    _lastNotify = DateTime.now();
+    super.notifyListeners();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && (!_open || _age > const Duration(seconds: 6))) _connect();
+    if (state == AppLifecycleState.resumed && (!_open || _age > const Duration(seconds: 6))) {
+      _failures = 0;   // back in the app: try now, not after the backoff
+      _connect();
+    }
     // Which Claude Code sessions are open is only sent when it changes: a change while the app slept may be missed.
     if (state == AppLifecycleState.resumed && _open && pairing != null) {
       refreshLive().catchError((_) {});
@@ -251,23 +314,104 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     _lastMsg = DateTime.now();
     final m = jsonDecode(raw as String) as Json;
     if (m['type'] == 'event') _apply(m['event'] as Json);
+    if (m['type'] == 'hb') {   // only the status chip can change
+      if (status != _shownStatus && !_replaying) {
+        _shownStatus = status;
+        notifyListeners();
+      }
+      return;
+    }
     // The replay of missed events is done: now ask for the current state, so an old replayed event (a note deleted
     // since, say) can't bring anything back.
     if (m['type'] == 'caught_up') {
       _replaying = false;
-      refreshNotices().catchError((_) {});
-      refreshUsage().catchError((_) {});
-      refreshIdeas().catchError((_) {});
-      refreshInbox().catchError((_) {});
-      refreshAutorun().catchError((_) {});
-      refreshPrompts().catchError((_) {});
-      refreshChats().catchError((_) {});
-      refreshWork().catchError((_) {});
-      refreshLive().catchError((_) {});
-      refreshTasks().catchError((_) {});
-      refreshActivities().catchError((_) {});
+      final last = (m['last_event_id'] as num?)?.toInt() ?? 0;
+      if (last > lastId) lastId = last;   // after a cold start (no replay): later reconnects replay only what's missed
+      _sendPendingStops();
+      _hydrate();
+      notifyListeners();
+      return;
+    }
+    // While a reconnect's replay arrives, the screen keeps what it showed and is redrawn once at "caught_up": drawing each
+    // replayed event showed old states in turn.
+    if (!_replaying) notifyListeners();
+  }
+
+  /// The current state of everything, after connecting (a cold start gets no replay; a reconnect's replay may be stale).
+  Future<void> _hydrate() async {
+    await Future.wait([
+      refreshNotices(), refreshUsage(), refreshIdeas(), refreshInbox(), refreshAutorun(), refreshPrompts(), refreshChats(),
+      refreshWork(), refreshLive(), refreshTasks(), refreshActivities(), refreshMac(), refreshClaude(),
+    ].map((f) => f.catchError((_) {})));
+    synced = true;
+    notifyListeners();
+  }
+
+  Future<void> refreshMac() async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/status'), headers: _headers).timeout(const Duration(seconds: 15));
+    if (r.statusCode != 200) return;
+    mac = jsonDecode(r.body) as Json;
+    _followTailnet(mac!);
+  }
+
+  Future<void> refreshClaude() async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/claude'), headers: _headers).timeout(const Duration(seconds: 15));
+    if (r.statusCode != 200) return;
+    claude = jsonDecode(r.body) as Json;
+    notifyListeners();
+  }
+
+  /// Pick the model and effort for builds and chats ('' = the same as the Mac).
+  Future<void> setClaude({required String model, required String effort}) async {
+    claude = await _post('/api/claude', {'model': model, 'effort': effort});
+    notifyListeners();
+  }
+
+  /// Stop a build: kept on the phone until the Mac has it, so a dropped connection doesn't lose it.
+  Future<void> stop(String taskId) async {
+    stopState[taskId] = 'pending';
+    await _savePendingStops();
+    notifyListeners();
+    await _sendStop(taskId);
+  }
+
+  Future<void> _sendStop(String id) async {
+    try {
+      final j = await _post('/api/tasks/$id/stop');
+      if (j['state'] == 'stopping') {
+        if (stopState[id] != 'sent') _stopSentAt[id] = DateTime.now();
+        stopState[id] = 'sent';
+      } else {
+        stopState.remove(id);   // it had already ended
+      }
+      await _savePendingStops();
+    } catch (_) {
+      // Unreachable: stays pending, sent again when the Mac answers. Any other refusal ends here.
+      if (live) stopState.remove(id);
     }
     notifyListeners();
+  }
+
+  bool _sendingStops = false;
+  Future<void> _sendPendingStops() async {
+    if (_sendingStops || pairing == null) return;
+    _sendingStops = true;
+    try {
+      for (final id in stopState.entries.where((e) => e.value == 'pending').map((e) => e.key).toList()) {
+        await _sendStop(id);
+      }
+    } finally {
+      _sendingStops = false;
+    }
+  }
+
+  Future<void> _savePendingStops() async =>
+      (await SharedPreferences.getInstance()).setStringList('pending_stops', stopState.entries.where((e) => e.value == 'pending').map((e) => e.key).toList());
+
+  void _ended(String taskId) {
+    if (stopState.remove(taskId) == 'pending') _savePendingStops();
+    _stopSentAt.remove(taskId);
+    background.remove(taskId);
   }
 
   void _apply(Json e) {
@@ -318,7 +462,21 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
         stuck.remove(taskId);
       case 'task':
         tasks[(data as Json)['id'] as String] = data;
-        if (data['status'] != 'running' && data['status'] != 'waiting_approval') stuck.remove(data['id']);
+        if (data['status'] != 'running' && data['status'] != 'waiting_approval') {
+          stuck.remove(data['id']);
+          _ended(data['id'] as String);
+        }
+      case 'stopping':
+        if (stopState[taskId!] != 'sent') _stopSentAt[taskId] = DateTime.now();
+        stopState[taskId] = 'sent';
+        log.putIfAbsent(taskId, () => []).add(e);
+      case 'background':
+        final b = List<Json>.from(((data as Json)['tasks'] ?? const []) as List);
+        if (b.isEmpty) {
+          background.remove(taskId);
+        } else {
+          background[taskId!] = b;
+        }
       case 'idea':
         ideas[(data as Json)['id'] as String] = data;
       case 'idea_removed':
@@ -727,6 +885,22 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       approvals[a['id'] as String] = a;
     }
     stuck.removeWhere((id, _) => tasks[id]?['status'] != 'running' && tasks[id]?['status'] != 'waiting_approval');
+    // The live runs as the Mac has them: possibly stuck, stopping, or waiting on background commands.
+    final runs = (j['runs'] as Json?) ?? const {};
+    background.clear();
+    runs.forEach((id, r) {
+      final run = r as Json;
+      if (run['stuck'] == true) stuck[id] = (run['idle_s'] as num).toInt();
+      final b = List<Json>.from((run['background'] ?? const []) as List);
+      if (run['turn_open'] == false && b.isNotEmpty) background[id] = b;
+      if (run['stopping'] == true && stopState[id] != 'sent') {
+        stopState[id] = 'sent';
+        _stopSentAt[id] = DateTime.now();
+      }
+    });
+    for (final id in stopState.keys.toList()) {
+      if (stopState[id] == 'sent' && !runs.containsKey(id)) _ended(id);
+    }
     notifyListeners();
   }
 
@@ -1070,7 +1244,6 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> resume(String taskId, [String message = 'continue']) => _post('/api/tasks/$taskId/resume', {'message': message});
-  Future<void> stop(String taskId) => _post('/api/tasks/$taskId/stop');
   Future<void> keepWaiting(String taskId) => _post('/api/tasks/$taskId/keep-waiting');
 
   Future<void> answer(String approvalId, String decision) async {

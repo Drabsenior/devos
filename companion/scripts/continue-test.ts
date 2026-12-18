@@ -16,6 +16,8 @@ const git = (...a: string[]) => execFileSync('git', ['-C', repo, ...a], { encodi
 git('init', '-q', '-b', 'main'); git('add', '.'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'start');
 
 const { CLAUDE_BIN } = await import('../src/config.ts');
+// Builds run on the Mac's model and effort by default (claude.ts): tests pin the small one.
+await (await import('../src/claude.ts')).setClaudeChoice('haiku', 'low');
 const { continueSession, resume } = await import('../src/agent.ts');
 const { getTask, db } = await import('../src/db.ts');
 const { changes } = await import('../src/review.ts');

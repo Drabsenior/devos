@@ -4,9 +4,9 @@
 // The project's switches live in a settings sheet, out of the way.
 import 'package:flutter/material.dart';
 
-import 'busy.dart';
 import 'inbox_screen.dart' show CaptureBar;
 import 'note_screen.dart' show ChatBubble;
+import 'run_status.dart';
 import 'screens.dart' show TaskEntry, ApprovalCard, workingLine, withoutRepeat, DontAskSwitch, EnvSwitch, ChangesScreen, TaskScreen;
 import 'store.dart';
 
@@ -16,6 +16,8 @@ const _working = ['running', 'waiting_approval', 'queued', 'paused_offline'];
 List<Widget> sessionTimeline(BuildContext context, Store store, {String? chatId, String? taskId, Future<void> Function(String id)? onKeep}) {
   final msgs = chatId == null ? const <Json>[] : (store.chatMessages[chatId] ?? const <Json>[]);
   final t = taskId == null ? null : store.tasks[taskId];
+  // The build's log comes from the Mac when first shown (an app just opened gets no replay of old events).
+  if (taskId != null && store.log[taskId] == null) WidgetsBinding.instance.addPostFrameCallback((_) => store.loadTaskLog(taskId));
   final log = taskId == null
       ? const <Json>[]
       : withoutRepeat((store.log[taskId] ?? const <Json>[]).where((e) => !const ['preapproved', 'stuck_cleared'].contains(e['kind'])).toList());
@@ -121,8 +123,10 @@ class _BuildBlockState extends State<_BuildBlock> {
     final result = widget.entries.lastWhere((e) => e['kind'] == 'result', orElse: () => const {});
     final ok = result.isNotEmpty && (result['data'] as Json)['ok'] == true;
     final open = _open ?? widget.live;
+    final taskId = widget.task?['id'] as String?;
+    final bg = taskId != null && widget.store.background[taskId]?.isNotEmpty == true;
     final status = widget.live
-        ? (widget.task?['status'] == 'waiting_approval' ? 'needs your permission' : 'working…')
+        ? (widget.task?['status'] == 'waiting_approval' ? 'needs your permission' : bg ? 'answered · background still running' : 'working…')
         : result.isEmpty
         ? 'stopped'
         : ok
@@ -154,7 +158,9 @@ class _BuildBlockState extends State<_BuildBlock> {
             padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               for (final e in widget.entries) TaskEntry(e: e),
-              if (widget.live && widget.task?['status'] == 'running') workingLine(widget.entries),
+              if (widget.live && widget.task?['status'] == 'running') bg ? BackgroundNote(store: widget.store, taskId: taskId) : workingLine(widget.entries),
+              if (widget.live && taskId != null && const ['running', 'waiting_approval'].contains(widget.task?['status']))
+                Align(alignment: Alignment.centerLeft, child: StopControl(store: widget.store, taskId: taskId, compact: true)),
             ]),
           )
         else if (summary != null && summary.isNotEmpty)
@@ -228,6 +234,7 @@ class _SessionComposerState extends State<SessionComposer> {
 /// The project's switches and the build's page, in a sheet from the settings button (not in the conversation).
 void showSessionSettings(BuildContext context, Store store, {required String project, String? taskId, Widget? extra}) {
   final t = taskId == null ? null : store.tasks[taskId];
+  store.refreshClaude().catchError((_) {});
   showModalBottomSheet(
     context: context,
     showDragHandle: true,
@@ -238,6 +245,8 @@ void showSessionSettings(BuildContext context, Store store, {required String pro
         child: Padding(
           padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            ClaudePicker(store: store),
+            const Divider(height: 24),
             Text('Builds in $project', style: Theme.of(ctx).textTheme.titleMedium),
             DontAskSwitch(store: store, project: project),
             EnvSwitch(store: store, project: project),
@@ -256,8 +265,7 @@ void showSessionSettings(BuildContext context, Store store, {required String pro
                   icon: const Icon(Icons.terminal, size: 18),
                   label: const Text("The build's own page"),
                 ),
-                if (_working.contains(t['status']))
-                  BusyButton.text(onPressed: () => store.stop(taskId!), icon: Icons.stop, label: const Text('Stop the build')),
+                if (const ['running', 'waiting_approval'].contains(t['status'])) StopControl(store: store, taskId: taskId!, compact: true),
               ]),
             ],
           ]),

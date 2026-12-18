@@ -14,6 +14,7 @@ import 'project_screen.dart' show showProject;
 import 'terminal_screen.dart';
 import 'chat_build.dart';
 import 'scroll_down.dart';
+import 'run_status.dart';
 import 'session.dart' show showSessionSettings;
 import 'store.dart';
 
@@ -505,10 +506,11 @@ class _TaskScreenState extends State<TaskScreen> {
                 child: Text('Your Claude Code session, continued from the phone in ${(t!['folder'] as String).replaceFirst(RegExp(r'^/Users/[^/]+'), '~')}. '
                     'Changes stay there, uncommitted; nothing is pushed.', style: Theme.of(context).textTheme.bodySmall),
               ),
+            if (t != null && t['run_model'] != null) Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 4), child: RunLine(task: t)),
             ScrollDownExpanded(
               controller: _scroll,
               child: Builder(builder: (context) {
-                final working = t?['status'] == 'running' ? _workingLine(entries) : null;
+                final working = t?['status'] != 'running' ? null : store.background[taskId]?.isNotEmpty == true ? BackgroundNote(store: store, taskId: taskId) : workingLine(entries);
                 final count = entries.length + (working == null ? 0 : 1);
                 _follow(count);
                 return ListView.builder(
@@ -577,6 +579,14 @@ class TaskEntry extends StatelessWidget {
       'resumed' => Text(d['auto'] == true ? '↻ Resumed automatically' : '↻ You: ${d['message']}',
           maxLines: 4, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
       'stuck' => Text('⚠ No activity for ${((d['idle_s'] as num) / 60).round()} min', style: const TextStyle(color: Colors.orange)),
+      'session' => Text(sessionText(d), style: const TextStyle(fontSize: 12, color: Colors.grey)),
+      'stopping' => const Text('■ Stopping…', style: TextStyle(fontWeight: FontWeight.w600)),
+      'stopped' => const Text('■ Stopped from the phone', style: TextStyle(fontWeight: FontWeight.bold)),
+      'background' => Text((d['tasks'] as List).isEmpty
+          ? 'Background commands finished'
+          : 'Still running in the background: ${(d['tasks'] as List).map((t) => t['description']).join(' · ')}',
+          style: const TextStyle(fontSize: 12, color: Colors.grey, fontStyle: FontStyle.italic)),
+      'background_stopped' => Text('Ended background commands so your new message could run', style: const TextStyle(fontSize: 12, color: Colors.grey)),
       'preapproved' => Text('Runs without asking: ${(d['labels'] as List).join(' · ')}',
           style: const TextStyle(fontSize: 12, color: Colors.grey)),
       'snapshot' => const Text('Saved the agent\'s changes to its branch', style: TextStyle(fontStyle: FontStyle.italic)),
@@ -1099,7 +1109,7 @@ class _TaskActionsState extends State<_TaskActions> {
     }
   }
 
-  Future<void> _stop() async {
+  Future<bool> _confirmStop() async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -1111,7 +1121,7 @@ class _TaskActionsState extends State<_TaskActions> {
         ],
       ),
     );
-    if (ok == true) await _do(() => widget.store.stop(widget.task['id'] as String));
+    return ok == true;
   }
 
   @override
@@ -1137,7 +1147,7 @@ class _TaskActionsState extends State<_TaskActions> {
                   Text('No activity for ${(stuckFor / 60).round()} min while the Mac was awake and online. The agent may be stuck.'),
                   const SizedBox(height: 8),
                   Row(children: [
-                    Expanded(child: BusyButton.outlined(onPressed: _busy ? null : _stop, label: const Text('Stop'))),
+                    Expanded(child: StopControl(store: widget.store, taskId: id, confirm: _confirmStop)),
                     const SizedBox(width: 12),
                     Expanded(
                       child: BusyButton(
@@ -1150,7 +1160,7 @@ class _TaskActionsState extends State<_TaskActions> {
               ),
             )
           else if (working)
-            BusyButton.outlined(onPressed: _busy ? null : _stop, icon: Icons.stop, label: const Text('Stop')),
+            StopControl(store: widget.store, taskId: id, confirm: _confirmStop),
           if (status == 'paused_offline')
             Card(
               color: banner,
@@ -1284,22 +1294,7 @@ class _TaskActionsState extends State<_TaskActions> {
 }
 
 /// While a task runs, a live line under the log, so a long command doesn't look stuck.
-Widget workingLine(List<Json> entries) => _workingLine(entries);
-
-Widget _workingLine(List<Json> entries) {
-  final last = entries.isEmpty ? null : entries.last;
-  final since = last == null ? null : DateTime.tryParse(last['at'] as String? ?? '');
-  final secs = since == null ? 0 : DateTime.now().difference(since).inSeconds.clamp(0, 1 << 30);
-  final text = last?['kind'] == 'tool' ? 'Running for $secs s…' : (secs < 3 ? 'Working…' : 'Thinking… $secs s');
-  return Padding(
-    padding: const EdgeInsets.symmetric(vertical: 6),
-    child: Row(children: [
-      const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
-      const SizedBox(width: 10),
-      Text(text, style: const TextStyle(color: Colors.grey, fontStyle: FontStyle.italic)),
-    ]),
-  );
-}
+Widget workingLine(List<Json> entries) => WorkingLine(entries: entries);
 
 /// "Before you leave" (ADR 0006 decision 8, ADR 0008): the Mac's state and, for each queued task, what it may do
 /// without asking. One approval starts them all.
@@ -1504,7 +1499,7 @@ class TaskProgress extends StatelessWidget {
           const Divider(height: 12),
           if (entries.isEmpty && running) const Text('Starting…', style: TextStyle(color: Colors.grey)),
           for (final e in entries) TaskEntry(e: e),
-          if (running) _workingLine(entries),
+          if (running) store.background[taskId]?.isNotEmpty == true ? BackgroundNote(store: store, taskId: taskId) : workingLine(entries),
           for (final a in store.pending(taskId)) ApprovalCard(key: ValueKey('approval-${a['id']}'), store: store, approval: a),
           if (!running) _TaskActions(store: store, task: t),
         ]),

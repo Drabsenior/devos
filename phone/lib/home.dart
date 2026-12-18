@@ -6,6 +6,7 @@ import 'ideas_screen.dart'
     show NotesScreen, NoteTile, ProjectsListScreen, noteRank, projectLabel, swipeNote;
 import 'note_screen.dart' show showNote;
 import 'prompts_screen.dart';
+import 'run_status.dart';
 import 'screens.dart';
 import 'store.dart';
 import 'terminal_screen.dart';
@@ -138,7 +139,24 @@ class HomeScreen extends StatelessWidget {
         ),
         drawer: AppMenu(store: store),
         floatingActionButton: AddFab(store: store),
-        body: ListView(
+        // Until the first sync after opening, one steady "Syncing" (not empty tiles that fill in one by one).
+        body: !store.synced
+            ? Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(32),
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    const SizedBox(width: 28, height: 28, child: CircularProgressIndicator(strokeWidth: 3)),
+                    const SizedBox(height: 16),
+                    Text(store.live ? 'Syncing with your Mac…' : 'Waiting for your Mac…', style: Theme.of(context).textTheme.titleMedium),
+                    if (!store.live) ...[
+                      const SizedBox(height: 6),
+                      Text('You can still record a note with +. It waits on this phone until the Mac answers.',
+                          textAlign: TextAlign.center, style: Theme.of(context).textTheme.bodySmall),
+                    ],
+                  ]),
+                ),
+              )
+            : ListView(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
           children: [
             // Four tiles at full size (asked 2026-12-16): the Mac (with the connection), this session's and this week's
@@ -555,6 +573,19 @@ class AppMenu extends StatelessWidget {
           'Claude prompts',
           'What you typed into Claude Code',
           () => go(PromptsScreen(store: store)),
+        ),
+        item(
+          Icons.tune,
+          'Claude for builds',
+          store.claude == null
+              ? 'Model and effort'
+              : '${modelLabel(store.claude!['model'] as String?)}${store.claude!['effort'] != null ? ' · ${store.claude!['effort']}' : ''}'
+                  '${store.claude!['model_from'] == 'mac' && store.claude!['effort_from'] != 'phone' ? ' (same as your Mac)' : ''}',
+          () {
+            final nav = Navigator.of(context);
+            nav.pop();
+            showClaudePicker(nav.context, store);
+          },
         ),
         const Divider(indent: 28, endIndent: 28),
         item(

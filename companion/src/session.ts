@@ -4,7 +4,7 @@
 // While the build is still working, the message waits and is sent the moment it finishes.
 import { db, getTask } from './db.ts';
 import { emit, subscribe } from './events.ts';
-import { resume } from './agent.ts';
+import { resume, endIdleRun } from './agent.ts';
 import { getActivity, startBuild } from './ingest.ts';
 import { getIdea, ideaToTask } from './ideas.ts';
 
@@ -48,6 +48,8 @@ export function sessionBuild(kind: string, id: string, text: string): { how: 'st
     const queued = [t.next_message, text].filter(Boolean).join('\n\n');
     db.prepare('update tasks set next_message = ? where id = ?').run(queued, t.id);
     emit(t.id, 'task', getTask(t.id));
+    // Its turn is over and only background commands keep it up: end them, and the message goes when the run ends.
+    endIdleRun(t.id);
     return { how: 'queued' };
   }
   followUp(t.id, o.chatId, text);

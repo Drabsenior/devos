@@ -6,7 +6,7 @@ import { listSources, upsertSource, pull, listActivities, getActivity, bulk, rea
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
-import { listProjects, startTask, answer, resume, stop, keepWaiting, continueSession } from './agent.ts';
+import { listProjects, startTask, answer, resume, stop, keepWaiting, continueSession, runStates } from './agent.ts';
 import { status as macStatus, setAway, powerAction } from './power.ts';
 import { db, listTasks, pendingApprovals } from './db.ts';
 import { findRepos, linkFolder, linkAll, setBypass, setEnvOn, setEnvAll, setBypassAll } from './folders.ts';
@@ -24,6 +24,7 @@ import { startLive, addPcm, endLive } from './voicelive.ts';
 import { usageStatus, poll as pollUsage, setNotifySettings } from './usage.ts';
 import { addThought, editThought, act, route, listInbox, routerStats, projectsWithDescriptions, setProjectDescription, releaseHeld } from './inbox.ts';
 import { eventsSince, lastEventId, subscribe, taskEvents, emit } from './events.ts';
+import { claudeInfo, setClaudeChoice } from './claude.ts';
 import { listIdeas, createIdea, updateIdea, ideaToTask, addIdeaProject, checkReminders, mergeIdea, addToIdea, deleteIdea, GENERAL } from './ideas.ts';
 import { openTerminal, listTerminals, closeTerminal, screenText, attachViewer } from './terminal.ts';
 import { readFileSync } from 'node:fs';
@@ -49,6 +50,10 @@ export function makeServer(token: string) {
     try {
       if (req.method === 'GET' && url.pathname === '/api/health') return send(res, 200, { ok: true, last_event_id: lastEventId() });
       if (req.method === 'GET' && url.pathname === '/api/status') return send(res, 200, macStatus());
+      // Which Claude builds and chats run on: the Mac's model and effort unless the phone picked others (claude.ts).
+      if (req.method === 'GET' && url.pathname === '/api/claude') return send(res, 200, claudeInfo());
+      if (req.method === 'POST' && url.pathname === '/api/claude') { const b = await body(req);
+        return send(res, 200, setClaudeChoice(String(b.model ?? ''), String(b.effort ?? ''))); }
       if (req.method === 'POST' && url.pathname === '/api/away') {
         const b = await body(req); setAway(b.on === true, b.on === true ? 'turned on from the phone' : 'turned off from the phone');
         return send(res, 200, macStatus());
@@ -245,7 +250,7 @@ export function makeServer(token: string) {
         try { return send(res, 200, { activity: await markDoneThere(id) }); } catch (e) { return send(res, 502, { error: (e as Error).message }); }
       }
       if (req.method === 'GET' && url.pathname === '/api/notices') return send(res, 200, { notices: listNotices(Number(url.searchParams.get('limit') ?? 100)) });
-      if (req.method === 'GET' && url.pathname === '/api/tasks') return send(res, 200, { tasks: listTasks(Number(url.searchParams.get('limit') ?? 50)), approvals: pendingApprovals(), last_event_id: lastEventId() });
+      if (req.method === 'GET' && url.pathname === '/api/tasks') return send(res, 200, { tasks: listTasks(Number(url.searchParams.get('limit') ?? 50)), approvals: pendingApprovals(), runs: runStates(), last_event_id: lastEventId() });
       const te = url.pathname.match(/^\/api\/tasks\/([0-9a-f]+)\/events$/);   // one task's whole log, for opening an older task
       if (req.method === 'GET' && te) return send(res, 200, { events: taskEvents(te[1]) });
       if (req.method === 'POST' && url.pathname === '/api/tasks') {
@@ -262,7 +267,7 @@ export function makeServer(token: string) {
       if (tm && req.method === 'POST' && tm[2] === 'resume') { const b = await body(req); return send(res, 200, { task: resume(tm[1], b.message ? String(b.message) : 'continue') }); }
       if (tm && req.method === 'POST' && tm[2] === 'start') return send(res, 200, { task: startQueued(tm[1], []) });
       if (tm && req.method === 'POST' && tm[2] === 'autorun') { const b = await body(req); return send(res, 200, { task: setAutoRun(tm[1], !!b.on, b.when === 'reset' ? 'reset' : 'leftover') }); }
-      if (tm && req.method === 'POST' && tm[2] === 'stop') { stop(tm[1]); return send(res, 200, { ok: true }); }
+      if (tm && req.method === 'POST' && tm[2] === 'stop') return send(res, 200, { ok: true, ...stop(tm[1]) });
       if (tm && req.method === 'POST' && tm[2] === 'keep-waiting') { keepWaiting(tm[1]); return send(res, 200, { ok: true }); }
       const m = url.pathname.match(/^\/api\/approvals\/([0-9a-f]+)$/);
       if (req.method === 'POST' && m) {
@@ -287,7 +292,9 @@ export function makeServer(token: string) {
       const since = Number(url.searchParams.get('since') ?? 0);
       // Subscribe first, then replay, so nothing falls between the two; the phone ignores ids it has already seen.
       const unsub = subscribe(e => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: 'event', event: e })));
-      for (const e of eventsSince(since)) ws.send(JSON.stringify({ type: 'event', event: e }));
+      // since < 0: a phone that has nothing yet (a cold start) loads the current state over HTTP instead of replaying the
+      // stored history, which it would draw step by step (2026-12-18: old data flashing for seconds on opening).
+      if (since >= 0) for (const e of eventsSince(since)) ws.send(JSON.stringify({ type: 'event', event: e }));
       ws.send(JSON.stringify({ type: 'caught_up', last_event_id: lastEventId() }));
       let missed = 0; ws.on('pong', () => { missed = 0; });
       const hb = setInterval(() => {

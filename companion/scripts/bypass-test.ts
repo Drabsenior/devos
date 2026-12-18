@@ -4,32 +4,30 @@ import { rmSync } from 'node:fs';
 const root = process.argv[2]; if (!root) throw new Error('scratch dir required');
 rmSync(root, { recursive: true, force: true }); process.env.DEVOS_DATA = `${root}/data/`;
 const { db, now } = await import('../src/db.ts');
-const { dontAsk } = await import('../src/agent.ts');
+const { hardGuard } = await import('../src/agent.ts');
 const { setBypass, bypassOn, setBypassAll } = await import('../src/folders.ts');
 const results: string[] = [];
 const check = (name: string, ok: boolean, detail = '') => results.push(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` (${detail})` : ''}`);
 
-db.prepare('insert into tasks (id, project, prompt, status, created_at, updated_at) values (?, ?, ?, ?, ?, ?)').run('t0000001', 'demo', 'x', 'running', now(), now());
 check('off by default', !bypassOn('demo'));
 setBypass('demo', true);
 check('turned on for the project', bypassOn('demo'));
-const dir = '/Users/someone/devos-worktrees/demo-t0000001';
-const signal = new AbortController().signal;
-const pending = () => (db.prepare("select count(*) n from approvals where status = 'pending'").get() as { n: number }).n;
-const decide = async (tool: string, input: Record<string, unknown>) => {
-  const before = pending();
-  const r = await Promise.race([dontAsk('t0000001', dir, tool, input, { signal }), new Promise(res => setTimeout(() => res('asked'), 50))]);
-  return r === 'asked' && pending() > before ? 'asked' : (r as any).behavior;
+// With "Don't ask" on, Claude Code's auto mode decides as at the Mac (2026-12-18); DevOS's Bash guard keeps only its
+// hard rules: nothing reaches beyond the Mac from a real project, and secrets aren't shown.
+const decide = async (strict: boolean, withEnv: boolean, command: string) => {
+  const r = await hardGuard(strict, withEnv)({ tool_name: 'Bash', tool_input: { command } });
+  return r?.hookSpecificOutput?.permissionDecision ?? 'auto mode decides';
 };
-check('an ordinary command runs', await decide('Bash', { command: 'npx tsc --noEmit' }) === 'allow');
-check('git diff runs', await decide('Bash', { command: 'git diff --stat' }) === 'allow');
-check('an edit in its own copy runs', await decide('Edit', { file_path: `${dir}/src/a.ts` }) === 'allow');
-check('a test script in /tmp runs', await decide('Write', { file_path: '/tmp/revert-harness/run.js' }) === 'allow');
-check('git reset --hard still asks', await decide('Bash', { command: 'git reset --hard HEAD~1' }) === 'asked');
-check('rm -rf still asks', await decide('Bash', { command: 'rm -rf build' }) === 'asked');
-check('touching .env still asks', await decide('Bash', { command: 'cat .env' }) === 'asked');
-check('writing in the real project folder still asks', await decide('Write', { file_path: '/Users/someone/Ecallsai-backend/src/a.ts' }) === 'asked');
-check('a web search runs', await decide('WebSearch', { query: 'x' }) === 'allow');
+check('an ordinary command: auto mode decides', await decide(true, false, 'npx tsc --noEmit') === 'auto mode decides');
+check('rm -rf no longer always asks: auto mode decides, as at the Mac', await decide(true, false, 'rm -rf /tmp/base-x') === 'auto mode decides');
+check('git reset --hard: auto mode decides', await decide(true, false, 'git reset --hard HEAD~1') === 'auto mode decides');
+check('git push from a real project is refused', await decide(true, false, 'git push origin devos/x') === 'deny');
+check('a deploy from a real project is refused', await decide(true, true, 'npx vercel --prod') === 'deny');
+check('npm publish from a real project is refused', await decide(true, false, 'npm publish') === 'deny');
+check('in the sandbox a push asks instead', await decide(false, false, 'git push') === 'ask');
+check('showing the .env asks', await decide(true, true, 'cat .env') === 'ask');
+check('using the .env given to builds runs', await decide(true, true, 'cp .env /tmp/x/.env && node scripts/dry-run.js') === 'auto mode decides');
+check('without the .env given, touching it asks', await decide(true, false, 'ls -la .env') === 'ask');
 setBypass('demo', false);
 check('turned off again', !bypassOn('demo'));
 setBypassAll(true);

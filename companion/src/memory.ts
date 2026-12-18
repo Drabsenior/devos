@@ -32,7 +32,7 @@ const DEPLOY = new RegExp([
   String.raw`\bdocker\s+(push|compose\s+push)\b`, String.raw`\beas\s+(submit|update|build)\b`, String.raw`\bfastlane\b`, String.raw`\bflutter\s+pub\s+publish\b`,
   String.raw`\bgh\s+(pr|release|repo)\s+(create|merge|edit|delete)\b`, String.raw`\b(ssh|scp|sftp)\s`, String.raw`\brsync\b[^|;&]*\S+:`,
 ].join('|'));
-const OUTWARD = new Set(['pushes to a remote', 'publishes a package', 'deploys or releases something']);
+export const OUTWARD = new Set(['pushes to a remote', 'publishes a package', 'deploys or releases something']);
 
 const DANGER: [RegExp, string][] = [
   [/--amend\b/, 'rewrites a commit'],

@@ -11,6 +11,7 @@
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { randomBytes } from 'node:crypto';
 import { CLAUDE_BIN, DATA, PROJECTS_DIR, agentEnv } from './config.ts';
+import { claudeChoice, modelLabel } from './claude.ts';
 import { realpathSync, existsSync } from 'node:fs';
 import { isAbsolute, resolve, relative } from 'node:path';
 import { db, now, getTask } from './db.ts';
@@ -24,7 +25,6 @@ import { linkedFolder, repoDir, SECRET } from './folders.ts';
 // Gemini 3.5 Flash: answered in about 3 s (2026-12-14). "gemini-flash-latest" timed out at 60 s the same day.
 const GEMINI_CHAT = process.env.DEVOS_GEMINI_CHAT_MODEL ?? 'gemini-3.5-flash';
 
-const MODEL = process.env.DEVOS_CHAT_MODEL ?? 'sonnet';
 const HISTORY = 30;   // messages of the chat sent back each turn
 
 export type Chat = { id: string; project: string | null; title: string; created_at: string; updated_at: string; idea_id: string | null; activity_id?: string | null };
@@ -81,7 +81,7 @@ export const engine = (): Engine => getSetting('chat_engine') === 'gemini' ? 'ge
 export function chatPrefs(project: string | null) {
   return { engine: engine(), styles: Object.keys(STYLES), everywhere: readStyle('chat_style') ?? { presets: [], text: '' },
     project: project && project !== GENERAL ? readStyle(`chat_style:${project}`) ?? { presets: [], text: '' } : null,
-    gemini_ready: !!geminiKey(), gemini_search: geminiSearch(), gemini_model: GEMINI_CHAT, claude_model: MODEL };
+    gemini_ready: !!geminiKey(), gemini_search: geminiSearch(), gemini_model: GEMINI_CHAT, claude_model: modelLabel(claudeChoice().model) };
 }
 
 export function setChatPrefs(b: { engine?: string; scope?: string; project?: string; presets?: string[]; text?: string }) {
@@ -341,7 +341,8 @@ async function answer(c: Chat, reply: Msg, code = false) {
     const options = root
       ? { tools: ['Read', 'Grep', 'Glob', 'Bash'], canUseTool: guard, hooks: { PreToolUse: [{ hooks: [hook] }] }, permissionMode: 'default', maxTurns: 24, cwd: root }
       : { tools: ['WebSearch', 'WebFetch'], canUseTool: webOnly, permissionMode: 'default', maxTurns: 8, cwd: DATA };
-    for await (const m of query({ prompt, options: { pathToClaudeCodeExecutable: CLAUDE_BIN, model: MODEL, systemPrompt: system(c.project, c.idea_id, !!root, !root, c.activity_id ?? null),
+    const choice = claudeChoice();   // the same Claude as builds and the Mac (claude.ts)
+    for await (const m of query({ prompt, options: { pathToClaudeCodeExecutable: CLAUDE_BIN, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}), systemPrompt: system(c.project, c.idea_id, !!root, !root, c.activity_id ?? null),
       settingSources: [], persistSession: false, includePartialMessages: true, env: agentEnv(), ...options } as any })) {
       const ev = (m as any).event;
       if (m.type === 'stream_event' && ev?.type === 'content_block_delta' && ev.delta?.type === 'text_delta') { text += ev.delta.text; push(); }

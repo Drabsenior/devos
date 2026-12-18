@@ -6,13 +6,14 @@ import { query, type PermissionResult, type Query } from '@anthropic-ai/claude-a
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, statSync, mkdirSync, readFileSync, copyFileSync, chmodSync, rmSync, appendFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { CLAUDE_BIN, MODEL, PROJECTS_DIR, WORKTREES_DIR, STUCK_MS, agentEnv } from './config.ts';
+import { CLAUDE_BIN, PROJECTS_DIR, WORKTREES_DIR, STUCK_MS, agentEnv } from './config.ts';
+import { claudeChoice, learnModel } from './claude.ts';
 import { db, now, getTask, getApproval, updateTask, type Task, type Approval } from './db.ts';
 import { emit } from './events.ts';
 import { currentBranch, snapshot } from './review.ts';
 import { canReachApi, looksOffline } from './net.ts';
 import { setBusy, setOnline, asleepMsSince } from './power.ts';
-import { guardFor, remember, suggestedRules, label, danger } from './memory.ts';
+import { guardFor, remember, suggestedRules, label, danger, OUTWARD } from './memory.ts';
 import { onRateLimitEvent, addTaskTokens } from './usage.ts';
 import { repoDir, isReal, workingProjects, SECRET, PROTECTED, bypassOn, envOn } from './folders.ts';
 import { sessionActivity, liveSessions } from './live.ts';
@@ -21,7 +22,12 @@ import { resolve, relative, isAbsolute, dirname } from 'node:path';
 
 const id = () => randomBytes(4).toString('hex');
 const waiting = new Map<string, (r: PermissionResult) => void>();
-type Live = { q: Query; lastEventAt: number; stuck: boolean; stopRequested: boolean };
+// turnOpen: Claude is working on a message (false once its result is in). bg: background commands still running. After
+// the result of a one-message run, Claude Code stays up while background commands run and answers no control requests
+// (interrupt and stopTask never return): only close() ends it (2026-12-18, task 0719d7b7: a log-follow kept a finished
+// build "running" for 30 minutes and Stop did nothing).
+type Live = { q: Query; lastEventAt: number; stuck: boolean; stopRequested: boolean; turnOpen: boolean;
+  bg: { id: string; description: string }[]; closeTimer?: NodeJS.Timeout };
 const live = new Map<string, Live>();
 const MAX_RESUME_FAILURES = 3;
 
@@ -106,14 +112,37 @@ export function resume(taskId: string, message = 'continue', auto = false): Task
   return task;
 }
 
-export function stop(taskId: string) {
+/** Stop a run: ends Claude's turn and any background commands it left running. Safe to repeat (the phone resends a
+ *  Stop that failed offline): a task that isn't running just reports its status. */
+export function stop(taskId: string): { state: string } {
   const l = live.get(taskId);
-  if (!l) throw new Error('task is not running');
-  l.stopRequested = true;
+  if (!l) { const t = getTask(taskId); if (!t) throw new Error('unknown task'); return { state: t.status }; }
+  if (!l.stopRequested) { l.stopRequested = true; emit(taskId, 'stopping', { background: l.bg.length }); }
   for (const [aid, resolve] of waiting) if (getApproval(aid)?.task_id === taskId) {
     waiting.delete(aid); settle(aid, 'expired', null); resolve({ behavior: 'deny', message: 'The task was stopped.', interrupt: true });
   }
+  if (!l.turnOpen) { l.q.close(); return { state: 'stopping' }; }   // only background commands left: nothing to interrupt
   void l.q.interrupt().catch(() => {});
+  // An interrupt that doesn't end the run within seconds (a hung command, a lost control channel) closes it.
+  l.closeTimer ??= setTimeout(() => { if (live.get(taskId) === l) l.q.close(); }, 5000);
+  return { state: 'stopping' };
+}
+
+/** The live runs' states, for a phone that has just connected: possibly stuck, stopping, or waiting on background commands. */
+export function runStates() {
+  const out: Record<string, { stuck: boolean; idle_s: number; stopping: boolean; turn_open: boolean; background: { id: string; description: string }[] }> = {};
+  for (const [id, l] of live) out[id] = { stuck: l.stuck, idle_s: Math.round((Date.now() - l.lastEventAt) / 1000), stopping: l.stopRequested, turn_open: l.turnOpen, background: l.bg };
+  return out;
+}
+
+/** A message from the phone for a run whose turn is over but whose background commands still run: end those so the
+ *  message can run now (as at the Mac, where you can type while they run). True if it ended a run. */
+export function endIdleRun(taskId: string): boolean {
+  const l = live.get(taskId);
+  if (!l || l.turnOpen) return false;
+  emit(taskId, 'background_stopped', { tasks: l.bg, why: 'your new message' });
+  l.q.close();
+  return true;
 }
 
 export function keepWaiting(taskId: string) {
@@ -187,12 +216,12 @@ export const REAL = `This is the developer's real project. You work in your own 
 developer reviews and merges it from their phone. Rules:
 - Never push, deploy, release or publish, and don't run commands on other machines. DevOS refuses those.
 - Never read, copy or change .env files, keys or other secrets. Untracked files such as .env and node_modules are not in
-  this copy: if a step needs secrets, skip it and say so; if dependencies are missing, install them (that asks the developer).
+  this copy: if a step needs secrets, skip it and say so; if dependencies are missing, install them.
 - Stay inside this folder. Don't touch the developer's own checkout of the project.
 - Commit nothing yourself unless asked: DevOS commits your changes on this branch when you finish.`;
 
 /** The same rules when the developer gave builds their .env ("Builds get your .env"). */
-export const REAL_WITH_ENV = REAL.replace(/- Never read, copy or change \.env files[\s\S]*?that asks the developer\)\./,
+export const REAL_WITH_ENV = REAL.replace(/- Never read, copy or change \.env files[\s\S]*?if dependencies are missing, install them\./,
 `- A copy of the project's .env and its untracked config (google-services.json, GoogleService-Info.plist,
   local.properties…) is in this folder, as in the developer's own checkout: build, run the app, scripts and tests
   normally. Use those files freely (build with them, copy them where a tool expects them), but never print, search or
@@ -201,15 +230,6 @@ export const REAL_WITH_ENV = REAL.replace(/- Never read, copy or change \.env fi
   database, sends messages or calls to real people, charges money or changes production needs the developer's explicit
   go-ahead in this conversation first: show what it would do (a dry run), then ask and wait.
 - If dependencies are missing, install them.`);
-
-/** The project's own CLAUDE.md (from the task's copy), since project settings aren't loaded (their allow rules and hooks
- *  would bypass DevOS's checks). */
-function projectInstructions(worktree: string): string {
-  for (const f of ['CLAUDE.md', '.claude/CLAUDE.md']) {
-    try { const t = readFileSync(`${worktree}/${f}`, 'utf8').trim(); if (t) return `\n\nThe project's own instructions (${f}):\n${t.slice(0, 20_000)}`; } catch {}
-  }
-  return '';
-}
 
 /** Tasks never read or change secret files: refused before they run (the Bash guard asks about them instead). */
 export const secretGuard = async (input: any) => {
@@ -234,24 +254,42 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   if (resumeId && withEnv && hadEnv !== 1) prompt = `(Note from DevOS: the project's .env and untracked config files (google-services.json, local.properties and the like) are now in your folder, copied in by the developer's choice, so builds, the app, scripts and tests work and connect as on the developer's machine. Forget earlier conclusions that these files are missing or that you can't reach the database. Use them freely, but don't print their contents. Reads and dry runs are fine; ask before writes to real data.)\n\n${prompt}`;
   if (resumeId && !withEnv && hadEnv === 1) prompt = `(Note from DevOS: the project's .env is no longer in your folder: the code can't reach the database now.)\n\n${prompt}`;
   db.prepare('update tasks set env_noted = ? where id = ?').run(withEnv ? 1 : 0, task.id);
-  const append = [unattended ? UNATTENDED : '', real ? (withEnv ? REAL_WITH_ENV : REAL) + projectInstructions(dir) : '', task.folder ? FROM_PHONE : ''].filter(Boolean).join('\n\n');
+  const append = [unattended ? UNATTENDED : '', real ? (withEnv ? REAL_WITH_ENV : REAL) : '', task.folder ? FROM_PHONE : ''].filter(Boolean).join('\n\n');
+  // The same Claude Code as at the Mac (2026-12-18): its system prompt, the developer's settings and CLAUDE.md files
+  // (user, project, local: permission rules, hooks, auto-mode rules), and the model and effort the Mac uses unless the
+  // phone picked others. "Don't ask" is Claude Code's auto mode, as at the Mac: its classifier approves or refuses each
+  // action and asks the phone only when it can't decide. DevOS's own hooks still run first and win: pushing, deploying
+  // and publishing are refused (real projects, unattended runs), secrets stay unread and unshown.
+  const choice = claudeChoice(); const strict = unattended || real || !!task.folder; const dontAskOn = bypassOn(task.project);
+  const bashGuard = dontAskOn ? hardGuard(strict, withEnv) : withEnv ? envGuard(guardFor(strict)) : guardFor(strict);
   const q = query({ prompt, options: {
-    ...(append ? { systemPrompt: { type: 'preset' as const, preset: 'claude_code' as const, append } } : {}),
-    cwd: dir, pathToClaudeCodeExecutable: CLAUDE_BIN, model: MODEL, env: agentEnv(),
-    settingSources: [], permissionMode: 'default', ...(resumeId ? { resume: resumeId } : {}), ...(fork ? { forkSession: true } : {}),
+    systemPrompt: { type: 'preset' as const, preset: 'claude_code' as const, ...(append ? { append } : {}) },
+    cwd: dir, pathToClaudeCodeExecutable: CLAUDE_BIN, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}), env: agentEnv(),
+    settingSources: ['user', 'project', 'local'], permissionMode: dontAskOn ? 'auto' : 'default',
+    ...(resumeId ? { resume: resumeId } : {}), ...(fork ? { forkSession: true } : {}),
     // This task's pre-approvals, plus edits inside its own worktree (it's on its own branch; nothing merges unreviewed).
     allowedTools: [...JSON.parse(getTask(task.id)!.allowed_rules ?? '[]'), `Edit(/${dir}/**)`],
     hooks: { PreToolUse: [
-      { matcher: 'Bash', hooks: [withEnv ? envGuard(guardFor(unattended || real || !!task.folder)) : guardFor(unattended || real || !!task.folder)] },   // risky commands always ask; outward ones refused when unattended or in a real project
+      { matcher: 'Bash', hooks: [bashGuard] },
       { matcher: 'Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Glob', hooks: [secretGuard] }] },
-    canUseTool: (tool, input, o) => bypassOn(task.project) ? dontAsk(task.id, dir, tool, input, o) : askPhone(task.id, tool, input, o) } });
-  const l: Live = { q, lastEventAt: Date.now(), stuck: false, stopRequested: false };
+    canUseTool: (tool, input, o) => askPhone(task.id, tool, input, o) } });
+  const l: Live = { q, lastEventAt: Date.now(), stuck: false, stopRequested: false, turnOpen: true, bg: [] };
   live.set(task.id, l); refreshBusy();
   try {
     for await (const m of q) {
       l.lastEventAt = Date.now();
       if (l.stuck) { l.stuck = false; emit(task.id, 'stuck_cleared', {}); }
-      if (m.type === 'system' && m.subtype === 'init') updateTask(task.id, { session_id: m.session_id });
+      if (m.type === 'system' && m.subtype === 'init') {
+        learnModel(choice.model, m.model);
+        const ran = updateTask(task.id, { session_id: m.session_id, run_model: m.model, run_effort: choice.effort, run_mode: m.permissionMode });
+        emit(task.id, 'session', { model: m.model, model_from: choice.model_from, effort: choice.effort, effort_from: choice.effort_from,
+          permission_mode: m.permissionMode, claude_code: m.claude_code_version });
+        emit(task.id, 'task', ran);
+      }
+      if (m.type === 'system' && (m as any).subtype === 'background_tasks_changed') {
+        l.bg = ((m as any).tasks ?? []).map((t: any) => ({ id: String(t.task_id), description: String(t.description ?? t.task_type ?? '') }));
+        if (!l.turnOpen) emit(task.id, 'background', { tasks: l.bg });
+      }
       if ((m as any).type === 'rate_limit_event') {
         const info = (m as any).rate_limit_info; onRateLimitEvent(info);
         if (info?.status === 'rejected') limited = { resets_at: info.resetsAt ? new Date(info.resetsAt * 1000).toISOString() : null, window: info.rateLimitType ?? null };
@@ -261,7 +299,7 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
         emit(task.id, 'retry', { attempt: r.attempt, max: r.max_retries, delay_ms: r.retry_delay_ms, status: r.error_status });
       }
       if (m.type === 'assistant') {
-        progressed = true;
+        progressed = true; l.turnOpen = true;   // also when a background command's end wakes Claude for another turn
         for (const b of m.message.content as any[]) {
           if (b.type === 'text' && b.text.trim()) emit(task.id, 'text', { text: b.text });
           if (b.type === 'tool_use') emit(task.id, 'tool', { tool: b.name, title: describe(b.name, b.input, dir) });
@@ -280,7 +318,8 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
         if (!r.is_error && r.subtype === 'success') outcome = { status: 'done', result: text, cost: r.total_cost_usd ?? null };
         else outcome = { status: await failureStatus(l, r.terminal_reason, text), result: text, cost: r.total_cost_usd ?? null };
         emit(task.id, 'result', { ok: outcome.status === 'done', status: outcome.status, text, turns: r.num_turns, cost_usd_estimate: r.total_cost_usd });
-        resultShown = true;
+        resultShown = true; l.turnOpen = false;
+        if (l.bg.length && !l.stopRequested) emit(task.id, 'background', { tasks: l.bg });   // the run stays up for these
       }
     }
   } catch (e) {
@@ -291,8 +330,10 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
       emit(task.id, 'error', { message: text });
     }
   } finally {
+    if (l.closeTimer) clearTimeout(l.closeTimer);
     live.delete(task.id);
   }
+  if (l.stopRequested) emit(task.id, 'stopped', {});
   outcome ??= l.stopRequested ? { status: 'interrupted', result: 'Stopped from the phone', cost: null }
     : { status: 'failed', result: 'the session ended without a result', cost: null };
   if (l.stopRequested && !resultShown) emit(task.id, 'result', { ok: false, status: 'interrupted', text: outcome.result });
@@ -333,7 +374,7 @@ export function startWatchdog() {
         if (ok) { try { resume(paused[0].id, 'continue', true); } catch (e) { emit(paused[0].id, 'error', { message: (e as Error).message }); } }
       }
       for (const [taskId, l] of live) {
-        if (l.stuck || getTask(taskId)?.status !== 'running') continue;
+        if (l.stuck || getTask(taskId)?.status !== 'running' || (!l.turnOpen && l.bg.length)) continue;   // waiting on background commands: shown as such
         const idle = Date.now() - l.lastEventAt - asleepMsSince(l.lastEventAt);
         if (idle > STUCK_MS) {
           const ok = await canReachApi(); setOnline(ok);
@@ -345,9 +386,6 @@ export function startWatchdog() {
 }
 
 /** Park the request in the approval queue and wait, as long as it takes, for the phone (spike 02: waits of 10+ min work). */
-/** "Don't ask" is on for the project: allow without asking, except what's risky (the guard's list, asked on the phone)
- *  and writing outside the task's own copy (the temp folder is fine: test scripts). The guard hooks still run first:
- *  pushing, deploying and publishing are refused, secrets stay unread. */
 const SECRET_WHY = 'touches a secrets file (.env, keys)';
 /** The guard, except that using (not showing) the project's .env and config passes when builds have been given them. */
 const envGuard = (guard: (input: any) => Promise<any>) => async (input: any) => {
@@ -356,22 +394,14 @@ const envGuard = (guard: (input: any) => Promise<any>) => async (input: any) => 
   return guard(input);
 };
 
-export function dontAsk(taskId: string, dir: string, tool: string, input: Record<string, unknown>, o: { signal: AbortSignal; suggestions?: unknown; decisionReason?: string }): Promise<PermissionResult> {
-  const allow = Promise.resolve({ behavior: 'allow' as const, updatedInput: input });
-  if (tool === 'AskUserQuestion') return askPhone(taskId, tool, input, o);
-  if (tool === 'Bash') {
-    const cmd = String(input.command ?? ''), why = danger(cmd);
-    const t = getTask(taskId);
-    if (why === SECRET_WHY && t && t.worktree && envOn(t.project) && !showsSecret(cmd)) return allow;
-    return why ? askPhone(taskId, tool, input, o) : allow;
-  }
-  if (['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(tool)) {
-    const p = resolve(dir, String(input.file_path ?? input.notebook_path ?? ''));
-    const inside = (root: string) => { const r = relative(root, p); return r === '' || (!r.startsWith('..') && !isAbsolute(r)); };
-    return [dir, tmpdir(), '/tmp', '/private/tmp'].some(inside) ? allow : askPhone(taskId, tool, input, o);
-  }
-  return allow;
-}
+/** The Bash guard when "Don't ask" is on: auto mode decides like at the Mac; DevOS only refuses reaching beyond the Mac
+ *  (push, deploy, publish) where it must, and asks before showing or (without the .env given to builds) touching secrets. */
+export const hardGuard = (strict: boolean, withEnv: boolean) => async (input: any) => {
+  const cmd = String(input?.tool_input?.command ?? ''); const why = danger(cmd);
+  if (!why) return {};
+  if (why === SECRET_WHY) return withEnv && !showsSecret(cmd) ? {} : guardFor(strict)(input);
+  return OUTWARD.has(why) ? guardFor(strict)(input) : {};
+};
 
 function askPhone(taskId: string, tool: string, input: Record<string, unknown>,
   { signal, suggestions, decisionReason }: { signal: AbortSignal; suggestions?: unknown; decisionReason?: string }): Promise<PermissionResult> {

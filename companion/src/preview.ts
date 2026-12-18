@@ -17,7 +17,7 @@ import { promisify } from 'node:util';
 import { createServer, request, type Server, type IncomingMessage } from 'node:http';
 import { connect } from 'node:net';
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { db } from './db.ts';
@@ -165,15 +165,35 @@ function envFiles(dir: string): Record<string, string> {
   return vars;
 }
 
-/** The script that starts a project's dev server, and the package manager it uses. */
-export function devScript(dir: string): { script: string; pm: string } | null {
+/** Where a package manager is installed. The companion's shell doesn't read ~/.zshrc, so tools installed through nvm,
+ *  pnpm's or bun's installer aren't on its PATH (2026-12-18: msb's Start failed with "pnpm: command not found", while
+ *  the terminal has it under ~/.nvm). npm comes with the companion's own node. */
+const toolDirs = new Map<string, { dir: string | null; at: number }>();
+function toolDir(pm: string): string | null {
+  if (pm === 'npm') return dirname(process.execPath);
+  const c = toolDirs.get(pm); if (c && Date.now() - c.at < 60_000) return c.dir;
+  let nvm: string[] = [];
+  try { nvm = readdirSync(`${HOME}/.nvm/versions/node`).sort((a, b) => b.localeCompare(a, undefined, { numeric: true })).map(v => `${HOME}/.nvm/versions/node/${v}/bin`); } catch {}
+  const dirs = [...(process.env.PATH ?? '').split(':'), ...nvm, `${HOME}/.bun/bin`, `${HOME}/Library/pnpm`, `${HOME}/.local/share/pnpm`,
+    `${HOME}/.yarn/bin`, `${HOME}/.volta/bin`, '/opt/homebrew/bin', '/usr/local/bin'];
+  const dir = dirs.find(d => d && existsSync(join(d, pm))) ?? null;
+  toolDirs.set(pm, { dir, at: Date.now() });
+  return dir;
+}
+
+/** The script that starts a project's dev server, and the package manager to run it with: the one whose lockfile changed
+ *  last (some folders have several), if it's installed; else npm, which runs any project's scripts from node_modules. */
+export function devScript(dir: string): { script: string; pm: string; bin: string; note: string | null } | null {
   let pkg: { scripts?: Record<string, string> };
   try { pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')); } catch { return null; }
   const script = ['dev', 'start:dev', 'develop', 'serve', 'start', 'start:debug'].find(s => pkg.scripts?.[s]);
   if (!script) return null;
-  const pm = existsSync(join(dir, 'pnpm-lock.yaml')) ? 'pnpm' : existsSync(join(dir, 'yarn.lock')) ? 'yarn'
-    : existsSync(join(dir, 'bun.lockb')) || existsSync(join(dir, 'bun.lock')) ? 'bun' : 'npm';
-  return { script, pm };
+  const locks = ([['pnpm-lock.yaml', 'pnpm'], ['yarn.lock', 'yarn'], ['bun.lockb', 'bun'], ['bun.lock', 'bun'], ['package-lock.json', 'npm']] as const)
+    .flatMap(([f, pm]) => { try { return [{ pm, at: statSync(join(dir, f)).mtimeMs }]; } catch { return []; } })
+    .sort((a, b) => b.at - a.at);
+  const want = locks[0]?.pm ?? 'npm';
+  const pm = want === 'npm' || toolDir(want) ? want : 'npm';
+  return { script, pm, bin: toolDir(pm)!, note: pm === want ? null : `${want} isn't installed where DevOS can find it: running with npm` };
 }
 
 /** Linked projects that can start a dev server, for the phone's list. */
@@ -210,7 +230,7 @@ export async function startDev(o: { project?: string; task_id?: string; host: st
   const origin = `http://${o.host}:${slot.port}`;
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v != null && !/^(DEVOS_|CLAUDE|ANTHROPIC)/.test(k)) env[k] = v;
-  env.PATH = `${dirname(process.execPath)}:${env.PATH ?? '/usr/bin:/bin'}`;
+  env.PATH = [...new Set([dirname(process.execPath), d.bin])].join(':') + `:${env.PATH ?? '/usr/bin:/bin'}`;
   env.BROWSER = 'none'; env.FORCE_COLOR = '0';
   const pointed: string[] = [];
   for (const [k, v] of Object.entries(envFiles(folder))) {
@@ -220,7 +240,7 @@ export async function startDev(o: { project?: string; task_id?: string; host: st
   const command = `${d.pm} run ${d.script}`;
   const c = spawn('/bin/zsh', ['-lc', command], { cwd: folder, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const s: Started = { id: randomBytes(4).toString('hex'), folder, project, task_id, pgid: c.pid!, slot: slot.port, command, status: 'starting',
-    port: null, log: [`$ ${command}  (in ${folder.replace(HOME, '~')})`, ...pointed.map(p => `DevOS: ${p}`)], started_at: new Date().toISOString(), exit: null };
+    port: null, log: [`$ ${command}  (in ${folder.replace(HOME, '~')})`, ...(d.note ? [`DevOS: ${d.note}`] : []), ...pointed.map(p => `DevOS: ${p}`)], started_at: new Date().toISOString(), exit: null };
   slot.started = s.id; slot.target = null; slot.usedAt = Date.now();
   started.set(s.id, s);
   const add = (b: Buffer) => { for (const l of b.toString().split('\n')) { const t = l.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').trimEnd(); if (t) s.log.push(t); } if (s.log.length > 300) s.log.splice(0, s.log.length - 300); };

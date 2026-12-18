@@ -60,7 +60,7 @@ async function listening(): Promise<Listening[]> {
 }
 
 /** Not dev servers: DevOS itself, Claude Code, editors, databases, Android tooling. */
-const NOT_DEV = /^(claude|Cursor|Code|Electron|adb|postgres|mongod|redis-server|mysqld|devos-tai|ControlCe|rapportd|java|com\.docke|Docker|qemu|ollama|figma_age|Dropbox|Google)/i;
+const NOT_DEV = /^(claude|Cursor|Code|Electron|adb|postgres|mongod|redis-server|mysqld|devos-tai|ControlCe|rapportd|java|com\.docke|Docker|qemu|ollama|figma_age|Dropbox|Google|netsimd|emulator|crashpad)/i;   // the Android emulator's daemons listen too
 
 async function details(pids: number[]) {
   const info = new Map<number, { pgid: number; cmd: string; cwd: string | null }>();

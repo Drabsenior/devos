@@ -16,6 +16,7 @@ import 'chat_build.dart';
 import 'scroll_down.dart';
 import 'run_status.dart';
 import 'session.dart' show showSessionSettings;
+import 'preview_screen.dart';
 import 'store.dart';
 
 class PairScreen extends StatefulWidget {
@@ -1277,16 +1278,26 @@ class _TaskActionsState extends State<_TaskActions> {
                 ),
               ]),
             ),
-          if (_reviewable.contains(status) && t['branch'] != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: FilledButton.icon(
-                icon: const Icon(Icons.difference),
-                label: const Text('Review changes'),
-                onPressed: () => Navigator.of(context)
-                    .push(MaterialPageRoute(builder: (_) => ChangesScreen(store: widget.store, taskId: id))),
-              ),
-            ),
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Wrap(spacing: 8, runSpacing: 4, children: [
+              if (_reviewable.contains(status) && t['branch'] != null)
+                FilledButton.icon(
+                  icon: const Icon(Icons.difference),
+                  label: const Text('Review changes'),
+                  onPressed: () => Navigator.of(context)
+                      .push(MaterialPageRoute(builder: (_) => ChangesScreen(store: widget.store, taskId: id))),
+                ),
+              // See the change running: the task's copy (or the folder it works in), in the phone's browser.
+              if (t['worktree'] != null || t['folder'] != null)
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.web),
+                  label: const Text('Preview'),
+                  onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                      builder: (_) => PreviewScreen(store: widget.store, project: t['project'] as String?, taskId: t['worktree'] != null ? id : null))),
+                ),
+            ]),
+          ),
         ]),
       ),
     );

@@ -25,6 +25,7 @@ import { usageStatus, poll as pollUsage, setNotifySettings } from './usage.ts';
 import { addThought, editThought, act, route, listInbox, routerStats, projectsWithDescriptions, setProjectDescription, releaseHeld } from './inbox.ts';
 import { eventsSince, lastEventId, subscribe, taskEvents, emit } from './events.ts';
 import { phoneModel } from './phonemodel.ts';
+import { devServers, startable, startDev, stopDev, devLog, openPreview, PREVIEW_PORTS } from './preview.ts';
 import { claudeInfo, setClaudeChoice } from './claude.ts';
 import { listIdeas, createIdea, updateIdea, ideaToTask, addIdeaProject, checkReminders, mergeIdea, addToIdea, deleteIdea, GENERAL } from './ideas.ts';
 import { openTerminal, listTerminals, closeTerminal, screenText, attachViewer } from './terminal.ts';
@@ -54,6 +55,22 @@ export function makeServer(token: string) {
       if (req.method === 'GET' && url.pathname === '/api/status') return send(res, 200, macStatus());
       // Which Claude builds and chats run on: the Mac's model and effort unless the phone picked others (claude.ts).
       if (req.method === 'GET' && url.pathname === '/api/claude') return send(res, 200, claudeInfo());
+      // Preview (2026-12-18): dev servers on the Mac, opened on the phone through DevOS's tailnet machine (preview.ts).
+      if (req.method === 'GET' && url.pathname === '/api/previews')
+        return send(res, 200, { servers: await devServers(1500), projects: url.searchParams.get('projects') === '1' ? startable() : undefined, ports: PREVIEW_PORTS });
+      if (req.method === 'POST' && url.pathname === '/api/previews/start') {
+        const b = await body(req);
+        try { return send(res, 200, { server: await startDev({ project: b.project, task_id: b.task_id, host: String(b.host ?? '') }) }); }
+        catch (e) { return send(res, 422, { error: (e as Error).message }); }
+      }
+      if (req.method === 'POST' && url.pathname === '/api/previews/open') {
+        try { return send(res, 200, await openPreview(Number((await body(req)).port))); } catch (e) { return send(res, 422, { error: (e as Error).message }); }
+      }
+      if (req.method === 'POST' && url.pathname === '/api/previews/stop') {
+        try { return send(res, 200, stopDev(String((await body(req)).id ?? ''))); } catch (e) { return send(res, 422, { error: (e as Error).message }); }
+      }
+      const pl = url.pathname.match(/^\/api\/previews\/([0-9a-f]{8})\/log$/);
+      if (req.method === 'GET' && pl) return send(res, 200, { lines: devLog(pl[1]) });
       if (req.method === 'POST' && url.pathname === '/api/claude') { const b = await body(req);
         return send(res, 200, setClaudeChoice(String(b.model ?? ''), String(b.effort ?? ''))); }
       if (req.method === 'POST' && url.pathname === '/api/away') {

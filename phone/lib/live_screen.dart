@@ -13,6 +13,7 @@ import 'screens.dart' show TaskScreen, statusLabel;
 import 'prompts_screen.dart' show ago;
 import 'store.dart';
 import 'scroll_down.dart';
+import 'preview_screen.dart';
 
 const _words = {'working': 'Working', 'running_tool': 'Running a tool', 'waiting': 'Waiting for you', 'idle': 'Idle'};
 String liveStatus(Object? s) => _words[s] ?? '$s';
@@ -164,6 +165,12 @@ class _LiveSessionScreenState extends State<LiveSessionScreen> {
       appBar: AppBar(
         title: Text('${s?['title'] ?? widget.title ?? 'Claude Code session'}', maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: [
+          if (s?['project'] != null)
+            IconButton(
+              tooltip: 'Preview',
+              icon: const Icon(Icons.web),
+              onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => PreviewScreen(store: widget.store, project: s!['project'] as String))),
+            ),
           if (s?['resume'] != null)
             IconButton(
               tooltip: 'Copy the resume command',

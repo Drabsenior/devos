@@ -132,6 +132,28 @@ func main() {
 		}
 	}()
 
+	// More ports, each to the same port on 127.0.0.1 (the companion's previews, 2026-12-18).
+	for _, p := range strings.Split(os.Getenv("DEVOS_NET_EXTRA_PORTS"), ",") {
+		p = strings.TrimSpace(p)
+		if p == "" || p == port {
+			continue
+		}
+		xl, err := s.Listen("tcp", ":"+p)
+		if err != nil {
+			emit(event{Kind: "error", Msg: "listen " + p + ": " + err.Error()})
+			continue
+		}
+		go func(l net.Listener, t string) {
+			for {
+				c, err := l.Accept()
+				if err != nil {
+					return
+				}
+				go forward(c, t)
+			}
+		}(xl, "127.0.0.1:"+p)
+	}
+
 	for {
 		c, err := ln.Accept()
 		if err != nil {

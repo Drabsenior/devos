@@ -6,6 +6,7 @@ import 'ideas_screen.dart'
     show NotesScreen, NoteTile, ProjectsListScreen, noteRank, projectLabel, swipeNote;
 import 'note_screen.dart' show showNote;
 import 'phone_notes.dart';
+import 'preview_screen.dart';
 import 'prompts_screen.dart';
 import 'run_status.dart';
 import 'screens.dart';
@@ -579,6 +580,12 @@ class AppMenu extends StatelessWidget {
           'Claude prompts',
           'What you typed into Claude Code',
           () => go(PromptsScreen(store: store)),
+        ),
+        item(
+          Icons.web,
+          'Preview',
+          "Your Mac's web apps in the phone's browser",
+          () => go(PreviewScreen(store: store)),
         ),
         item(
           Icons.tune,

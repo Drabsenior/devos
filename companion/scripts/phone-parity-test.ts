@@ -262,6 +262,44 @@ if (want('speech')) await step('the speech model comes from the Mac and is ready
   shot('speech-ready'); rawBack(); await sleep(500);
 });
 
+// ---- Preview (2026-12-18): a Vite frontend and its backend in the sandbox (~/devos-spike-sandbox/preview-demo, linked as
+// preview-demo-web and preview-demo-api), started from the phone and opened in its browser; then a change on the Mac
+// shows up there without a reload. The browser's text is read (no screenshot of it is kept: it isn't DevOS).
+const focus = () => adb('shell', 'dumpsys', 'window').toString().match(/mCurrentFocus=Window\{[^}]* ([\w.]+)\//)?.[1] ?? '';
+const startRow = async (project: string) => {
+  const row = await scrollTo(new RegExp(`^${project}\\n`));
+  const btn = screen().filter(n => /^Start$/.test(n.text) && Math.abs(n.y - row.y) < 120)[0];
+  if (!btn) throw new Error(`no Start button next to ${project}`);
+  tapAt(btn); await sleep(1500);
+};
+const browserText = async (re: RegExp, ms: number) => {
+  const end = Date.now() + ms; let last: string[] = [];
+  while (Date.now() < end) { if (focus() !== 'dev.devos.devos_phone') { last = texts(); if (last.some(t => re.test(t))) return last; } await sleep(1500); }
+  throw new Error(`browser never showed /${re.source}/ (focus ${focus()}; text ${JSON.stringify(last.slice(0, 12))})`);
+};
+if (want('preview')) await step("a frontend and its backend, started from the phone, open in its browser and update live", async () => {
+  const label = `${process.env.HOME}/devos-spike-sandbox/preview-demo/web/label.js`;
+  (await import('node:fs')).writeFileSync(label, "export const label = 'Preview demo v1';\n");
+  await menu('Preview'); await waitFor(/^Running on your Mac$/);
+  await startRow('preview-demo-api');
+  await until(async () => (await api('/api/previews')).servers.some((s: any) => s.port === 5101), 60_000, 'the backend on :5101');
+  say('backend running on :5101');
+  await startRow('preview-demo-web');
+  // The demo page pings its backend with the title it shows (on load, and after each live update); the backend logs
+  // which browser did. Chrome doesn't expose page text to adb, and screenshots are only taken of DevOS.
+  const apiLog = async () => { const s = (await api('/api/previews')).servers.find((x: any) => x.project === 'preview-demo-api' && x.by === 'devos');
+    return s ? ((await api(`/api/previews/${s.id}/log`)).lines as string[]).join('\n') : ''; };
+  const t0 = Date.now();
+  await until(async () => /ping from Android browser showing: Preview demo v1/.test(await apiLog()), 90_000, "the phone's browser to load the page and reach its backend");
+  say(`the phone's browser (${focus()}) loaded the page and reached its backend through the preview, ${((Date.now() - t0) / 1000).toFixed(0)} s after Start`);
+  (await import('node:fs')).writeFileSync(label, "export const label = 'Preview demo v2 (changed on the Mac)';\n");
+  const t1 = Date.now();
+  await until(async () => /ping from Android browser showing: Preview demo v2 \(changed on the Mac\)/.test(await apiLog()), 30_000, 'the change to show on the phone');
+  say(`the change showed on the phone ${((Date.now() - t1) / 1000).toFixed(1)} s after the file was saved (live update, no reload)`);
+  adb('shell', 'am', 'start', '-n', 'dev.devos.devos_phone/.MainActivity'); await sleep(1500);
+  await scrollTo(/preview-demo-web · Vite · :\d+/); shot('preview-list');
+});
+
 if (want('reset')) await step('back to "Same as Mac"', async () => {
   await api('/api/claude', { method: 'POST', body: JSON.stringify({ model: '', effort: '' }) });
   const c = await api('/api/claude'); if (c.model_from !== 'mac') throw new Error(JSON.stringify(c));

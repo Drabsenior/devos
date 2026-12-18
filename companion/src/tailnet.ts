@@ -9,6 +9,7 @@ import { writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { DATA, PORT, TAILNET_BIN, tailscaleAddress } from './config.ts';
 import { notify } from './push.ts';
+import { PREVIEW_PORTS } from './preview.ts';
 
 export type Tailnet = { state: string; host: string | null; dns: string | null; login_url: string | null;
   since: string; error: string | null; bridge: string | null };
@@ -53,6 +54,7 @@ function on(e: Ev) {
 function run() {
   const c = spawn(TAILNET_BIN, [], { stdio: ['pipe', 'pipe', 'pipe'],
     env: { ...process.env, DEVOS_NET_DIR: `${DATA}tailnet`, DEVOS_NET_PORT: String(PORT), DEVOS_NET_TARGET: `127.0.0.1:${PORT}`,
+      DEVOS_NET_EXTRA_PORTS: PREVIEW_PORTS.join(','),   // previews (preview.ts): tailnet :P to 127.0.0.1:P
       TS_NO_LOGS_NO_SUPPORT: 'true' } });   // no log upload to Tailscale
   createInterface({ input: c.stdout! }).on('line', line => {
     let e: Ev; try { e = JSON.parse(line); } catch { if (line.trim()) console.log(`[tailnet] ${line.slice(0, 300)}`); return; }
@@ -68,20 +70,23 @@ function run() {
 }
 
 // The Tailscale app's address, while the app runs: same API, same token, forwarded to 127.0.0.1.
-let bridge: Server | null = null, bridgeHost: string | null = null;
+let bridge: Server | null = null, bridgeHost: string | null = null, previewBridges: Server[] = [];
+const pipeTo = (port: number) => createServer(c => {
+  const t = connect(port, '127.0.0.1');
+  c.pipe(t); t.pipe(c);
+  const end = () => { c.destroy(); t.destroy(); };
+  c.on('error', end); t.on('error', end); c.on('close', end); t.on('close', end);
+});
 function checkBridge() {
   const a = tailscaleAddress();
   if (a === bridgeHost) return;
   bridge?.close(); bridge = null; bridgeHost = null;
+  for (const b of previewBridges) b.close(); previewBridges = [];
   if (!a) { if (tn.bridge) set({ bridge: null }); return; }
-  const s = createServer(c => {
-    const t = connect(PORT, '127.0.0.1');
-    c.pipe(t); t.pipe(c);
-    const end = () => { c.destroy(); t.destroy(); };
-    c.on('error', end); t.on('error', end); c.on('close', end); t.on('close', end);
-  });
+  const s = pipeTo(PORT);
   s.once('error', e => console.log(`[tailnet] bridge on ${a} failed: ${e.message}`));
   s.listen(PORT, a, () => { bridge = s; bridgeHost = a; set({ bridge: a }); console.log(`Also reachable through the Tailscale app at ${a}:${PORT}`); });
+  for (const p of PREVIEW_PORTS) { const b = pipeTo(p); b.once('error', () => {}); b.listen(p, a); previewBridges.push(b); }   // previews, the same way
 }
 
 export function startTailnet(changed: () => void) {

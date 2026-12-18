@@ -17,6 +17,7 @@ import { startAutorun } from './autorun.ts';
 import { startPrompts } from './prompts.ts';
 import { startWork } from './sessions.ts';
 import { startLive } from './live.ts';
+import { startPreview, stopAllDev } from './preview.ts';
 
 markInterrupted();
 console.log(`${new Date().toISOString()} DevOS companion starting (pid ${process.pid})`);
@@ -33,6 +34,7 @@ startWork();
 startIngest();
 startSessions();
 startLive();
+startPreview();
 void canReachApi().then(ok => { setOnline(ok); publish(); });
 const tok = token();
 const server = makeServer(tok);
@@ -54,5 +56,5 @@ function listen() {
   });
 }
 listen();
-const stop = () => { console.log('stopping'); server.close(); process.exit(0); };
+const stop = () => { console.log('stopping'); stopAllDev(); server.close(); process.exit(0); };
 process.on('SIGINT', stop); process.on('SIGTERM', stop);

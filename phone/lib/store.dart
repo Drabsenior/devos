@@ -698,6 +698,30 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> retranscribe(String id) => _post('/api/inbox/$id/transcribe');
   /// A memo held in the + sheet, closed without a choice: file it like any other.
   Future<void> releaseThought(String id) => _post('/api/inbox/$id/release');
+  // ---- Preview (2026-12-18): web apps running on the Mac, opened in the phone's browser as on localhost. ----
+  Future<Json> previews({bool projects = false}) async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/previews${projects ? '?projects=1' : ''}'), headers: _headers).timeout(const Duration(seconds: 20));
+    final j = jsonDecode(r.body) as Json;
+    if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
+    return j;
+  }
+
+  /// Start a project's dev server (or a task's copy of it). The Mac points the frontend's localhost backend addresses
+  /// at the preview, using the address this phone reaches it at.
+  Future<Json> startPreview({String? project, String? taskId}) async =>
+      (await _post('/api/previews/start', {'project': ?project, 'task_id': ?taskId, 'host': pairing!.host}))['server'] as Json;
+  Future<void> stopPreview(String id) async => _post('/api/previews/stop', {'id': id});
+  Future<List<String>> previewLog(String id) async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/previews/$id/log'), headers: _headers).timeout(const Duration(seconds: 15));
+    return List<String>.from((jsonDecode(r.body) as Json)['lines'] as List);
+  }
+
+  /// The address to open in the browser: a preview port on the Mac and a one-time link that logs the browser in.
+  Future<Uri> previewUrl(int port) async {
+    final j = await _post('/api/previews/open', {'port': port});
+    return Uri.parse('http://${pairing!.host}:${j['slot']}${j['path']}');
+  }
+
   /// Corrected words. `route` false: you pick what it becomes now, so no new suggestion is needed.
   Future<void> editThought(String id, String text, {bool route = true}) async =>
       _upsertInbox(await _post('/api/inbox/$id/edit', {'text': text, 'route': route}));

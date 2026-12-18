@@ -42,6 +42,9 @@ dependencies:
   record: ^6.2.1
   url_launcher: ^6.3.3
   path_provider: ^2.1.6
+  # Voice notes while the Mac can't be reached (2026-12-18): whisper.cpp on the phone, with a model sent by the Mac.
+  whisper_ggml: ^2.14.1
+  crypto: ^3.0.3
   flutter_markdown_plus: ^1.1.0
 
 dev_dependencies:

@@ -12,6 +12,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import 'offline_stt.dart';
+
 class Pairing {
   Pairing(this.host, this.port, this.token);
   final String host;
@@ -151,6 +153,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     final prefs = await SharedPreferences.getInstance();
     pairing = Pairing.parse(prefs.getString('pairing') ?? '');
     seenNotice = prefs.getInt('seen_notice') ?? 0;
+    checkSpeech().catchError((_) {});
     for (final id in prefs.getStringList('pending_stops') ?? const <String>[]) {
       stopState[id] = 'pending';
     }
@@ -695,7 +698,9 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> retranscribe(String id) => _post('/api/inbox/$id/transcribe');
   /// A memo held in the + sheet, closed without a choice: file it like any other.
   Future<void> releaseThought(String id) => _post('/api/inbox/$id/release');
-  Future<void> editThought(String id, String text) async => _upsertInbox(await _post('/api/inbox/$id/edit', {'text': text}));
+  /// Corrected words. `route` false: you pick what it becomes now, so no new suggestion is needed.
+  Future<void> editThought(String id, String text, {bool route = true}) async =>
+      _upsertInbox(await _post('/api/inbox/$id/edit', {'text': text, 'route': route}));
 
   // ---- Recordings: kept on the phone until the Mac confirms it has them. A memo is never lost to a slow upload, a
   // dropped connection or a busy speech service: it waits in the outbox and is sent again by itself. ----
@@ -741,6 +746,9 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<String?> _sendOne(File f) async {
     final parts = f.uri.pathSegments.last.split('.');
+    // Words this phone made of it offline, as you corrected them: the Mac uses them instead of transcribing again.
+    final side = File('${f.parent.path}/${parts[0]}.txt');
+    final phoneText = await side.exists() ? (await side.readAsString()).trim() : '';
     final cid = parts[0], to = parts[1], ask = parts.contains('ask'), code = parts.contains('code'), add = parts.contains('add'), hold = parts.contains('hold');
     final ext = parts.last;
     final path = to == 'note'
@@ -752,7 +760,11 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     try {
       r = await client
           .post(Uri.parse('${pairing!.base}$path'),
-              headers: {'authorization': 'Bearer ${pairing!.token}', 'content-type': 'application/octet-stream'},
+              headers: {
+                'authorization': 'Bearer ${pairing!.token}',
+                'content-type': 'application/octet-stream',
+                if (phoneText.isNotEmpty) 'x-devos-text': base64Encode(utf8.encode(phoneText)),
+              },
               body: await f.readAsBytes())
           .timeout(const Duration(minutes: 5));
     } finally {
@@ -760,6 +772,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     }
     final j = jsonDecode(r.body) as Json;
     if (r.statusCode == 422 || r.statusCode == 404) {   // this recording can never work: drop it, and say why
+      if (phoneText.isNotEmpty) await addThought(phoneText);   // its words, made here, still make the note
       await _drop(f);
       throw _Refused(j['error'] as String? ?? 'The Mac could not use this recording');
     }
@@ -782,8 +795,91 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _drop(File f) async {
     try {
       await f.delete();
+      final side = File('${f.parent.path}/${f.uri.pathSegments.last.split('.').first}.txt');
+      if (await side.exists()) await side.delete();
     } catch (_) {}
     await _countOutbox();
+  }
+
+  // ---- Voice notes while the Mac can't be reached (2026-12-18): the phone's own speech model, and the words it made
+  // of memos still waiting here (kept beside each recording as <cid>.txt, sent with it). ----
+  bool speechReady = false;
+  double? speechDownload;   // 0..1 while the model comes from the Mac
+  String? speechError;
+
+  Future<void> checkSpeech() async {
+    speechReady = await OfflineSpeech.ready();
+    notifyListeners();
+  }
+
+  Future<void> downloadSpeech() async {
+    if (speechDownload != null || pairing == null) return;
+    speechDownload = 0;
+    speechError = null;
+    notifyListeners();
+    try {
+      await OfflineSpeech.download(pairing!.base, {'authorization': 'Bearer ${pairing!.token}'}, (p) {
+        speechDownload = p;
+        notifyListeners();
+      });
+      speechReady = true;
+    } catch (e) {
+      speechError = e.toString().replaceFirst('Exception: ', '');
+    } finally {
+      speechDownload = null;
+      notifyListeners();
+    }
+  }
+
+  Future<void> removeSpeech() async {
+    await OfflineSpeech.remove();
+    speechReady = false;
+    notifyListeners();
+  }
+
+  File? _outboxFile(Directory d, String cid) =>
+      d.listSync().whereType<File>().where((f) => f.uri.pathSegments.last.startsWith('$cid.') && !f.path.endsWith('.txt')).firstOrNull;
+
+  /// Turn a memo waiting on this phone into words, here.
+  Future<String> transcribeHere(String cid) async {
+    final f = _outboxFile(await _outbox(), cid);
+    if (f == null) throw Exception('This memo is no longer on the phone');
+    return OfflineSpeech.transcribe(f.path);
+  }
+
+  /// Keep these words with a memo waiting on this phone. Saved here, it's a note: when it reaches the Mac it is filed as
+  /// usual (no longer held for a choice on a sheet that's gone).
+  Future<void> setPhoneText(String cid, String text) async {
+    final d = await _outbox();
+    final f = _outboxFile(d, cid);
+    if (f != null && f.uri.pathSegments.last.contains('.hold.')) await f.rename('${d.path}/${f.uri.pathSegments.last.replaceFirst('.hold.', '.')}');
+    await File('${d.path}/$cid.txt').writeAsString(text.trim());
+    notifyListeners();
+  }
+
+  Future<void> deletePhoneNote(String cid) async {
+    final f = _outboxFile(await _outbox(), cid);
+    if (f != null) await _drop(f);
+    notifyListeners();
+  }
+
+  /// Memos waiting on this phone, newest first: id, when, and the words made here (null if none yet).
+  Future<List<Json>> phoneNotes() async {
+    final d = await _outbox();
+    final out = <Json>[];
+    for (final f in d.listSync().whereType<File>().where((f) => f.path.endsWith('.m4a') || f.path.endsWith('.wav'))) {
+      final cid = f.uri.pathSegments.last.split('.').first;
+      final side = File('${d.path}/$cid.txt');
+      final ms = int.tryParse(cid.length > 13 ? cid.substring(0, 13) : cid);
+      out.add({
+        'cid': cid,
+        'at': (ms == null ? f.statSync().modified : DateTime.fromMillisecondsSinceEpoch(ms)).toIso8601String(),
+        'text': side.existsSync() ? side.readAsStringSync() : null,
+        'for_note': f.uri.pathSegments.last.split('.')[1] == 'note',
+      });
+    }
+    out.sort((a, b) => (b['at'] as String).compareTo(a['at'] as String));
+    return out;
   }
 
   Future<void> _countOutbox() async {

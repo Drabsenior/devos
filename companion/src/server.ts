@@ -24,10 +24,11 @@ import { startLive, addPcm, endLive } from './voicelive.ts';
 import { usageStatus, poll as pollUsage, setNotifySettings } from './usage.ts';
 import { addThought, editThought, act, route, listInbox, routerStats, projectsWithDescriptions, setProjectDescription, releaseHeld } from './inbox.ts';
 import { eventsSince, lastEventId, subscribe, taskEvents, emit } from './events.ts';
+import { phoneModel } from './phonemodel.ts';
 import { claudeInfo, setClaudeChoice } from './claude.ts';
 import { listIdeas, createIdea, updateIdea, ideaToTask, addIdeaProject, checkReminders, mergeIdea, addToIdea, deleteIdea, GENERAL } from './ideas.ts';
 import { openTerminal, listTerminals, closeTerminal, screenText, attachViewer } from './terminal.ts';
-import { readFileSync } from 'node:fs';
+import { readFileSync, createReadStream } from 'node:fs';
 
 // The terminal page and xterm.js files (ADR 0011). The page is re-read per request, so page fixes need only a reload.
 const NM = new URL('../node_modules/', import.meta.url).pathname;
@@ -44,7 +45,8 @@ export function makeServer(token: string) {
   const ok = (given: string | null) => !!given && given.length === token.length && timingSafeEqual(Buffer.from(given), Buffer.from(token));
   const tokenOf = (req: IncomingMessage, url: URL) => (req.headers.authorization ?? '').replace(/^Bearer /, '') || url.searchParams.get('t');
 
-  const server = createServer(async (req, res) => {
+  // 64 KiB of headers: a voice note's corrected words travel in one (x-devos-text, up to 4000 characters in any script).
+  const server = createServer({ maxHeaderSize: 64 << 10 }, async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://x');
     if (!ok(tokenOf(req, url))) return send(res, 403, { error: 'forbidden' });
     try {
@@ -184,7 +186,9 @@ export function makeServer(token: string) {
       if (req.method === 'POST' && url.pathname === '/api/inbox') { const b = await body(req); return send(res, 200, { item: addThought(String(b.text ?? ''), 'typed', b.ask === true, b.hold === true) }); }
       if (req.method === 'POST' && url.pathname === '/api/inbox/voice') {
         const audio = await raw(req, 12 << 20);
-        try { return send(res, 200, { item: addVoiceMemo(audio, String(url.searchParams.get('ext') ?? 'wav'), url.searchParams.get('ask') === '1', url.searchParams.get('cid'), url.searchParams.get('hold') === '1') }); }
+        // x-devos-text: the words the phone made of it offline, as corrected there (base64 of UTF-8).
+        const pt = req.headers['x-devos-text']; const phoneText = typeof pt === 'string' && pt ? Buffer.from(pt, 'base64').toString('utf8') : null;
+        try { return send(res, 200, { item: addVoiceMemo(audio, String(url.searchParams.get('ext') ?? 'wav'), url.searchParams.get('ask') === '1', url.searchParams.get('cid'), url.searchParams.get('hold') === '1', phoneText) }); }
         catch (e) { return send(res, 422, { error: (e as Error).message }); }   // empty, too long, wrong type: retrying won't help
       }
       // A memo streamed while you talk (voicelive.ts): start, pieces of raw PCM in order, end.
@@ -203,12 +207,19 @@ export function makeServer(token: string) {
         return 'error' in r ? send(res, r.status, { error: r.error }) : send(res, 200, r);
       }
       if (req.method === 'GET' && url.pathname === '/api/voice') return send(res, 200, { gemini_key: !!geminiKey() });
+      // The phone's own Whisper model, for voice notes while the Mac can't be reached (2026-12-18): sent from here, so
+      // the phone never downloads from the internet. Fetched once from Hugging Face onto the Mac when first asked for.
+      if (req.method === 'GET' && url.pathname === '/api/voice/phone-model') {
+        try { const m = await phoneModel(); res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': String(m.size), 'x-sha256': m.sha256, 'x-model': m.name });
+          createReadStream(m.path).pipe(res); return; }
+        catch (e) { return send(res, 503, { error: (e as Error).message }); }
+      }
       const rh = url.pathname.match(/^\/api\/inbox\/([0-9a-f]{8})\/release$/);
       if (req.method === 'POST' && rh) return send(res, 200, { item: await releaseHeld(rh[1]) });
       const im = url.pathname.match(/^\/api\/inbox\/([0-9a-f]{8})\/(act|route|transcribe|edit)$/);
       if (req.method === 'POST' && im) {
         if (im[2] === 'route') { void route(im[1]); return send(res, 200, { ok: true }); }
-        if (im[2] === 'edit') return send(res, 200, { item: editThought(im[1], String((await body(req)).text ?? '')) });
+        if (im[2] === 'edit') { const b = await body(req); return send(res, 200, { item: editThought(im[1], String(b.text ?? ''), b.route !== false) }); }
         if (im[2] === 'transcribe') {   // a retry skips the silence check
           const it = db.prepare('select audio from inbox where id = ?').get(im[1]) as { audio: string | null } | undefined;
           if (!it?.audio) return send(res, 422, { error: "There's no recording of this memo on the Mac to transcribe: it never fully arrived." });

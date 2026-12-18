@@ -5,6 +5,7 @@ import 'compose.dart';
 import 'ideas_screen.dart'
     show NotesScreen, NoteTile, ProjectsListScreen, noteRank, projectLabel, swipeNote;
 import 'note_screen.dart' show showNote;
+import 'phone_notes.dart';
 import 'prompts_screen.dart';
 import 'run_status.dart';
 import 'screens.dart';
@@ -152,6 +153,11 @@ class HomeScreen extends StatelessWidget {
                       const SizedBox(height: 6),
                       Text('You can still record a note with +. It waits on this phone until the Mac answers.',
                           textAlign: TextAlign.center, style: Theme.of(context).textTheme.bodySmall),
+                      const SizedBox(height: 8),
+                      TextButton(
+                        onPressed: () => go(PhoneNotesScreen(store: store)),
+                        child: Text(store.voicePending > 0 ? 'Notes on this phone (${store.voicePending})' : 'Notes on this phone'),
+                      ),
                     ],
                   ]),
                 ),
@@ -203,7 +209,7 @@ class HomeScreen extends StatelessWidget {
                 title:
                     '${store.voicePending} voice note${store.voicePending == 1 ? '' : 's'} not sent yet · tap to send now',
                 sub: 'Kept on your phone until the Mac has it${store.voiceError == null ? '' : ' · last try: ${store.voiceError}'}',
-                onTap: () => store.flushVoice(),
+                onTap: () => go(PhoneNotesScreen(store: store)),
               ),
             // A task waiting for your permission needs you now: answer it right here (or open the task).
             for (final ap in approvals)
@@ -586,6 +592,16 @@ class AppMenu extends StatelessWidget {
             nav.pop();
             showClaudePicker(nav.context, store);
           },
+        ),
+        // Voice notes while the Mac can't be reached: the phone's own speech model, and notes waiting here (2026-12-18).
+        item(
+          Icons.mic_off_outlined,
+          'Voice notes offline',
+          store.voicePending > 0
+              ? '${store.voicePending} waiting on this phone'
+              : store.speechReady ? 'Speech model on this phone: ready' : 'Get the speech model for when the Mac is out of reach',
+          () => go(PhoneNotesScreen(store: store)),
+          badge: store.voicePending,
         ),
         const Divider(indent: 28, endIndent: 28),
         item(

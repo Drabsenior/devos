@@ -285,12 +285,13 @@ export function act(id: string, c: Choice): InboxItem {
 }
 
 /** Fix a thought's words (a misheard memo, a typo) and sort it again. A memo's original transcript stays in `transcript`. */
-export function editThought(id: string, text: string): InboxItem {
+/** `reroute` false: the developer corrected the words and picks what it becomes right away (no new suggestion needed). */
+export function editThought(id: string, text: string, reroute = true): InboxItem {
   const item = get(id); if (!item) throw new Error('no such thought');
-  if (!['new', 'note'].includes(item.status)) throw new Error(`this thought is already ${item.status}`);
+  if (!['new', 'note', 'routing'].includes(item.status)) throw new Error(`this thought is already ${item.status}`);
   const t = text.trim(); if (!t) throw new Error('empty thought'); if (t.length > 4000) throw new Error('thought too long');
   const updated = update(id, { text: t, error: null });
-  void route(id);
+  if (reroute) void route(id);
   return updated;
 }
 

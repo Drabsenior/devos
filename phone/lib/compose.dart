@@ -59,6 +59,14 @@ class _ComposeState extends State<_Compose> {
   /// A voice memo sent "on hold": the sheet stays open with its words and what DevOS thinks it is, until you pick.
   String? _held;
   bool _chose = false;   // a button on the held memo was used
+  /// The memo's words, to correct before anything is done with them (asked 2026-12-18): the Mac's transcript of a held
+  /// memo, or the phone's own of one the Mac couldn't take.
+  final _words = TextEditingController();
+  String? _loadedWords;   // what the transcript said when it was put in the box
+  bool get _edited => _loadedWords != null && _words.text.trim() != _loadedWords!.trim();
+  /// The Mac couldn't be reached: the memo waits on the phone, with its words made here.
+  String? _offlineCid;
+  bool _transcribingHere = false, _offlineDone = false;
   DateTime? _recStart;
   Timer? _tick;
 
@@ -72,6 +80,7 @@ class _ComposeState extends State<_Compose> {
     super.initState();
     _focus.addListener(() => setState(() {}));
     _text.addListener(() => setState(() {}));
+    _words.addListener(() => setState(() {}));
   }
 
   @override
@@ -82,7 +91,15 @@ class _ComposeState extends State<_Compose> {
     _live?.stop().catchError((_) => null);
     // Closed with a held memo and no choice made: it's filed as a note (with a chat if it asks something), not left
     // waiting in "Needs a decision".
-    if (_held != null && !_chose) widget.store.releaseThought(_held!).catchError((_) {});
+    if (_held != null && !_chose) {
+      final store = widget.store, id = _held!, text = _words.text.trim();
+      (_edited && text.isNotEmpty ? store.editThought(id, text, route: false) : Future.value())
+          .then((_) => store.releaseThought(id))
+          .catchError((_) {});
+    }
+    // Closed with the phone's words not yet saved: they're kept with the memo.
+    if (_offlineCid != null && !_offlineDone && _words.text.trim().isNotEmpty) widget.store.setPhoneText(_offlineCid!, _words.text).catchError((_) {});
+    _words.dispose();
     _text.dispose();
     _focus.dispose();
     super.dispose();
@@ -132,7 +149,7 @@ class _ComposeState extends State<_Compose> {
         final id = await live.stop();
         if (!mounted) return;
         if (id == null) {
-          _done('Saved on your phone. DevOS sends it as soon as the Mac answers.');
+          await _offline(live.cid);
         } else {
           setState(() => _held = id);
         }
@@ -213,6 +230,83 @@ class _ComposeState extends State<_Compose> {
     }
   }
 
+  /// The Mac didn't answer: the memo waits on the phone. With the speech model here, its words come now, to correct.
+  Future<void> _offline(String cid) async {
+    final store = widget.store;
+    if (!store.speechReady) {
+      _done('Saved on your phone. DevOS sends it as soon as the Mac answers. '
+          '(To read and correct a note right away when the Mac is out of reach, get the speech model: Notes on this phone.)');
+      return;
+    }
+    setState(() {
+      _offlineCid = cid;
+      _transcribingHere = true;
+    });
+    try {
+      final words = await store.transcribeHere(cid);
+      if (!mounted) return;
+      _words.text = words;
+      _loadedWords = words;
+    } catch (e) {
+      if (mounted) setState(() => _error = "Couldn't turn it into words on the phone (${e.toString().replaceFirst('Exception: ', '')}). It's saved; the Mac will.");
+    } finally {
+      if (mounted) setState(() => _transcribingHere = false);
+    }
+  }
+
+  Future<void> _saveOffline() async {
+    _offlineDone = true;
+    await widget.store.setPhoneText(_offlineCid!, _words.text);
+    if (mounted) _done('Saved on your phone with its words. DevOS sends it when the Mac answers.');
+  }
+
+  Future<void> _discardOffline() async {
+    _offlineDone = true;
+    final nav = Navigator.of(context);
+    final m = ScaffoldMessenger.of(context);
+    await widget.store.deletePhoneNote(_offlineCid!);
+    nav.pop();
+    m.showSnackBar(const SnackBar(content: Text('Discarded')));
+  }
+
+  Widget _offlineView(ThemeData theme) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Text("Your Mac can't be reached: this note waits on your phone and goes to the Mac when it answers.", style: theme.textTheme.bodySmall),
+        const SizedBox(height: 10),
+        if (_transcribingHere)
+          Row(children: [
+            const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+            const SizedBox(width: 8),
+            Text('Turning speech into text on the phone…', style: theme.textTheme.bodySmall),
+          ])
+        else ...[
+          TextField(
+            controller: _words,
+            minLines: 2,
+            maxLines: 8,
+            style: theme.textTheme.bodyLarge,
+            decoration: const InputDecoration(border: OutlineInputBorder(), labelText: 'What you said: correct it if needed'),
+          ),
+          const SizedBox(height: 10),
+          Wrap(spacing: 8, children: [
+            BusyButton(onPressed: _words.text.trim().isEmpty ? null : _saveOffline, icon: Icons.save_alt, label: const Text('Save note')),
+            BusyButton.text(onPressed: _discardOffline, label: const Text('Discard')),
+          ]),
+        ],
+        if (_error != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_error!, style: TextStyle(color: theme.colorScheme.error))),
+      ]);
+
+  /// Check again what the memo is, with the corrected words.
+  Future<void> _recheck() async {
+    final text = _words.text.trim();
+    if (text.isEmpty) return;
+    try {
+      await widget.store.editThought(_held!, text);
+      setState(() => _loadedWords = text);
+    } catch (e) {
+      setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+    }
+  }
+
   /// Act on the held memo: start or continue a task, chat about it, keep it as a note, or throw it away.
   Future<void> _act(Json choice) async {
     _chose = true;
@@ -221,6 +315,8 @@ class _ComposeState extends State<_Compose> {
     final m = ScaffoldMessenger.of(context);
     setState(() => _busy = true);
     try {
+      // Your corrections are what it becomes, whichever button.
+      if (_edited && choice['action'] != 'dismiss' && _words.text.trim().isNotEmpty) await store.editThought(_held!, _words.text.trim(), route: false);
       await store.actOnThought(_held!, choice);
       final item = store.inbox[_held!] ?? const {};
       nav.pop();
@@ -265,6 +361,13 @@ class _ComposeState extends State<_Compose> {
     final item = widget.store.inbox[_held!];
     final status = item?['status'] as String? ?? 'transcribing';
     final words = (item?['text'] as String?) ?? '';
+    if (words.isNotEmpty && (_loadedWords == null || (!_edited && words != _loadedWords))) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || (_loadedWords != null && _edited)) return;
+        _words.text = words;
+        setState(() => _loadedWords = words);
+      });
+    }
     final s = item?['suggestion'] == null ? null : Store.decode(item!['suggestion'] as String);
     final waiting = status == 'transcribing' || status == 'routing' || status == 'recording';
     final small = theme.textTheme.bodySmall;
@@ -299,11 +402,24 @@ class _ComposeState extends State<_Compose> {
           padding: const EdgeInsets.only(bottom: 6),
           child: Text('Only part of this memo reached the Mac: the end may be missing.', style: small?.copyWith(color: theme.colorScheme.error)),
         ),
-      if (words.isNotEmpty)
-        ConstrainedBox(
-          constraints: const BoxConstraints(maxHeight: 220),
-          child: SingleChildScrollView(child: Text(words, style: theme.textTheme.bodyLarge)),
+      if (words.isNotEmpty) ...[
+        TextField(
+          controller: _words,
+          minLines: 1,
+          maxLines: 8,
+          style: theme.textTheme.bodyLarge,
+          decoration: InputDecoration(
+            isDense: true,
+            border: const OutlineInputBorder(),
+            helperText: _edited ? 'Your corrected words are what it becomes' : 'Tap to correct anything misheard',
+          ),
         ),
+        if (_edited && !waiting)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(onPressed: _busy ? null : _recheck, icon: const Icon(Icons.refresh, size: 18), label: const Text('Check again what it is')),
+          ),
+      ],
       const SizedBox(height: 10),
       if (waiting)
         Row(children: [
@@ -368,6 +484,9 @@ class _ComposeState extends State<_Compose> {
     final rec = _recStart != null;
     final d = rec ? DateTime.now().difference(_recStart!) : Duration.zero;
     final typing = (_focus.hasFocus && MediaQuery.viewInsetsOf(context).bottom > 0) || _text.text.trim().isNotEmpty;
+    if (_offlineCid != null) {
+      return Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 16), child: SafeArea(top: false, child: _offlineView(theme)));
+    }
     if (_held != null) {
       return ListenableBuilder(
         listenable: widget.store,

@@ -73,7 +73,9 @@ const NO_SPEECH = 'NO_SPEECH';
 const MIME: Record<string, string> = { wav: 'audio/wav', m4a: 'audio/m4a', aac: 'audio/aac', ogg: 'audio/ogg', mp3: 'audio/mp3' };
 
 /** Save the memo and start transcribing it. Returns the new inbox item. */
-export function addVoiceMemo(audio: Buffer, ext: string, ask = false, clientId: string | null = null, hold = false) {
+/** `text`: the words the phone already made of it, offline, as the developer corrected them (2026-12-18): used as they
+ *  are (no transcription here); the recording is kept with the memo. */
+export function addVoiceMemo(audio: Buffer, ext: string, ask = false, clientId: string | null = null, hold = false, text: string | null = null) {
   if (clientId) {   // the phone retries until it hears back: the same recording arriving twice is one memo
     const seen = db.prepare('select * from inbox where client_id = ?').get(clientId) as { id: string; audio: string | null; status: string; partial?: number } | undefined;
     // A memo streamed live whose stream broke: the phone sends the whole recording, which takes over that item.
@@ -91,10 +93,12 @@ export function addVoiceMemo(audio: Buffer, ext: string, ask = false, clientId: 
   if (audio.length > MAX_BYTES) throw new Error('the recording is too long (about 6 minutes at most)');
   const id = randomBytes(4).toString('hex'); const at = now(); const file = `${id}.${ext}`;
   writeFileSync(`${AUDIO_DIR}${file}`, audio, { mode: 0o600 });
-  db.prepare('insert into inbox (id, text, source, status, audio, ask, client_id, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(id, '', 'voice', 'transcribing', file, ask ? 1 : 0, clientId, at, at);
+  const words = text?.trim().slice(0, 4000) || null;
+  db.prepare('insert into inbox (id, text, source, status, audio, ask, client_id, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(id, words ?? '', 'voice', words ? 'routing' : 'transcribing', file, ask ? 1 : 0, clientId, at, at);
   if (hold) db.prepare('update inbox set hold = 1 where id = ?').run(id);
+  if (words) db.prepare('update inbox set transcript = ? where id = ?').run(words, id);
   emit(null, 'inbox', db.prepare('select * from inbox where id = ?').get(id));
-  void transcribe(id);
+  if (words) void route(id); else void transcribe(id);
   return db.prepare('select * from inbox where id = ?').get(id);
 }
 

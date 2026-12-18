@@ -29,6 +29,12 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // `flutter build apk --target-platform android-arm64` picks Flutter's own engine only: the native libraries
+        // plugins bring (FFmpeg, whisper.cpp) came for every CPU. Keep only those for the CPUs asked for (2026-12-18).
+        // (abiFilters here are overridden by Flutter's Gradle plugin: the others are left out when packaging.)
+        val abis = mapOf("android-arm64" to "arm64-v8a", "android-arm" to "armeabi-v7a", "android-x64" to "x86_64", "android-x86" to "x86")
+        val wanted = (project.findProperty("target-platform") as String?)?.split(",")?.mapNotNull { abis[it] }.orEmpty()
+        if (wanted.isNotEmpty()) packaging { jniLibs { excludes += (abis.values - wanted.toSet()).map { "lib/$it/**" } } }
     }
 
     buildTypes {

@@ -72,14 +72,30 @@ export function startQueued(taskId: string, rules: string[]): Task {
  *  folder, like the terminal would. Edits there are allowed; risky commands ask on the phone; push and deploy are
  *  refused; secrets stay unread. The task has no worktree and no branch: nothing to merge, and no cleanup can reach
  *  the folder. */
+/** Why a session of the developer's can't be continued from the phone, or null when it can. Said before anything is
+ *  typed (2026-12-18). A folder under Desktop, Documents or Downloads is never touched, not even to check it exists:
+ *  macOS would ask on the Mac's screen first, and the companion would wait for that answer (folders.ts). */
+export function whyNotContinue(cwd: string | null, folder: string | null = cwd): string | null {
+  if (!cwd) return "DevOS couldn't tell which folder this session works in.";
+  const home = homedir();
+  if (!cwd.startsWith(home + '/')) return `It works in ${folder}, outside your home folder: DevOS only works inside it.`;
+  const top = cwd.slice(home.length + 1).split('/')[0];
+  if (PROTECTED.test(top)) return `It works in ${folder}, inside ~/${top}. macOS asks on the Mac's screen before any program reads ~/${top}, so DevOS stays out of it. To continue it from the phone, move the project out of ~/${top} (for example to ~/${cwd.split('/').at(-1)}) and open it from there.`;
+  if (!existsSync(cwd)) return `The folder ${folder} is gone.`;
+  return null;
+}
+
+/** Tasks that continued this session of the developer's from the phone, newest first. */
+export function continuedFrom(sessionId: string): { id: string; status: string; prompt: string; updated_at: string }[] {
+  return db.prepare(`select t.id, t.status, t.prompt, t.updated_at from tasks t where t.id in
+      (select task_id from events where kind = 'continued' and json_extract(data, '$.session') = ?) order by t.updated_at desc limit 5`).all(sessionId) as any;
+}
+
 export async function continueSession(sessionId: string, message: string): Promise<Task> {
   if (!message.trim()) throw new Error('empty message');
   const a = await sessionActivity(sessionId, 1);
-  if (!a.cwd) throw new Error("couldn't tell which folder this session works in");
-  const home = homedir();
-  const top = a.cwd.startsWith(home + '/') ? a.cwd.slice(home.length + 1).split('/')[0] : '';
-  if (!a.cwd.startsWith(home + '/') || PROTECTED.test(top)) throw new Error('DevOS only continues sessions in folders inside your home folder (not Desktop, Documents or Downloads)');
-  if (!existsSync(a.cwd)) throw new Error(`the folder ${a.folder} is gone`);
+  const why = whyNotContinue(a.cwd, a.folder);
+  if (why) throw new Error(why);
   const busy = liveSessions().find(l => l.id === sessionId && (l.status === 'working' || l.status === 'running_tool'));
   if (busy) throw new Error("It's busy at the Mac right now. Wait until it stops, then continue it here.");
   const open = db.prepare("select id from tasks where folder = ? and status in ('running', 'waiting_approval')").get(a.cwd) as { id: string } | undefined;

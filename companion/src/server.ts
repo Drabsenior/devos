@@ -6,7 +6,7 @@ import { listSources, upsertSource, pull, listActivities, getActivity, bulk, rea
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
-import { listProjects, startTask, answer, resume, stop, keepWaiting, continueSession, runStates } from './agent.ts';
+import { listProjects, startTask, answer, resume, stop, keepWaiting, continueSession, runStates, whyNotContinue, continuedFrom } from './agent.ts';
 import { status as macStatus, setAway, powerAction } from './power.ts';
 import { db, listTasks, pendingApprovals } from './db.ts';
 import { findRepos, linkFolder, linkAll, setBypass, setEnvOn, setEnvAll, setBypassAll } from './folders.ts';
@@ -133,7 +133,10 @@ export function makeServer(token: string) {
       // Claude Code sessions running on the Mac now, and one session's activity (read-only).
       if (req.method === 'GET' && url.pathname === '/api/live') return send(res, 200, { sessions: liveSessions() });
       const lm = url.pathname.match(/^\/api\/live\/([0-9a-f-]{36})$/);
-      if (req.method === 'GET' && lm) return send(res, 200, await sessionActivity(lm[1]));
+      if (req.method === 'GET' && lm) {   // with whether it can be continued from the phone, and where it already was
+        const a = await sessionActivity(lm[1]);
+        return send(res, 200, { ...a, continue_blocked: whyNotContinue(a.cwd, a.folder), continued: continuedFrom(lm[1]) });
+      }
       const lc = url.pathname.match(/^\/api\/live\/([0-9a-f-]{36})\/continue$/);   // continue that session from the phone
       if (req.method === 'POST' && lc) return send(res, 200, { task: await continueSession(lc[1], String((await body(req)).message ?? '')) });
       // Unfinished work from the developer's own Claude Code sessions (read-only summaries).

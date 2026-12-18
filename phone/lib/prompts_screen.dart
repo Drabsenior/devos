@@ -3,10 +3,12 @@ import 'package:flutter/services.dart';
 
 import 'ideas_screen.dart' show NotesScreen;
 import 'screens.dart';
+import 'live_screen.dart' show LiveSessionScreen;
 import 'store.dart';
 
-/// Prompts tab: what you typed into Claude Code on the Mac, one row per project folder (prompts typed outside a
-/// project are "Unclassified"). Read-only, and new prompts appear as you type them on the Mac.
+/// Prompts tab: what you typed into Claude Code on the Mac (terminal or editor), one row per project folder (prompts
+/// typed outside a project are "Unclassified"). New prompts appear as you type them on the Mac. Tap one to open its
+/// session and continue it from the phone (asked 2026-12-18); ⋮ to read it whole, copy it or keep it as a note.
 class PromptsScreen extends StatefulWidget {
   const PromptsScreen({super.key, required this.store});
   final Store store;
@@ -50,17 +52,13 @@ class _PromptsScreenState extends State<PromptsScreen> {
               child: ListView(padding: const EdgeInsets.only(bottom: 24), children: [
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                  child: Text('What you typed into Claude Code on your Mac. Pasted text is left out.',
+                  child: Text('What you typed into Claude Code on your Mac, in the terminal or the editor. Tap one to open its session '
+                      'and continue it here. Pasted text is left out.',
                       style: Theme.of(context).textTheme.bodySmall),
                 ),
                 if (store.recentPrompts.isNotEmpty) ...[
                   _heading(context, 'Recent'),
-                  for (final p in store.recentPrompts.take(10))
-                    ListTile(
-                      title: Text(p['text'] as String, maxLines: 2, overflow: TextOverflow.ellipsis),
-                      subtitle: Text('${p['project']} · ${ago(p['at'] as String?)}'),
-                      onTap: () => showPrompt(context, store, p['project'] as String, p),
-                    ),
+                  for (final p in store.recentPrompts.take(10)) PromptTile(store: store, project: p['project'] as String, prompt: p, showProject: true),
                   _heading(context, 'By project'),
                 ],
                 if (ps == null) const Padding(padding: EdgeInsets.all(32), child: Center(child: CircularProgressIndicator())),
@@ -130,18 +128,40 @@ class _ProjectPromptsScreenState extends State<ProjectPromptsScreen> {
                     : ListView.separated(
                         itemCount: ps.length,
                         separatorBuilder: (_, _) => const Divider(height: 1),
-                        itemBuilder: (context, i) => ListTile(
-                          title: Text(ps[i]['text'] as String, maxLines: 2, overflow: TextOverflow.ellipsis),
-                          subtitle: Text(ago(ps[i]['at'] as String?)),
-                          onTap: () => showPrompt(context, widget.store, widget.project, ps[i]),
-                        ),
+                        itemBuilder: (context, i) => PromptTile(store: widget.store, project: widget.project, prompt: ps[i]),
                       ),
           );
         },
       );
 }
 
-/// One prompt, whole: copy it, or keep it as a note.
+/// A prompt in a list: tap to open its session (and continue it); ⋮ for the rest.
+class PromptTile extends StatelessWidget {
+  const PromptTile({super.key, required this.store, required this.project, required this.prompt, this.showProject = false});
+  final Store store;
+  final String project;
+  final Json prompt;
+  final bool showProject;
+
+  @override
+  Widget build(BuildContext context) {
+    final session = prompt['session'] as String?;
+    return ListTile(
+      title: Text(prompt['text'] as String, maxLines: 2, overflow: TextOverflow.ellipsis),
+      subtitle: Text([if (showProject) project, ago(prompt['at'] as String?)].join(' · ')),
+      onTap: session == null
+          ? () => showPrompt(context, store, project, prompt)
+          : () => Navigator.push(context, MaterialPageRoute(builder: (_) => LiveSessionScreen(store: store, id: session))),
+      trailing: IconButton(
+        tooltip: 'Read it whole, copy it, keep it as a note',
+        icon: const Icon(Icons.more_vert),
+        onPressed: () => showPrompt(context, store, project, prompt),
+      ),
+    );
+  }
+}
+
+/// One prompt, whole: open its session to continue it, copy it, or keep it as a note.
 void showPrompt(BuildContext context, Store store, String project, Json p) => showModalBottomSheet(
         context: context,
         isScrollControlled: true,
@@ -167,6 +187,15 @@ void showPrompt(BuildContext context, Store store, String project, Json p) => sh
                     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Copied')));
                   },
                 ),
+                if (p['session'] != null)
+                  FilledButton.icon(
+                    icon: const Icon(Icons.forum_outlined),
+                    label: const Text('Open and continue'),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      Navigator.push(context, MaterialPageRoute(builder: (_) => LiveSessionScreen(store: store, id: p['session'] as String)));
+                    },
+                  ),
                 OutlinedButton.icon(
                   icon: const Icon(Icons.notes),
                   label: const Text('Keep as a note'),

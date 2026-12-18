@@ -5,9 +5,11 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'ideas_screen.dart' show projectLabel;
 import 'inbox_screen.dart' show CaptureBar, showError;
-import 'screens.dart' show TaskScreen;
+import 'note_screen.dart' show replyStyle;
+import 'screens.dart' show TaskScreen, statusLabel;
 import 'prompts_screen.dart' show ago;
 import 'store.dart';
 import 'scroll_down.dart';
@@ -99,6 +101,23 @@ class _LiveSessionScreenState extends State<LiveSessionScreen> {
     nav.pushReplacement(MaterialPageRoute(builder: (_) => TaskScreen(store: widget.store, taskId: tid)));
   }
 
+  Widget _continuedCard(BuildContext context, List<Json> tasks) {
+    final t = tasks.first;
+    final theme = Theme.of(context);
+    return Card(
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+      child: ListTile(
+        dense: true,
+        leading: Icon(Icons.phone_android, color: theme.colorScheme.primary),
+        title: Text('You continued this from the phone${tasks.length > 1 ? ' (${tasks.length} times)' : ''}'),
+        subtitle: Text('${statusLabel(widget.store.tasks[t['id']] ?? t)} · ${ago(t['updated_at'] as String?)} · open it to keep going there',
+            maxLines: 2, overflow: TextOverflow.ellipsis),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => TaskScreen(store: widget.store, taskId: t['id'] as String))),
+      ),
+    );
+  }
+
   Widget _step(BuildContext context, Json st) {
     final theme = Theme.of(context);
     final text = '${st['text']}';
@@ -114,7 +133,8 @@ class _LiveSessionScreenState extends State<LiveSessionScreen> {
           ),
         );
       case 'claude':
-        return Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: SelectableText(text));
+        // Claude's answers are Markdown, as in Claude Code: drawn as such (2026-12-18).
+        return Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: MarkdownBody(data: text, selectable: true, styleSheet: replyStyle(theme)));
       case 'tool':
         return Padding(
           padding: const EdgeInsets.only(top: 4),
@@ -162,6 +182,8 @@ class _LiveSessionScreenState extends State<LiveSessionScreen> {
             title: Text(s['running'] == true ? liveStatus(s['status']) : 'Not running any more'),
             subtitle: Text([if (s['project'] != null) projectLabel(s['project']), if (s['folder'] != null) '${s['folder']}', 'last activity ${ago(s['last_at'] as String?)}'].join(' · ')),
           ),
+        // You already carried this on from the phone: that work is in its own task (a copy of the session).
+        if (s != null && (s['continued'] as List?)?.isNotEmpty == true) _continuedCard(context, List<Json>.from(s['continued'] as List)),
         if (_error != null) Padding(padding: const EdgeInsets.all(12), child: Text(_error!, style: TextStyle(color: theme.colorScheme.error))),
         if (s == null && _error == null) const Expanded(child: Center(child: CircularProgressIndicator())),
         if (s != null)
@@ -174,7 +196,19 @@ class _LiveSessionScreenState extends State<LiveSessionScreen> {
               itemBuilder: (c, i) => _step(c, steps[i]),
             ),
           ),
-        if (s != null) ...[
+        if (s != null && s['continue_blocked'] != null)
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+              child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Icon(Icons.block, size: 18, color: theme.colorScheme.outline),
+                const SizedBox(width: 8),
+                Expanded(child: Text("Can't be continued from the phone. ${s['continue_blocked']}", style: theme.textTheme.bodySmall)),
+              ]),
+            ),
+          )
+        else if (s != null) ...[
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
             child: Text(

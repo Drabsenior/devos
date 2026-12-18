@@ -88,8 +88,9 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   WebSocketChannel? _ch;
   StreamSubscription<dynamic>? _sub;
   bool _open = false;
+  bool _connecting = false;   // a handshake is in flight: the retry in _tick waits for it instead of cancelling it
   DateTime? _lastMsg, _lastTry, lostSince;
-  Timer? _timer;
+  Timer? _timer, _replayNotify;
 
   // ---- Notifications (the bell, asked 2026-12-16): everything the Mac notified, newest first. The newest one also pops
   // up at the top while the app is open. "Seen" is kept on this phone. ----
@@ -155,6 +156,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     _ch?.sink.close();
     _ch = null;
     _open = false;
+    _connecting = false;
     tasks.clear();
     approvals.clear();
     log.clear();
@@ -195,10 +197,12 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     _sub?.cancel();
     _ch?.sink.close();
     _replaying = true;   // what arrives before "caught_up" happened while away: listed, not popped up
+    _connecting = true;
     final ch = WebSocketChannel.connect(Uri.parse('ws://${p.host}:${p.port}/ws?t=${p.token}&since=$lastId'));
     _ch = ch;
     void lost([Object? _]) {
       if (_ch != ch) return;
+      _connecting = false;
       _open = false;
       lostSince ??= _lastMsg ?? DateTime.now();
       notifyListeners();
@@ -206,6 +210,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
 
     ch.ready.then((_) {
       if (_ch != ch) return;
+      _connecting = false;
       _open = true;
       _lastMsg = DateTime.now();
       lostSince = null;
@@ -232,7 +237,10 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     if (pairing == null) return;
     final stale = !_open || _age > _staleAfter;
     if (stale && _open) lostSince ??= _lastMsg;
-    if (stale && DateTime.now().difference(_lastTry ?? DateTime(2000)) > const Duration(seconds: 5)) _connect();
+    // A handshake still in flight gets 10 s (a slow Tailscale wake-up used to be cancelled by the retry every 5 s, so it
+    // never finished); a failed one is retried after 5 s.
+    final wait = Duration(seconds: _connecting ? 10 : 5);
+    if (stale && DateTime.now().difference(_lastTry ?? DateTime(2000)) > wait) _connect();
     if (voicePending > 0 && live && DateTime.now().difference(_lastFlush ?? DateTime(2000)) > const Duration(seconds: 30)) flushVoice();
     notifyListeners(); // keeps "since HH:MM" and statuses fresh
   }
@@ -267,7 +275,16 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       refreshTasks().catchError((_) {});
       refreshActivities().catchError((_) {});
     }
-    notifyListeners();
+    // While the replay after a (re)connect arrives, rebuild once per 100 ms rather than once per event (that burst
+    // is the blinking on the first sync). caught_up has already cleared _replaying, so it still rebuilds at once.
+    if (_replaying) {
+      _replayNotify ??= Timer(const Duration(milliseconds: 100), () {
+        _replayNotify = null;
+        notifyListeners();
+      });
+    } else {
+      notifyListeners();
+    }
   }
 
   void _apply(Json e) {

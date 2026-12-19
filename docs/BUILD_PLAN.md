@@ -361,3 +361,21 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   finishes: `companion/src/session.ts`). The switches (Don't ask, .env, background) and Review changes / Stop / the
   build's own page are in a settings sheet (the tune button); Mark done, the CRM, Assess again in the ⋮ menu. A build
   opened on its own leads back with "Open the conversation".
+- **A build from the phone knows what Claude knows at the Mac** (asked 2026-12-19). Measured with
+  `scripts/context-parity-test.ts` (Haiku: the same questions in a sandbox checkout and in a worktree of it). Claude
+  Code's auto memory and the checkout's `.claude/settings.local.json` (your "don't ask again" rules) already reach a
+  worktree: Claude Code finds them through the repository. `CLAUDE.local.md` did not (it is gitignored, so a new
+  worktree doesn't have it). DevOS now copies it in and keeps it out of commits (`syncClaudeContext`). After the fix:
+  memory, CLAUDE.local.md and the local allow rule all match the checkout. User-scope settings, hooks, skills and MCP
+  servers load as at the Mac (the same `settingSources`); this Mac has no local- or project-scope MCP servers.
+- **Dependencies come from your checkout** (2026-12-19): its `node_modules` folders (the top one and a monorepo's) are
+  cloned into the build's copy before it starts (APFS clone: no download, no extra space; only folders git ignores).
+  This used to be a reinstall. Measured: a 242k-file `node_modules` in 44 s. Tested: `scripts/deps-clone-test.ts` (5/5).
+- **Testing as at the Mac** (2026-12-19): with the .env given, the build is told to test the developer's way: run the
+  tests, start the app or API, use the test accounts and approach from memory and CLAUDE.md / CLAUDE.local.md, and
+  create test data with those accounts. Only irreversible things to real data (deleting real records, messaging or
+  charging real customers, production settings) wait for a go-ahead. The secrets guard now judges each simple command
+  on its own: it asks only when a viewer (`cat`, `grep`, `head`…) is given the secret file, or when the environment is
+  printed. It used to flag any command with `.env` and a viewer anywhere, including a heredoc script or `process.env.X`.
+  Replayed on the 12 guard asks from past phone builds: all 12 now pass; every "show the secret" case still asks.
+  Tested: `scripts/env-test.ts` (14/14).

@@ -3,7 +3,8 @@
 // Network give-ups pause a task and it resumes by itself when the API is reachable again (ADR 0009); the Mac is kept
 // awake while tasks work (ADR 0007).
 import { query, type PermissionResult, type Query } from '@anthropic-ai/claude-agent-sdk';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { existsSync, readdirSync, statSync, mkdirSync, readFileSync, copyFileSync, chmodSync, rmSync, appendFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { CLAUDE_BIN, PROJECTS_DIR, WORKTREES_DIR, STUCK_MS, agentEnv } from './config.ts';
@@ -223,10 +224,77 @@ export function syncEnv(project: string, worktree: string) {
   }
 }
 
-/** With the project's .env and config given to builds, a command may use those files (copy them, build with them);
- *  only one that would show their contents still asks. */
-const SHOWS = /\b(cat|less|more|head|tail|grep|egrep|rg|awk|sed|strings|xxd|od|base64|jq|bat|nl|cut|sort|uniq|diff|cmp|vi|vim|nano|code|open|pbcopy|curl|wget|scp|nc)\b|\becho\s+\$|\bprintenv\b|\benv\b\s*$/;
-export const showsSecret = (command: string) => SHOWS.test(command);
+/** What Claude has in the developer's own checkout that a fresh worktree lacks (2026-12-19, scripts/context-parity-test.ts):
+ *  CLAUDE.local.md, gitignored by design. Copied in, and kept out of commits. Claude Code's memory and the checkout's
+ *  .claude/settings.local.json need nothing: it finds them through the repository from a worktree too (tested). */
+export function syncClaudeContext(repo: string, worktree: string) {
+  const others = (extra: string[]) => { try { return execFileSync('git', ['-C', repo, 'ls-files', '--others', ...extra, '--exclude-standard', '--directory'], { encoding: 'utf8', maxBuffer: 8 << 20 }).split('\n'); } catch { return []; } };
+  const files = [...new Set([...others(['--ignored']), ...others([])])].filter(f => f && (f === 'CLAUDE.local.md' || f.endsWith('/CLAUDE.local.md')));
+  for (const f of files) {
+    try {
+      mkdirSync(dirname(`${worktree}/${f}`), { recursive: true });
+      copyFileSync(`${repo}/${f}`, `${worktree}/${f}`);
+      let ignored = true; try { execFileSync('git', ['-C', worktree, 'check-ignore', '-q', f], { stdio: 'ignore' }); } catch { ignored = false; }
+      if (!ignored) {
+        const exclude = execFileSync('git', ['-C', worktree, 'rev-parse', '--git-path', 'info/exclude'], { encoding: 'utf8' }).trim();
+        const path = exclude.startsWith('/') ? exclude : `${worktree}/${exclude}`;
+        mkdirSync(dirname(path), { recursive: true });
+        appendFileSync(path, `\n# DevOS: your CLAUDE.local.md, copied into builds; never committed\n/${f}\n`);
+      }
+    } catch {}
+  }
+}
+
+/** The checkout's dependencies, in the build's copy as on the Mac (2026-12-19): node_modules folders (the top one and a
+ *  monorepo's), as an APFS clone: instant, no extra space, the exact versions the developer runs. Only ones git ignores
+ *  (else they'd land in the task's commit). Builds used to reinstall them first. */
+const pexec = promisify(execFile);
+export async function cloneDeps(repo: string, worktree: string): Promise<string[]> {
+  let dirs: string[] = [];
+  try {
+    dirs = (await pexec('git', ['-C', repo, 'ls-files', '--others', '--ignored', '--exclude-standard', '--directory'], { maxBuffer: 16 << 20 })).stdout
+      .split('\n').filter(d => /(^|\/)node_modules\/$/.test(d) && !/node_modules\/.+node_modules/.test(d)).map(d => d.replace(/\/$/, ''));
+  } catch {}
+  const done: string[] = [];
+  for (const d of dirs) {
+    const to = `${worktree}/${d}`;
+    if (existsSync(to) || !existsSync(`${repo}/${d}`) || !existsSync(dirname(to))) continue;
+    try { await pexec('cp', ['-cR', `${repo}/${d}`, to], { timeout: 300_000 }); done.push(d); } catch { rmSync(to, { recursive: true, force: true }); }
+  }
+  return done;
+}
+
+/** With the project's .env and config given to builds, a command may use those files (copy them, build with them, run
+ *  code that loads them); only one that would show their contents still asks: a viewer (cat, grep, head…) given the
+ *  file itself, or printing the environment. Each simple command is judged on its own (2026-12-19: 9 of the last 12
+ *  asks from the guard were false alarms: a script written through a heredoc that loads .env, code saying
+ *  process.env.X, or `| head` trimming a script's output, with "cat" or ".env" elsewhere in the command). */
+const VIEWERS = new Set(['cat', 'less', 'more', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'ag', 'awk', 'sed', 'strings', 'xxd', 'od',
+  'hexdump', 'base64', 'jq', 'bat', 'nl', 'cut', 'sort', 'uniq', 'diff', 'cmp', 'vi', 'vim', 'nano', 'code', 'open', 'pbcopy', 'curl',
+  'wget', 'scp', 'nc', 'tee', 'dd', 'column', 'fold', 'tr', 'rev', 'tac', 'look', 'view', 'emacs', 'mail']);
+/** The command without its heredoc bodies: text written to a file or fed to a program, not files it opens. */
+function withoutHeredocs(cmd: string): string {
+  const out: string[] = []; let end: string | null = null;
+  for (const l of cmd.split('\n')) {
+    if (end !== null) { if (l.trim() === end) end = null; continue; }
+    out.push(l);
+    const m = l.match(/(?<!<)<<-?\s*(['"]?)([A-Za-z_]\w*)\1/); if (m) end = m[2];
+  }
+  return out.join('\n');
+}
+export function showsSecret(command: string): boolean {
+  const cmd = withoutHeredocs(command);
+  if (/\becho\s+["']?\$|\bprintenv\b|\bexport\s+-p\b|(^|[;&|]\s*)(env|set)\s*($|[;&|])/m.test(cmd)) return true;
+  for (const seg of cmd.split(/\|\||&&|[|;\n]/)) {
+    const files = seg.split(/[\s<>|;&()=,{}`]+/).map(t => t.replace(/^['"@]+|['"]+$/g, ''))
+      .filter(t => SECRET.test(t) && !/\b(process|import\.meta)\.env\b|\benviron\b/.test(t));
+    if (!files.length) continue;
+    const words = seg.trim().split(/\s+/).filter(w => !/^\w+=/.test(w));   // VAR=value before the program
+    while (words[0] && /^(sudo|command|exec|nohup|time|xargs|nice)$/.test(words[0])) words.shift();
+    if (VIEWERS.has((words[0] ?? '').replace(/^['"(]+/, '').split('/').pop()!)) return true;
+  }
+  return false;
+}
 
 export const REAL = `This is the developer's real project. You work in your own git worktree on the branch shown by git; the
 developer reviews and merges it from their phone. Rules:
@@ -242,9 +310,11 @@ export const REAL_WITH_ENV = REAL.replace(/- Never read, copy or change \.env fi
   local.properties…) is in this folder, as in the developer's own checkout: build, run the app, scripts and tests
   normally. Use those files freely (build with them, copy them where a tool expects them), but never print, search or
   show their contents, and don't change them.
-- It points at the developer's real (production) data. Reading and dry runs are fine. Anything that writes to the
-  database, sends messages or calls to real people, charges money or changes production needs the developer's explicit
-  go-ahead in this conversation first: show what it would do (a dry run), then ask and wait.
+- Test the way the developer does on the Mac: run the tests, start the app or API, and use the test accounts,
+  credentials and approach your memory and the project's instructions (CLAUDE.md, CLAUDE.local.md) describe. Creating
+  test data with those accounts is fine. It is the developer's real data, so anything irreversible (deleting or
+  bulk-changing real records, messaging, calling or charging real customers, changing production settings) needs their
+  explicit go-ahead in this conversation first, as it would at the Mac.
 - If dependencies are missing, install them.`);
 
 /** Tasks never read or change secret files: refused before they run (the Bash guard asks about them instead). */
@@ -262,12 +332,24 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   const unattended = !!getTask(task.id)!.auto_started_at && !byDeveloper;   // a follow-up from the developer is attended
   const dir = task.worktree ?? task.folder!;   // a task's own copy, or the folder of a session continued from the phone
   const real = !task.folder && isReal(task.project);
-  if (task.worktree) syncEnv(task.project, task.worktree);
+  if (task.worktree) {
+    syncEnv(task.project, task.worktree);
+    const repo = repoDir(task.project);
+    if (repo) {
+      syncClaudeContext(repo, task.worktree);
+      if (!resumeId) {
+        if (existsSync(`${repo}/node_modules`) && !existsSync(`${task.worktree}/node_modules`))
+          emit(task.id, 'note', { text: 'Copying the dependencies from your checkout (a clone: no download, no extra space)…' });
+        const cloned = await cloneDeps(repo, task.worktree);
+        if (cloned.length) emit(task.id, 'note', { text: `Dependencies from your checkout: ${cloned.join(', ')} (cloned, no reinstall)` });
+      }
+    }
+  }
   const withEnv = real && !!task.worktree && envOn(task.project);
   // A build that ran without the .env and has it now: say so in this turn, or it trusts its earlier "there's no .env"
   // (2026-12-18: it did, and kept saying database access was blocked). And the reverse when it's been taken away.
   const hadEnv = (db.prepare('select env_noted from tasks where id = ?').get(task.id) as { env_noted: number | null } | undefined)?.env_noted ?? null;
-  if (resumeId && withEnv && hadEnv !== 1) prompt = `(Note from DevOS: the project's .env and untracked config files (google-services.json, local.properties and the like) are now in your folder, copied in by the developer's choice, so builds, the app, scripts and tests work and connect as on the developer's machine. Forget earlier conclusions that these files are missing or that you can't reach the database. Use them freely, but don't print their contents. Reads and dry runs are fine; ask before writes to real data.)\n\n${prompt}`;
+  if (resumeId && withEnv && hadEnv !== 1) prompt = `(Note from DevOS: the project's .env and untracked config files (google-services.json, local.properties and the like) are now in your folder, copied in by the developer's choice, so builds, the app, scripts and tests work and connect as on the developer's machine. Forget earlier conclusions that these files are missing or that you can't reach the database. Use them freely, but don't print their contents. Test as on the Mac, with the test accounts your memory and the project's instructions name; ask before anything irreversible to real data.)\n\n${prompt}`;
   if (resumeId && !withEnv && hadEnv === 1) prompt = `(Note from DevOS: the project's .env is no longer in your folder: the code can't reach the database now.)\n\n${prompt}`;
   db.prepare('update tasks set env_noted = ? where id = ?').run(withEnv ? 1 : 0, task.id);
   const append = [unattended ? UNATTENDED : '', real ? (withEnv ? REAL_WITH_ENV : REAL) : '', task.folder ? FROM_PHONE : ''].filter(Boolean).join('\n\n');

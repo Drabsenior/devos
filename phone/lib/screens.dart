@@ -589,6 +589,7 @@ class TaskEntry extends StatelessWidget {
           : 'Still running in the background: ${(d['tasks'] as List).map((t) => t['description']).join(' · ')}',
           style: const TextStyle(fontSize: 12, color: Colors.grey, fontStyle: FontStyle.italic)),
       'background_stopped' => Text('Ended background commands so your new message could run', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+      'note' => Text('${d['text'] ?? ''}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
       'preapproved' => Text('Runs without asking: ${(d['labels'] as List).join(' · ')}',
           style: const TextStyle(fontSize: 12, color: Colors.grey)),
       'snapshot' => const Text('Saved the agent\'s changes to its branch', style: TextStyle(fontStyle: FontStyle.italic)),

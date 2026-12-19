@@ -191,6 +191,57 @@ export async function sessionActivity(id: string, limit = 120) {
     resume: running?.resume ?? (cwd ? `cd ${short(cwd)} && claude --resume ${id}` : null), cwd, steps: steps.slice(-limit) };
 }
 
+/** The first part of a transcript (its first prompt), whole lines only. */
+async function head(path: string, bytes = 200_000): Promise<string> {
+  const f = await open(path, 'r');
+  try { const b = Buffer.alloc(bytes); const { bytesRead } = await f.read(b, 0, bytes, 0); const s = b.subarray(0, bytesRead).toString('utf8');
+    return bytesRead < bytes ? s : s.slice(0, s.lastIndexOf('\n')); }
+  finally { await f.close(); }
+}
+
+/** The developer's recent Claude Code sessions, running or not (asked 2026-12-19: "Claude sessions, not prompts"),
+ *  newest first: from the transcripts of every folder, with their title (Claude Code's own, or the first prompt), the
+ *  last thing said, and whether one is open now. DevOS's own sessions (its tasks, chats: the SDK) are left out, and so
+ *  are its build copies and the spike sandbox. Read the end of each transcript only, and again only when it changed. */
+export type RecentSession = { id: string; title: string | null; project: string; folder: string; where: string; last_at: string;
+  last: string | null; running: boolean; status: Status; resume: string };
+const recentSeen = new Map<string, { mtime: number; row: Omit<RecentSession, 'running' | 'status' | 'last_at'> & { lastLine: any } | null }>();
+export async function recentSessions(limit = 40): Promise<RecentSession[]> {
+  const dirs = (await readdir(ROOT).catch(() => [] as string[])).filter(d => !/devos-worktrees|devos-spike-sandbox/.test(d));
+  const all: { path: string; id: string; mtime: number }[] = [];
+  for (const d of dirs) for (const f of await readdir(join(ROOT, d)).catch(() => [] as string[])) {
+    if (!/^[0-9a-f-]{36}\.jsonl$/.test(f)) continue;
+    const st = await stat(join(ROOT, d, f)).catch(() => null);
+    if (st && st.size > 0) all.push({ path: join(ROOT, d, f), id: f.slice(0, -6), mtime: st.mtimeMs });
+  }
+  all.sort((a, b) => b.mtime - a.mtime);
+  const out: RecentSession[] = [];
+  for (const t of all) {
+    if (out.length >= limit) break;
+    let c = recentSeen.get(t.path);
+    if (!c || c.mtime !== t.mtime) {
+      const { title, steps, last } = parse(await tail(t.path, 150_000));
+      const cwd = typeof last?.cwd === 'string' ? last.cwd : null;
+      const entry = String(last?.entrypoint ?? '');
+      // Long sessions end in tool calls with no prompt in sight (2026-12-19: 60 of 95 did): any conversation counts.
+      const mine = cwd && last && !/^sdk/.test(entry) && !/devos-worktrees|devos-spike-sandbox/.test(cwd);
+      const first = title ?? (mine ? parse(await head(t.path)).steps.find(x => x.who === 'you')?.text.split('\n')[0].slice(0, 80) : null);
+      const lastStep = [...steps].reverse().find(x => x.who !== 'result');
+      c = { mtime: t.mtime, row: !mine ? null : {
+        id: t.id, title: first ?? steps.find(x => x.who === 'you')?.text.split('\n')[0].slice(0, 80) ?? null,
+        project: projectFor(cwd!), folder: short(cwd!), where: entry === 'claude-vscode' ? 'Editor' : 'Terminal',
+        last: lastStep ? `${lastStep.who === 'you' ? 'You: ' : ''}${lastStep.text.split('\n')[0].slice(0, 160)}` : null,
+        resume: `cd ${short(cwd!)} && claude --resume ${t.id}`, lastLine: last } };
+      recentSeen.set(t.path, c);
+    }
+    if (!c.row) continue;
+    const { lastLine: _, ...row } = c.row;
+    const open = current.find(x => x.id === t.id);
+    out.push({ ...row, last_at: new Date(t.mtime).toISOString(), running: !!open, status: open?.status ?? 'idle' });
+  }
+  return out;
+}
+
 export function startLive() {
   void refresh();
   setInterval(() => void refresh().catch(e => console.error(`[live] ${(e as Error).message}`)), 10_000).unref();

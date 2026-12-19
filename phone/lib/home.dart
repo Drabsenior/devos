@@ -578,8 +578,8 @@ class AppMenu extends StatelessWidget {
         ),
         item(
           Icons.history,
-          'Claude prompts',
-          'What you typed into Claude Code',
+          'Claude sessions',
+          'Your Claude Code sessions on the Mac, and your prompts',
           () => go(PromptsScreen(store: store)),
         ),
         item(

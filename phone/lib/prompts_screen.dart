@@ -1,14 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'ideas_screen.dart' show NotesScreen;
+import 'ideas_screen.dart' show NotesScreen, projectLabel;
 import 'screens.dart';
-import 'live_screen.dart' show LiveSessionScreen;
+import 'live_screen.dart' show LiveSessionScreen, liveStatus, liveStatusIcon;
 import 'store.dart';
 
-/// Prompts tab: what you typed into Claude Code on the Mac (terminal or editor), one row per project folder (prompts
-/// typed outside a project are "Unclassified"). New prompts appear as you type them on the Mac. Tap one to open its
-/// session and continue it from the phone (asked 2026-12-18); ⋮ to read it whole, copy it or keep it as a note.
+/// Claude sessions (asked 2026-12-19: "recent Claude sessions, not prompts"): your Claude Code sessions on the Mac,
+/// in the terminal or the editor, open or not, newest first. Tap one to read it and continue it from the phone.
+/// The Prompts tab: what you typed, one row per project folder (prompts typed outside a project are "Unclassified");
+/// tap one to open its session (asked 2026-12-18); ⋮ to read it whole, copy it or keep it as a note.
 class PromptsScreen extends StatefulWidget {
   const PromptsScreen({super.key, required this.store});
   final Store store;
@@ -33,10 +34,21 @@ String ago(String? iso) {
 }
 
 class _PromptsScreenState extends State<PromptsScreen> {
+  String? error;
   @override
   void initState() {
     super.initState();
     widget.store.refreshPrompts().catchError((_) {});
+    _sessions();
+  }
+
+  Future<void> _sessions() async {
+    try {
+      await widget.store.refreshSessions();
+      if (mounted && error != null) setState(() => error = null);
+    } catch (e) {
+      if (mounted) setState(() => error = '$e');
+    }
   }
 
   @override
@@ -44,10 +56,63 @@ class _PromptsScreenState extends State<PromptsScreen> {
         listenable: widget.store,
         builder: (context, _) {
           final store = widget.store;
-          final ps = store.promptProjects;
-          return Scaffold(
-            appBar: AppBar(title: const Text('Claude prompts'), actions: [ConnectionChip(store: store)]),
-            body: RefreshIndicator(
+          return DefaultTabController(
+            length: 2,
+            child: Scaffold(
+              appBar: AppBar(
+                title: const Text('Claude sessions'),
+                actions: [ConnectionChip(store: store)],
+                bottom: const TabBar(tabs: [Tab(text: 'Sessions'), Tab(text: 'Prompts')]),
+              ),
+              body: TabBarView(children: [_sessionList(context, store), _promptList(context, store)]),
+            ),
+          );
+        },
+      );
+
+  Widget _sessionList(BuildContext context, Store store) {
+    final ss = store.recentSessions;
+    final open = {for (final l in store.liveSessions) l['id']: l};   // open on the Mac now, with what it's doing
+    final theme = Theme.of(context);
+    return RefreshIndicator(
+      onRefresh: _sessions,
+      child: ListView(padding: const EdgeInsets.only(bottom: 24), children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+          child: Text('Your Claude Code sessions on the Mac, in the terminal or the editor, newest first. '
+              'Tap one to read it and continue it here.', style: theme.textTheme.bodySmall),
+        ),
+        if (ss == null && error == null) const Padding(padding: EdgeInsets.all(32), child: Center(child: CircularProgressIndicator())),
+        if (error != null && ss == null) Padding(padding: const EdgeInsets.all(24), child: Text("Couldn't load the sessions: $error")),
+        if (ss != null && ss.isEmpty) const Padding(padding: EdgeInsets.all(24), child: Text('No Claude Code sessions on this Mac yet.')),
+        for (final s in ss ?? const <Json>[]) _sessionTile(context, store, s, open[s['id']]),
+      ]),
+    );
+  }
+
+  Widget _sessionTile(BuildContext context, Store store, Json s, Json? live) {
+    final theme = Theme.of(context);
+    final active = live != null && live['status'] != 'idle';
+    return ListTile(
+      leading: Icon(s['where'] == 'Editor' ? Icons.code : Icons.terminal, color: live != null ? theme.colorScheme.primary : theme.colorScheme.outline),
+      title: Text('${s['title'] ?? 'Claude Code session'}', maxLines: 2, overflow: TextOverflow.ellipsis),
+      subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text([projectLabel(s['project']), s['where'], active ? liveStatus(live['status']) : ago(s['last_at'] as String?)].join(' · '),
+            maxLines: 1, overflow: TextOverflow.ellipsis),
+        if (s['last'] != null)
+          Text('${s['last']}', maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.outline)),
+      ]),
+      isThreeLine: s['last'] != null,
+      trailing: active ? liveStatusIcon(context, live['status']) : const Icon(Icons.chevron_right),
+      onTap: () => Navigator.push(context,
+              MaterialPageRoute(builder: (_) => LiveSessionScreen(store: store, id: s['id'] as String, title: s['title'] as String?)))
+          .then((_) => _sessions()),
+    );
+  }
+
+  Widget _promptList(BuildContext context, Store store) {
+    final ps = store.promptProjects;
+    return RefreshIndicator(
               onRefresh: store.refreshPrompts,
               child: ListView(padding: const EdgeInsets.only(bottom: 24), children: [
                 Padding(
@@ -72,10 +137,8 @@ class _PromptsScreenState extends State<PromptsScreen> {
                     onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ProjectPromptsScreen(store: store, project: p['name'] as String))),
                   ),
               ]),
-            ),
-          );
-        },
-      );
+            );
+  }
 }
 
 /// One project's prompts, newest first; tap one to read it whole, copy it, or keep it as a note.

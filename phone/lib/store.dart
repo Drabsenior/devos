@@ -59,6 +59,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Json? autorun;   // automatic runs: settings, the list, and whether one may start now
   List<Json>? promptProjects;   // Claude Code prompts on the Mac, one row per project folder
   List<Json> recentPrompts = const [];   // the latest ones across every project, newest first
+  List<Json>? recentSessions;            // your Claude Code sessions on the Mac, open or not, newest first
   List<Json> liveSessions = const [];    // Claude Code sessions running on the Mac now (terminal or editor)
   List<Json> work = const [];            // unfinished work from Claude Code sessions on the Mac, newest first
   final Map<String, Json> chats = {};              // quick chats with Claude, by id
@@ -1216,6 +1217,13 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     final j = jsonDecode(r.body) as Json;
     promptProjects = List<Json>.from(j['projects'] as List);
     recentPrompts = List<Json>.from((j['recent'] as List?) ?? const []);
+    notifyListeners();
+  }
+
+  Future<void> refreshSessions() async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/sessions?limit=60'), headers: _headers).timeout(const Duration(seconds: 15));
+    if (r.statusCode != 200) throw Exception('sessions: HTTP ${r.statusCode}');
+    recentSessions = List<Json>.from((jsonDecode(r.body) as Json)['sessions'] as List);
     notifyListeners();
   }
 

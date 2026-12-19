@@ -11,7 +11,7 @@ import { status as macStatus, setAway, powerAction } from './power.ts';
 import { db, listTasks, pendingApprovals } from './db.ts';
 import { findRepos, linkFolder, linkAll, setBypass, setEnvOn, setEnvAll, setBypassAll } from './folders.ts';
 import { listWork, scan, actOnWork } from './sessions.ts';
-import { liveSessions, sessionActivity } from './live.ts';
+import { liveSessions, sessionActivity, recentSessions } from './live.ts';
 import { changes, merge, discard } from './review.ts';
 import { leaveCheck, approveLeave } from './leave.ts';
 import { addToken, notify, pushConfigured, listNotices, removeNotice, clearNotices } from './push.ts';
@@ -171,6 +171,7 @@ export function makeServer(token: string) {
       }
       // Claude Code sessions running on the Mac now, and one session's activity (read-only).
       if (req.method === 'GET' && url.pathname === '/api/live') return send(res, 200, { sessions: liveSessions() });
+      if (req.method === 'GET' && url.pathname === '/api/sessions') return send(res, 200, { sessions: await recentSessions(Math.min(100, Number(url.searchParams.get('limit')) || 40)) });
       const lm = url.pathname.match(/^\/api\/live\/([0-9a-f-]{36})$/);
       if (req.method === 'GET' && lm) {   // with whether it can be continued from the phone, and where it already was
         const a = await sessionActivity(lm[1]);

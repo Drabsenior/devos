@@ -379,3 +379,8 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   printed. It used to flag any command with `.env` and a viewer anywhere, including a heredoc script or `process.env.X`.
   Replayed on the 12 guard asks from past phone builds: all 12 now pass; every "show the secret" case still asks.
   Tested: `scripts/env-test.ts` (14/14).
+- **Claude sessions** (asked 2026-12-19: "recent Claude sessions, not prompts"): the drawer's "Claude sessions" page
+  lists your Claude Code sessions on the Mac (terminal or editor), open or not, newest first. Each row shows the title,
+  the project, what it's doing if it's open, and its last line. Tap a session to read it and continue it. Prompts are
+  the second tab. `GET /api/sessions` reads the end of each transcript, and rereads only files that changed (35 ms for
+  40 sessions, 2 ms cached). DevOS's own SDK sessions and build copies are left out.

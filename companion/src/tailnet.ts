@@ -3,7 +3,7 @@
 // no Tailscale app and the connection lives exactly as long as the companion. While the Tailscale app still runs on
 // this Mac its address is bridged too: phones paired to it keep working and move to the new address by themselves
 // (they read `tailnet.host` from the Mac status).
-import { spawn, execFile } from 'node:child_process';
+import { spawn, execFile, type ChildProcess } from 'node:child_process';
 import { createServer, connect, type Server } from 'node:net';
 import { writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
@@ -30,9 +30,24 @@ function set(p: Partial<Tailnet>) {
 }
 
 let backoff = 2000, openedAt = 0, pushedLogin = false;
-type Ev = { kind: string; state?: string; ip?: string; dns?: string; auth_url?: string; msg?: string };
+type Ev = { kind: string; state?: string; ip?: string; dns?: string; auth_url?: string; msg?: string; id?: string; local?: string };
+
+// Links out to devices on the tailnet (ADR 0017: adb to the phone for flutter run): the helper listens on
+// 127.0.0.1 and pipes each connection to the device. Lost when the helper restarts: callers dial again.
+let helper: ChildProcess | null = null;
+const dialWaits = new Map<string, (e: Ev) => void>();
+export function dialOut(id: string, remote: string, port = 0): Promise<string> {
+  if (!helper?.stdin?.writable) return Promise.reject(new Error("DevOS's Tailscale isn't running"));
+  return new Promise((res, rej) => {
+    const t = setTimeout(() => { dialWaits.delete(id); rej(new Error('no answer from the Tailscale helper')); }, 10_000);
+    dialWaits.set(id, e => { clearTimeout(t); dialWaits.delete(id); e.local ? res(e.local) : rej(new Error(e.msg ?? 'dial failed')); });
+    helper!.stdin!.write(JSON.stringify({ cmd: 'dial', id, remote, port }) + '\n');
+  });
+}
+export function undial(id: string) { helper?.stdin?.write(JSON.stringify({ cmd: 'undial', id }) + '\n'); }
 
 function on(e: Ev) {
+  if (e.kind === 'dial') { dialWaits.get(e.id ?? '')?.(e); return; }
   if (e.kind === 'error') { console.log(`[tailnet] ${e.msg}`); set({ error: e.msg ?? 'error' }); return; }
   if (e.kind === 'log') { if (!/^tsnet (running state path|starting with hostname)|^To start this tsnet server/.test(e.msg ?? '')) console.log(`[tailnet] ${e.msg}`); return; }
   if (e.kind !== 'state' || !e.state) return;
@@ -56,6 +71,7 @@ function run() {
     env: { ...process.env, DEVOS_NET_DIR: `${DATA}tailnet`, DEVOS_NET_PORT: String(PORT), DEVOS_NET_TARGET: `127.0.0.1:${PORT}`,
       DEVOS_NET_EXTRA_PORTS: PREVIEW_PORTS.join(','),   // previews (preview.ts): tailnet :P to 127.0.0.1:P
       TS_NO_LOGS_NO_SUPPORT: 'true' } });   // no log upload to Tailscale
+  helper = c;
   createInterface({ input: c.stdout! }).on('line', line => {
     let e: Ev; try { e = JSON.parse(line); } catch { if (line.trim()) console.log(`[tailnet] ${line.slice(0, 300)}`); return; }
     on(e);

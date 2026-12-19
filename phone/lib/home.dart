@@ -6,6 +6,7 @@ import 'ideas_screen.dart'
     show NotesScreen, NoteTile, ProjectsListScreen, noteRank, projectLabel, swipeNote;
 import 'note_screen.dart' show showNote;
 import 'phone_notes.dart';
+import 'phone_run_screen.dart';
 import 'preview_screen.dart';
 import 'prompts_screen.dart';
 import 'run_status.dart';
@@ -586,6 +587,12 @@ class AppMenu extends StatelessWidget {
           'Preview',
           "Your Mac's web apps in the phone's browser",
           () => go(PreviewScreen(store: store)),
+        ),
+        item(
+          Icons.phone_android,
+          'Run on phone',
+          'Your Flutter apps on this phone, with hot reload',
+          () => go(RunOnPhoneScreen(store: store)),
         ),
         item(
           Icons.tune,

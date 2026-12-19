@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
@@ -344,7 +345,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _hydrate() async {
     await Future.wait([
       refreshNotices(), refreshUsage(), refreshIdeas(), refreshInbox(), refreshAutorun(), refreshPrompts(), refreshChats(),
-      refreshWork(), refreshLive(), refreshTasks(), refreshActivities(), refreshMac(), refreshClaude(),
+      refreshWork(), refreshLive(), refreshTasks(), refreshActivities(), refreshMac(), refreshClaude(), refreshFlutterProjects(),
     ].map((f) => f.catchError((_) {})));
     synced = true;
     notifyListeners();
@@ -698,6 +699,67 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> retranscribe(String id) => _post('/api/inbox/$id/transcribe');
   /// A memo held in the + sheet, closed without a choice: file it like any other.
   Future<void> releaseThought(String id) => _post('/api/inbox/$id/release');
+  // ---- Run on phone (ADR 0017): the developer's Flutter apps, run from the Mac onto this phone over Tailscale. ----
+  static const _runChannel = MethodChannel('devos/run');
+  /// Linked projects that are Flutter apps (for the Run on phone button on their tasks).
+  Set<String> flutterProjects = {};
+  Future<void> refreshFlutterProjects() async {
+    final j = await phoneRun(projects: true);
+    flutterProjects = {for (final p in (j['projects'] as List? ?? const [])) if ((p as Json)['linked'] == true) p['project'] as String};
+  }
+
+  Future<Json> phoneRun({bool projects = false}) async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/phone-run${projects ? '?projects=1' : ''}'), headers: _headers).timeout(const Duration(seconds: 20));
+    return jsonDecode(r.body) as Json;
+  }
+
+  Future<Json> runLog(int since) async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/phone-run/log?since=$since'), headers: _headers).timeout(const Duration(seconds: 15));
+    return jsonDecode(r.body) as Json;
+  }
+
+  /// This phone's address on the tailnet (Tailscale's 100.64.0.0/10), from its VPN interface.
+  Future<String?> tailnetIp() async {
+    for (final i in await NetworkInterface.list(type: InternetAddressType.IPv4)) {
+      for (final a in i.addresses) {
+        final b = a.rawAddress;
+        if (b[0] == 100 && b[1] >= 64 && b[1] < 128) return a.address;
+      }
+    }
+    return null;
+  }
+
+  /// This phone's own wireless-debugging port, or null when it's off (it changes each time it's turned on). Of the
+  /// ports advertised (a stale one can linger in Android's mDNS cache), the one this phone listens on.
+  Future<int?> adbPort() async {
+    final ports = List<int>.from((await _runChannel.invokeMethod('adbPort')) as List? ?? const []);
+    for (final p in ports.reversed) {
+      try {
+        (await Socket.connect('127.0.0.1', p, timeout: const Duration(milliseconds: 800))).destroy();
+        return p;
+      } catch (_) {}
+    }
+    return null;
+  }
+  Future<void> openDeveloperOptions() => _runChannel.invokeMethod('openDevSettings');
+  Future<void> runNotification({required bool show, String? title, String? text}) =>
+      _runChannel.invokeMethod('notify', {'show': show, 'title': title, 'text': text});
+
+  Future<Json> _postLong(String path, Json body, int seconds) async {
+    final r = await http.post(Uri.parse('${pairing!.base}$path'), headers: _headers, body: jsonEncode(body)).timeout(Duration(seconds: seconds));
+    final j = jsonDecode(r.body) as Json;
+    if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
+    return j;
+  }
+
+  Future<Json> linkPhone(String host, int port) async => (await _postLong('/api/phone-run/link', {'host': host, 'port': port}, 60))['link'] as Json;
+  Future<Json> startRun({String? project, String? taskId, String? folder}) async =>
+      (await _postLong('/api/phone-run/start', {'project': ?project, 'task_id': ?taskId, 'folder': ?folder}, 90))['run'] as Json;
+  Future<Json> reloadRun({bool full = false}) async => (await _postLong('/api/phone-run/reload', {'full': full}, 130))['result'] as Json;
+  Future<void> stopRun() async => _postLong('/api/phone-run/stop', {}, 30);
+  Future<void> runReloadOnSave(bool on) async => _post('/api/phone-run/settings', {'reload_on_save': on});
+  Future<void> askAboutRun(String text) async => _post('/api/phone-run/ask', {'text': text});
+
   // ---- Preview (2026-12-18): web apps running on the Mac, opened in the phone's browser as on localhost. ----
   Future<Json> previews({bool projects = false}) async {
     final r = await http.get(Uri.parse('${pairing!.base}/api/previews${projects ? '?projects=1' : ''}'), headers: _headers).timeout(const Duration(seconds: 20));

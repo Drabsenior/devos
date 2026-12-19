@@ -27,6 +27,7 @@ import { eventsSince, lastEventId, subscribe, taskEvents, emit } from './events.
 import { phoneModel } from './phonemodel.ts';
 import { devServers, startable, startDev, stopDev, devLog, openPreview, PREVIEW_PORTS } from './preview.ts';
 import { claudeInfo, setClaudeChoice } from './claude.ts';
+import { phoneLink, linkPhone, flutterProjects, phoneRun, runLog, startRun, reload, stopRun, setReloadOnSave, logForClaude } from './phonerun.ts';
 import { listIdeas, createIdea, updateIdea, ideaToTask, addIdeaProject, checkReminders, mergeIdea, addToIdea, deleteIdea, GENERAL } from './ideas.ts';
 import { openTerminal, listTerminals, closeTerminal, screenText, attachViewer } from './terminal.ts';
 import { readFileSync, createReadStream } from 'node:fs';
@@ -55,6 +56,27 @@ export function makeServer(token: string) {
       if (req.method === 'GET' && url.pathname === '/api/status') return send(res, 200, macStatus());
       // Which Claude builds and chats run on: the Mac's model and effort unless the phone picked others (claude.ts).
       if (req.method === 'GET' && url.pathname === '/api/claude') return send(res, 200, claudeInfo());
+      // Run on phone (ADR 0017): flutter run onto the phone, over the tailnet (phonerun.ts).
+      if (url.pathname.startsWith('/api/phone-run')) {
+        const r = url.pathname.slice('/api/phone-run'.length);
+        try {
+          if (req.method === 'GET' && r === '') return send(res, 200, { link: phoneLink(), run: phoneRun(), projects: url.searchParams.get('projects') === '1' ? flutterProjects() : undefined });
+          if (req.method === 'GET' && r === '/log') return send(res, 200, runLog(Number(url.searchParams.get('since') ?? 0)));
+          if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
+          const b = await body(req);
+          if (r === '/link') return send(res, 200, { link: await linkPhone(b.host == null ? undefined : String(b.host), b.port == null ? undefined : Number(b.port)) });
+          if (r === '/start') return send(res, 200, { run: await startRun({ project: b.project ? String(b.project) : undefined, task_id: b.task_id ? String(b.task_id) : undefined, folder: b.folder ? String(b.folder) : undefined }) });
+          if (r === '/reload') return send(res, 200, { result: await reload(b.full === true), run: phoneRun() });
+          if (r === '/stop') { await stopRun(); return send(res, 200, { run: phoneRun() }); }
+          if (r === '/settings') return send(res, 200, { run: setReloadOnSave(b.reload_on_save !== false) });
+          if (r === '/ask') {   // the task's own run: its log goes to Claude as a follow-up
+            const pr = phoneRun(); if (!pr?.task_id) return send(res, 422, { error: "only a task's run can be sent to its Claude" });
+            const text = String(b.text ?? '').trim() || 'Look at the errors in this log and fix them.';
+            return send(res, 200, { task: resume(pr.task_id, `The app is running on my phone (DevOS Run on phone, flutter run). Its recent log:\n\n\`\`\`\n${logForClaude()}\n\`\`\`\n\n${text}`) });
+          }
+          return send(res, 404, { error: 'not found' });
+        } catch (e) { return send(res, 422, { error: (e as Error).message }); }
+      }
       // Preview (2026-12-18): dev servers on the Mac, opened on the phone through DevOS's tailnet machine (preview.ts).
       if (req.method === 'GET' && url.pathname === '/api/previews')
         return send(res, 200, { servers: await devServers(1500), projects: url.searchParams.get('projects') === '1' ? startable() : undefined, ports: PREVIEW_PORTS });

@@ -16,6 +16,7 @@ import 'chat_build.dart';
 import 'scroll_down.dart';
 import 'run_status.dart';
 import 'session.dart' show showSessionSettings;
+import 'phone_run_screen.dart';
 import 'preview_screen.dart';
 import 'store.dart';
 
@@ -1287,6 +1288,14 @@ class _TaskActionsState extends State<_TaskActions> {
                   label: const Text('Review changes'),
                   onPressed: () => Navigator.of(context)
                       .push(MaterialPageRoute(builder: (_) => ChangesScreen(store: widget.store, taskId: id))),
+                ),
+              // A Flutter app: run the task's copy (or the folder it works in) on this phone, with hot reload (ADR 0017).
+              if ((t['worktree'] != null || t['folder'] != null) && widget.store.flutterProjects.contains(t['project']))
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.phone_android),
+                  label: const Text('Run on phone'),
+                  onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                      builder: (_) => RunOnPhoneScreen(store: widget.store, project: t['project'] as String?, taskId: t['worktree'] != null ? id : null))),
                 ),
               // See the change running: the task's copy (or the folder it works in), in the phone's browser.
               if (t['worktree'] != null || t['folder'] != null)

@@ -14,7 +14,7 @@ import 'screens.dart';
 import 'store.dart';
 import 'terminal_screen.dart';
 import 'usage_screen.dart';
-import 'work_screen.dart';
+import 'threads_screen.dart';
 import 'live_screen.dart';
 import 'activities_screen.dart';
 
@@ -263,15 +263,20 @@ class HomeScreen extends StatelessWidget {
                 )),
               ),
             ..._active(context, store),
-            if (store.work.isNotEmpty) ...[
+            // Today: this morning's brief and its picks (or a way to have it written), then the way into every thread.
+            if (store.threads.isNotEmpty || store.brief != null) ...[
               const SizedBox(height: 24),
               Row(children: [
-                Text('Unfinished', style: theme.textTheme.titleLarge),
+                Text('Today', style: theme.textTheme.titleLarge),
                 const Spacer(),
-                TextButton(onPressed: () => go(WorkScreen(store: store)), child: Text('See all ${store.work.length}')),
+                TextButton(
+                  onPressed: () => go(ThreadsScreen(store: store)),
+                  // Open and moving (not the ones untouched for two weeks: those wait for a keep-or-drop on the Threads page).
+                  child: Text('All threads · ${store.threads.where((t) => t['status'] == 'open' && t['stale'] != true).length} open'),
+                ),
               ]),
               const SizedBox(height: 4),
-              for (final w in store.work.take(2)) WorkRow(store: store, item: w),
+              BriefCard(store: store),
             ],
           ],
         ),
@@ -570,11 +575,14 @@ class AppMenu extends StatelessWidget {
           badge: store.activities.values.where((a) => a['status'] == 'built').length,
         ),
         item(
-          Icons.pending_actions,
-          'Unfinished work',
-          'Where your Claude Code sessions stand',
-          () => go(WorkScreen(store: store)),
-          badge: store.work.length,
+          Icons.account_tree_outlined,
+          'Threads',
+          "What you started, what's left, what you finished",
+          () => go(ThreadsScreen(store: store)),
+          // Today's picks not done yet.
+          badge: ((store.brief?['picks'] as List?) ?? const [])
+              .where((p) => store.threads.firstWhere((t) => t['id'] == (p as Json)['id'], orElse: () => p as Json)['status'] == 'open')
+              .length,
         ),
         item(
           Icons.history,

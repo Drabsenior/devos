@@ -21,6 +21,7 @@ import { projectsWithDescriptions } from './inbox.ts';
 import { getActivity } from './ingest.ts';
 import { geminiKey } from './voice.ts';
 import { linkedFolder, repoDir, SECRET } from './folders.ts';
+import { isBriefChat, briefSystem, briefTools } from './threads.ts';
 
 // Gemini 3.5 Flash: answered in about 3 s (2026-12-14). "gemini-flash-latest" timed out at 60 s the same day.
 const GEMINI_CHAT = process.env.DEVOS_GEMINI_CHAT_MODEL ?? 'gemini-3.5-flash';
@@ -322,7 +323,9 @@ async function answer(c: Chat, reply: Msg, code = false) {
     // Gemini, if they chose it (not for "Look in the code": that stays with Claude and its fence).
     // If Gemini is busy or slow (it answered 503 "high demand", once after a full minute, on 2026-12-14), Claude answers.
     let by = 'claude';
-    if (!root && engine() === 'gemini') {
+    // The morning brief's chat (threads.ts): Claude with the developer's list, and tools to act on it; never Gemini.
+    const brief = !root && isBriefChat(c.id);
+    if (!root && !brief && engine() === 'gemini') {
       try {
         const g = await geminiAnswer(system(c.project, c.idea_id, false, true), past, last,
           t => { text = t; push(); }, d => { doing = d; push(true); });
@@ -338,11 +341,15 @@ async function answer(c: Chat, reply: Msg, code = false) {
     // Without the code: Claude may search the web and read a page, nothing else (no files, no commands).
     const webOnly = async (tool: string, input: any) => ['WebSearch', 'WebFetch'].includes(tool)
       ? { behavior: 'allow' as const, updatedInput: input } : { behavior: 'deny' as const, message: 'Only web search is available in this chat.' };
+    const BRIEF_TOOLS = ['mcp__threads__update_thread', 'mcp__threads__add_thread', 'mcp__threads__start_build'];
     const options = root
       ? { tools: ['Read', 'Grep', 'Glob', 'Bash'], canUseTool: guard, hooks: { PreToolUse: [{ hooks: [hook] }] }, permissionMode: 'default', maxTurns: 24, cwd: root }
-      : { tools: ['WebSearch', 'WebFetch'], canUseTool: webOnly, permissionMode: 'default', maxTurns: 8, cwd: DATA };
+      : brief
+        // No built-in tools at all: only its own three, allowed by name (nothing else exists to ask about).
+        ? { tools: [], mcpServers: { threads: briefTools() }, allowedTools: BRIEF_TOOLS, permissionMode: 'dontAsk', maxTurns: 12, cwd: DATA }
+        : { tools: ['WebSearch', 'WebFetch'], canUseTool: webOnly, permissionMode: 'default', maxTurns: 8, cwd: DATA };
     const choice = claudeChoice();   // the same Claude as builds and the Mac (claude.ts)
-    for await (const m of query({ prompt, options: { pathToClaudeCodeExecutable: CLAUDE_BIN, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}), systemPrompt: system(c.project, c.idea_id, !!root, !root, c.activity_id ?? null),
+    for await (const m of query({ prompt, options: { pathToClaudeCodeExecutable: CLAUDE_BIN, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}), systemPrompt: brief ? briefSystem() : system(c.project, c.idea_id, !!root, !root, c.activity_id ?? null),
       settingSources: [], persistSession: false, includePartialMessages: true, env: agentEnv(), ...options } as any })) {
       const ev = (m as any).event;
       if (m.type === 'stream_event' && ev?.type === 'content_block_delta' && ev.delta?.type === 'text_delta') { text += ev.delta.text; push(); }
@@ -352,6 +359,9 @@ async function answer(c: Chat, reply: Msg, code = false) {
         const i = b.input ?? {};
         if (b.name === 'WebSearch') { doing = `Searching the web: ${i.query ?? ''}`; looked.add(`web: ${i.query ?? ''}`); }
         if (b.name === 'WebFetch') { let host = String(i.url ?? ''); try { host = new URL(host).host; } catch {} doing = `Reading ${host}`; looked.add(`web: ${host}`); }
+        if (b.name === 'mcp__threads__update_thread') { doing = `Marking it ${i.status ?? ''}`; looked.add(`marked ${i.status ?? ''}: ${i.id ?? ''}`); }
+        if (b.name === 'mcp__threads__add_thread') { doing = 'Adding it to your list'; looked.add(`added: ${i.title ?? ''}`); }
+        if (b.name === 'mcp__threads__start_build') { doing = 'Starting the build'; looked.add(`build started: ${i.id ?? ''}`); }
         push(true);
       }
       if (m.type === 'assistant' && root) for (const b of (m as any).message?.content ?? []) {

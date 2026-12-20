@@ -384,3 +384,21 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   the project, what it's doing if it's open, and its last line. Tap a session to read it and continue it. Prompts are
   the second tab. `GET /api/sessions` reads the end of each transcript, and rereads only files that changed (35 ms for
   40 sessions, 2 ms cached). DevOS's own SDK sessions and build copies are left out.
+- **Threads and the morning brief** (asked 2026-12-19: "I don't know what task I did … what are the tasks that are not
+  done"; "the AI should suggest things, initiate the conversation"). Replaces Unfinished work, which kept at most 2
+  items per session from its first and last 14 prompts: on a real 21-turn session it kept 2 of the 22 pieces of work
+  (lost: "CloudWatch, later", the health alerts' leftovers, an unconfirmed prune and VACUUM). Now every session the
+  developer typed in (last 30 days, then as they change) is read whole by Haiku, in parts of ~28k characters: each
+  piece of work is a thread (open, later, done, dropped). A later session that goes on with the same work updates that
+  thread: Haiku gets the project's list and names the match (only ids it was shown). A grown session is read from its
+  last turn on; a fork's copied lines (`forkedFrom`) are read once, in the parent. What the developer says (phone or
+  brief chat) stands until the work moves again in a session. Each morning at 9 (outside quiet hours) Sonnet writes a
+  brief as the first message of a chat: what was finished, up to 3 picks (live users and money first, then nearly
+  shipped, then deadlines), one forgotten thread. In that chat Claude has three tools and nothing else (an in-process
+  MCP server, `permissionMode: dontAsk`): mark a thread, add one, start a build. Phone: Threads (Open / Later / Done by
+  day), Today on Home, the brief screen (picks under the brief, text or voice). Measured: about $0.005 (API prices) per
+  20-turn session with Haiku. The Mac's Claude Code sessions don't see threads (a SessionStart hook was offered and
+  declined for now). Open threads untouched for 2 weeks are kept apart (Threads → Open, "Drop all of these"; the brief
+  gives their exact number). A folder that isn't a git repo belongs to the linked folder it's in, else to the folder
+  above generic ones (src, dist, server, spike folders). First real read: 100 sessions, $0.42 at API prices (97 read,
+  3 not the developer's). Tested: `scripts/threads-test.ts` (21/21 without Claude; 25/25 with `--claude`).

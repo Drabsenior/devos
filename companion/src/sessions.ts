@@ -123,7 +123,7 @@ async function summarize(text: string): Promise<{ out: any; cost: number }> {
 }
 
 /** The DevOS project a folder belongs to: the one linked to it, else one named like the folder; home → general. */
-function projectFor(cwd: string): string {
+export function projectFor(cwd: string): string {
   if (cwd === HOME || cwd === '/') return GENERAL;
   const linked = db.prepare('select name from projects where folder = ?').get(cwd) as { name: string } | undefined;
   return linked?.name ?? (projectName(basename(cwd)) || GENERAL);

@@ -1,0 +1,104 @@
+// The morning brief (2026-12-19): a chat Claude starts. Its first message says what you finished, three things to pick
+// up and one you may have forgotten; the picks follow it as cards. Answer by text or voice: Claude can mark threads
+// done, later or dropped, note new ones, and start a build when you ask.
+import 'package:flutter/material.dart';
+
+import 'inbox_screen.dart' show CaptureBar;
+import 'note_screen.dart' show ChatBubble;
+import 'store.dart';
+import 'threads_screen.dart' show ThreadRow, ThreadsScreen;
+
+class BriefScreen extends StatefulWidget {
+  const BriefScreen({super.key, required this.store, required this.chatId});
+  final Store store;
+  final String chatId;
+  @override
+  State<BriefScreen> createState() => _BriefScreenState();
+}
+
+class _BriefScreenState extends State<BriefScreen> {
+  String? _error;
+  final _scroll = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    widget.store.openChat(widget.chatId).catchError((Object e) {
+      if (mounted) setState(() => _error = '$e');
+    });
+    if (widget.store.brief?['chat_id'] != widget.chatId) widget.store.refreshThreads().catchError((_) {});
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _toEnd() => WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_scroll.hasClients) _scroll.animateTo(_scroll.position.maxScrollExtent, duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
+      });
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: widget.store,
+        builder: (context, _) {
+          final store = widget.store, theme = Theme.of(context);
+          final msgs = store.chatMessages[widget.chatId] ?? const <Json>[];
+          final brief = store.brief?['chat_id'] == widget.chatId ? store.brief : null;
+          final picks = (brief?['picks'] as List? ?? const []).cast<Json>();
+          final forgotten = brief?['forgotten'] as Json?;
+          final writing = msgs.isNotEmpty && msgs.last['status'] == 'writing';
+          Json live(Json t) => store.threads.firstWhere((x) => x['id'] == t['id'], orElse: () => t);
+          return Scaffold(
+            appBar: AppBar(
+              title: Text('${store.chats[widget.chatId]?['title'] ?? 'Morning brief'}'),
+              actions: [
+                IconButton(
+                  tooltip: 'All threads',
+                  icon: const Icon(Icons.list_alt),
+                  onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ThreadsScreen(store: store))),
+                ),
+              ],
+            ),
+            body: Column(children: [
+              Expanded(
+                child: ListView(controller: _scroll, padding: const EdgeInsets.fromLTRB(12, 8, 12, 16), children: [
+                  if (_error != null) Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
+                  if (msgs.isEmpty && _error == null) const Center(child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator())),
+                  for (final (i, m) in msgs.indexed) ...[
+                    ChatBubble(m: m),
+                    // The picks right under the brief itself: tap one for where it stands, or to continue it.
+                    if (i == 0 && (picks.isNotEmpty || forgotten != null)) ...[
+                      const SizedBox(height: 8),
+                      for (final (n, t) in picks.indexed) ThreadRow(store: store, thread: live(t), number: n + 1),
+                      if (forgotten != null) ...[
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(4, 4, 4, 6),
+                          child: Text('You may have forgotten', style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.primary)),
+                        ),
+                        ThreadRow(store: store, thread: live(forgotten)),
+                      ],
+                      const SizedBox(height: 8),
+                    ],
+                  ],
+                ]),
+              ),
+              CaptureBar(
+                store: store,
+                hint: writing ? 'Claude is writing…' : 'Answer, or tell it what you did…',
+                onText: (t) async {
+                  await store.chatSay(widget.chatId, t);
+                  _toEnd();
+                },
+                onVoice: (path) async {
+                  await store.chatVoiceFile(widget.chatId, path);
+                  _toEnd();
+                  return '';
+                },
+              ),
+            ]),
+          );
+        },
+      );
+}

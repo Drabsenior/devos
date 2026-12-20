@@ -61,7 +61,9 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   List<Json> recentPrompts = const [];   // the latest ones across every project, newest first
   List<Json>? recentSessions;            // your Claude Code sessions on the Mac, open or not, newest first
   List<Json> liveSessions = const [];    // Claude Code sessions running on the Mac now (terminal or editor)
-  List<Json> work = const [];            // unfinished work from Claude Code sessions on the Mac, newest first
+  List<Json> threads = const [];         // every piece of work from your Claude Code sessions: open, later, done lately
+  Json? brief;                           // this morning's brief: its chat and today's picks (null before it's written)
+  Json? threadsReading;                  // how many sessions the Mac has read for threads
   final Map<String, Json> chats = {};              // quick chats with Claude, by id
   final Map<String, List<Json>> chatMessages = {}; // their messages, oldest first (loaded when a chat is opened)
   int lastId = 0;
@@ -346,7 +348,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _hydrate() async {
     await Future.wait([
       refreshNotices(), refreshUsage(), refreshIdeas(), refreshInbox(), refreshAutorun(), refreshPrompts(), refreshChats(),
-      refreshWork(), refreshLive(), refreshTasks(), refreshActivities(), refreshMac(), refreshClaude(), refreshFlutterProjects(),
+      refreshThreads(), refreshLive(), refreshTasks(), refreshActivities(), refreshMac(), refreshClaude(), refreshFlutterProjects(),
     ].map((f) => f.catchError((_) {})));
     synced = true;
     notifyListeners();
@@ -488,8 +490,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
         ideas.remove((data as Json)['id']);
       case 'projects':
         refreshProjects();
-      case 'work':
-        refreshWork().catchError((_) {});
+      case 'threads':
+        refreshThreads().catchError((_) {});
       case 'notice':
         final n = data as Json;
         if (!notices.any((x) => x['id'] == n['id'])) notices = [n, ...notices].take(100).toList();
@@ -1194,21 +1196,72 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     return jsonDecode(r.body) as Json;
   }
 
-  /// Unfinished work: what the Mac read from your recent Claude Code sessions (where it stands, what's next).
-  Future<void> refreshWork() async {
-    final r = await http.get(Uri.parse('${pairing!.base}/api/work'), headers: _headers).timeout(const Duration(seconds: 20));
-    if (r.statusCode != 200) throw Exception('work: HTTP ${r.statusCode}');
-    work = List<Json>.from((jsonDecode(r.body) as Json)['items'] as List);
+  /// Threads: every piece of work the Mac read from your Claude Code sessions (open, put off, finished lately), and
+  /// this morning's brief.
+  Future<void> refreshThreads() async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/threads'), headers: _headers).timeout(const Duration(seconds: 20));
+    if (r.statusCode != 200) throw Exception('threads: HTTP ${r.statusCode}');
+    final j = jsonDecode(r.body) as Json;
+    threads = List<Json>.from(j['threads'] as List);
+    brief = j['brief'] as Json?;
+    threadsReading = j['reading'] as Json?;
     notifyListeners();
   }
 
-  /// done, dismiss, snooze (a day) or note (keep it as a note with reminders). Returns the note id for 'note'.
-  Future<String?> actOnWork(String id, String action) async {
-    final j = await _post('/api/work/$id', {'action': action});
-    work = work.where((w) => w['id'] != id).toList();
-    if (action == 'note') await refreshIdeas();
+  /// One thread with its folder's git state, read now.
+  Future<Json> threadDetail(String id) async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/threads/$id'), headers: _headers).timeout(const Duration(seconds: 20));
+    if (r.statusCode != 200) throw Exception('thread: HTTP ${r.statusCode}');
+    return jsonDecode(r.body) as Json;
+  }
+
+  /// done, later, drop, open (again) or snooze (back tomorrow morning).
+  Future<void> threadAct(String id, String action, {String note = ''}) async {
+    final t = await _post('/api/threads/$id', {'action': action, 'note': note});
+    threads = [for (final x in threads) if (x['id'] == id) t else x];
     notifyListeners();
-    return j['note_id'] as String?;
+    refreshThreads().catchError((_) {});
+  }
+
+  /// The same action on several threads (drop all the old ones).
+  Future<void> threadsBulk(List<String> ids, String action) async {
+    await _post('/api/threads/bulk', {'ids': ids, 'action': action});
+    await refreshThreads();
+  }
+
+  /// Start a build of a thread in its project. Returns the task.
+  Future<Json> buildThread(String id, {String instructions = ''}) async {
+    final j = await _post('/api/threads/$id/build', {'instructions': instructions});
+    await refreshTasks().catchError((_) {});
+    refreshThreads().catchError((_) {});
+    return j['task'] as Json;
+  }
+
+  /// Write this morning's brief now (or [again]: another one). Returns its chat id, or null when there's nothing open.
+  Future<String?> makeBrief({bool again = false}) async {
+    final r = await http
+        .post(Uri.parse('${pairing!.base}/api/brief'), headers: _headers, body: jsonEncode({'again': again}))
+        .timeout(const Duration(seconds: 150));
+    final j = jsonDecode(r.body) as Json;
+    if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
+    brief = j['brief'] as Json?;
+    await refreshChats().catchError((_) {});
+    notifyListeners();
+    return brief?['chat_id'] as String?;
+  }
+
+  /// A recording (m4a or wav) as your message in a chat: the Mac turns it into words.
+  Future<void> chatVoiceFile(String id, String path) async {
+    final ext = path.endsWith('.wav') ? 'wav' : 'm4a';
+    final r = await http
+        .post(Uri.parse('${pairing!.base}/api/chats/$id/voice?ext=$ext'),
+            headers: {'authorization': 'Bearer ${pairing!.token}', 'content-type': 'application/octet-stream'}, body: await File(path).readAsBytes())
+        .timeout(const Duration(seconds: 90));
+    final j = jsonDecode(r.body) as Json;
+    if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
+    _applyChat(j);
+    notifyListeners();
+    File(path).delete().catchError((_) => File(path));
   }
 
   Future<void> refreshPrompts() async {

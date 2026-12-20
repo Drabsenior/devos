@@ -11,6 +11,7 @@ import { status as macStatus, setAway, powerAction } from './power.ts';
 import { db, listTasks, pendingApprovals } from './db.ts';
 import { findRepos, linkFolder, linkAll, setBypass, setEnvOn, setEnvAll, setBypassAll } from './folders.ts';
 import { listWork, scan, actOnWork } from './sessions.ts';
+import { listThreads, threadDetail, setThread, setThreads, buildThread, makeBrief, scan as readThreads } from './threads.ts';
 import { liveSessions, sessionActivity, recentSessions } from './live.ts';
 import { changes, merge, discard } from './review.ts';
 import { leaveCheck, approveLeave } from './leave.ts';
@@ -179,7 +180,26 @@ export function makeServer(token: string) {
       }
       const lc = url.pathname.match(/^\/api\/live\/([0-9a-f-]{36})\/continue$/);   // continue that session from the phone
       if (req.method === 'POST' && lc) return send(res, 200, { task: await continueSession(lc[1], String((await body(req)).message ?? '')) });
-      // Unfinished work from the developer's own Claude Code sessions (read-only summaries).
+      // Threads (threads.ts): every piece of work from the developer's own Claude Code sessions, and the morning brief.
+      if (req.method === 'GET' && url.pathname === '/api/threads') return send(res, 200, listThreads());
+      if (req.method === 'POST' && url.pathname === '/api/threads/scan') return send(res, 200, { read: await readThreads(Number((await body(req)).max) || undefined) });
+      if (req.method === 'POST' && url.pathname === '/api/brief') {
+        try { return send(res, 200, { brief: await makeBrief((await body(req)).again === true) }); } catch (e) { return send(res, 502, { error: (e as Error).message }); }
+      }
+      if (req.method === 'POST' && url.pathname === '/api/threads/bulk') {
+        const b = await body(req);
+        try { return send(res, 200, setThreads(Array.isArray(b.ids) ? b.ids.map(String) : [], String(b.action ?? ''))); } catch (e) { return send(res, 422, { error: (e as Error).message }); }
+      }
+      const th = url.pathname.match(/^\/api\/threads\/([0-9a-f]{8})(\/build)?$/);
+      if (th && req.method === 'GET' && !th[2]) return send(res, 200, await threadDetail(th[1]));
+      if (th && req.method === 'POST') {
+        const b = await body(req);
+        try {
+          if (th[2]) return send(res, 200, buildThread(th[1], String(b.instructions ?? '')));
+          return send(res, 200, setThread(th[1], String(b.action ?? ''), String(b.note ?? '')));
+        } catch (e) { return send(res, 422, { error: (e as Error).message }); }
+      }
+      // Unfinished work (the first version, before threads): kept for older phone builds.
       if (req.method === 'GET' && url.pathname === '/api/work') return send(res, 200, { items: await listWork() });
       if (req.method === 'POST' && url.pathname === '/api/work/scan') return send(res, 200, { summed_up: await scan() });
       const wm = url.pathname.match(/^\/api\/work\/([0-9a-f-]{8,40}\.\d{1,3})$/);

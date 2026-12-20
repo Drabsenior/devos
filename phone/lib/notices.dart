@@ -13,14 +13,16 @@ import 'screens.dart';
 import 'store.dart';
 import 'swipe.dart';
 import 'usage_screen.dart';
-import 'work_screen.dart';
+import 'brief_screen.dart';
+import 'threads_screen.dart';
 
-/// Where a notification leads: its task, Notes, Unfinished work, usage, or nowhere (Home).
+/// Where a notification leads: its task, Notes, the morning brief, Threads, usage, or nowhere (Home).
 void openNotice(NavigatorState nav, Store store, Json data) {
   if (store.pairing == null) return;
   final Widget? page = switch (data['screen']) {
     'ideas' => NotesScreen(store: store),
-    'work' => WorkScreen(store: store),
+    'brief' => data['chat_id'] is String ? BriefScreen(store: store, chatId: data['chat_id'] as String) : ThreadsScreen(store: store),
+    'work' || 'threads' => ThreadsScreen(store: store),
     'usage' => UsageScreen(store: store),
     'activities' => data['project'] is String ? ActivitiesScreen(store: store, project: data['project'] as String) : null,
     'activity' => data['activity_id'] is String ? ActivityScreen(store: store, id: data['activity_id'] as String) : null,

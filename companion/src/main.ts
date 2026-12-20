@@ -15,7 +15,7 @@ import { startTerminals } from './terminal.ts';
 import { startIdeas } from './ideas.ts';
 import { startAutorun } from './autorun.ts';
 import { startPrompts } from './prompts.ts';
-import { startWork } from './sessions.ts';
+import { startThreads } from './threads.ts';
 import { startLive } from './live.ts';
 import { startPreview, stopAllDev } from './preview.ts';
 import { killRun, restoreRun } from './phonerun.ts';
@@ -31,7 +31,7 @@ startTerminals();
 startIdeas();
 startAutorun();
 startPrompts();
-startWork();
+startThreads();   // replaces Unfinished work (sessions.ts) and its daily push
 startIngest();
 startSessions();
 startLive();

@@ -1,0 +1,490 @@
+// Threads (asked 2026-12-19: "my chain of thoughts are very messy, I don't know what task I did ... what are the tasks
+// that are not done"; "the AI should suggest things, initiate the conversation"). Replaces Unfinished work
+// (sessions.ts), which kept at most 2 items per session, read from its first and last 14 prompts: on a 21-turn session
+// of 2026-12-02 it kept 2 of the 22 pieces of work in it, and lost "CloudWatch, later" and the health alerts' leftovers.
+//
+// Every Claude Code session the developer typed in (terminal or editor; not DevOS's own) is read whole, turn by turn, by
+// Haiku. Each piece of work in it is a thread: open, later (put off), done or dropped. A later session that goes on with
+// the same work updates that thread instead of adding another (Haiku gets the project's list and names the match). When
+// a session grows only its new turns are read, and the lines a forked session copied from its parent are read once, in
+// the parent. What the developer says, on the phone or in the brief chat, wins over the reader's reading until the work
+// moves again in a session.
+//
+// Each morning, a brief: a chat Claude starts (what was finished, three to pick up, one forgotten), talked through by
+// text or voice. In that chat Claude can mark threads, note new ones and start a build (briefTools).
+import { query, createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
+import { z } from 'zod';
+import { existsSync } from 'node:fs';
+import { readdir, stat, readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { randomBytes, createHash } from 'node:crypto';
+import { CLAUDE_BIN, PROJECTS_DIR, agentEnv } from './config.ts';
+import { db, now } from './db.ts';
+import { emit } from './events.ts';
+import { notify } from './push.ts';
+import { gitState, projectFor } from './sessions.ts';
+import { GENERAL, outOfQuiet, hasCode, allProjects } from './ideas.ts';
+import { startTask } from './agent.ts';
+
+const ROOT = process.env.DEVOS_CLAUDE_PROJECTS ?? `${homedir()}/.claude/projects`;
+const HOME = homedir();
+const DAY = 86_400_000;
+const WINDOW = Number(process.env.DEVOS_THREADS_DAYS ?? 30) * DAY;        // sessions changed in this window are read
+const QUIET_MS = Number(process.env.DEVOS_WORK_QUIET_MS ?? 20 * 60_000);   // a session still being typed in waits
+const PER_SCAN = 12;                                                       // sessions read per scan, at most
+const CHUNK = 28_000;                                                      // characters of turns per Haiku call
+const BRIEF_HOUR = Number(process.env.DEVOS_BRIEF_HOUR ?? process.env.DEVOS_WORK_DIGEST_HOUR ?? 9);
+
+db.exec(`create table if not exists threads (id text primary key, project text not null, cwd text, title text not null,
+  status text not null, done_text text not null default '', left_text text not null default '', next_step text not null default '',
+  kind text not null default 'work', first_at text not null, last_at text not null, done_at text, sessions text not null default '[]',
+  set_by text not null default 'reader', set_at text, snooze_until text, task_id text)`);
+db.exec(`create table if not exists thread_reads (session_id text primary key, size integer not null, turns integer not null default 0,
+  read_at text not null, skipped text, cost_usd real, tail text)`);
+db.exec('create table if not exists briefs (day text primary key, chat_id text not null, picks text not null, forgotten text, at text not null, cost_usd real)');
+
+export const STATUSES = ['open', 'later', 'done', 'dropped'] as const;
+type Status = typeof STATUSES[number];
+export type Thread = { id: string; project: string; cwd: string | null; title: string; status: Status; done_text: string; left_text: string;
+  next_step: string; kind: string; first_at: string; last_at: string; done_at: string | null; sessions: string; set_by: string; set_at: string | null;
+  snooze_until: string | null; task_id: string | null };
+
+const newId = () => randomBytes(4).toString('hex');
+const short = (p: string) => (p.startsWith(HOME) ? `~${p.slice(HOME.length)}` : p);
+const ours = (dir: string) => /devos-worktrees|devos-spike-sandbox/.test(dir);
+const get = (id: string) => db.prepare('select * from threads where id = ?').get(id) as Thread | undefined;
+const clip = (s: string, n: number) => { s = s.replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n)}…` : s; };
+const ends = (s: string, head: number, tail: number) => { s = s.replace(/\s+/g, ' ').trim(); return s.length > head + tail + 20 ? `${s.slice(0, head)} … ${s.slice(-tail)}` : s; };
+
+// ---- Reading a session ----
+
+export type Turn = { at: string; prompt: string; reply: string };
+/** The developer's prompts, each with the last thing Claude wrote before the next one. Lines a fork copied from a
+ *  parent session that is still there are left out (they're read in the parent). */
+export function readTurns(text: string, parentThere: (sessionId: string) => boolean = () => false) {
+  const turns: Turn[] = []; let cwd: string | null = null, title: string | null = null, sdk = false, lastAt = '';
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    let j: any; try { j = JSON.parse(line); } catch { continue; }
+    if (j.type === 'ai-title' && j.aiTitle) title = String(j.aiTitle);
+    if (j.type === 'custom-title' && j.customTitle) title = String(j.customTitle);
+    if ((j.type !== 'user' && j.type !== 'assistant') || j.isSidechain) continue;
+    if (j.cwd) cwd = j.cwd;
+    if (j.timestamp) lastAt = j.timestamp;
+    if (typeof j.entrypoint === 'string' && /^sdk/.test(j.entrypoint)) sdk = true;
+    if (j.forkedFrom?.sessionId && parentThere(String(j.forkedFrom.sessionId))) continue;
+    const c = j.message?.content;
+    if (j.type === 'user') {
+      if (j.isMeta || j.isCompactSummary) continue;
+      const t = (typeof c === 'string' ? c : Array.isArray(c) ? c.filter((b: any) => b.type === 'text').map((b: any) => b.text).join('\n') : '')
+        .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim();
+      if (!t || /^<(command-|local-command|bash-|task-notification)/.test(t) || /^\[Request interrupted/.test(t)
+        || /^This session is being continued from a previous conversation/.test(t)) continue;
+      turns.push({ at: j.timestamp ?? '', prompt: t, reply: '' });
+    } else if (Array.isArray(c) && turns.length) {
+      const t = c.filter((b: any) => b.type === 'text').map((b: any) => b.text).join('\n').trim();
+      if (t) turns[turns.length - 1].reply = t;
+    }
+  }
+  return { turns, cwd, title, sdk, lastAt };
+}
+
+const turnText = (t: Turn, n: number) =>
+  `#${n} ${t.at.slice(0, 16).replace('T', ' ')}\nDeveloper: ${clip(t.prompt, 900)}\nClaude (its reply, start and end): ${ends(t.reply, 250, 550) || '(none)'}`;
+
+/** Turns from `from` on (0-based), as chunks of about CHUNK characters, numbered as in the whole session. */
+export function chunks(turns: Turn[], from: number): { first: number; last: number; text: string }[] {
+  const out: { first: number; last: number; text: string }[] = []; let cur: string[] = [], first = from;
+  for (let i = from; i < turns.length; i++) {
+    const t = turnText(turns[i], i + 1);
+    if (cur.length && cur.join('\n\n').length + t.length > CHUNK) { out.push({ first, last: i - 1, text: cur.join('\n\n') }); cur = []; first = i; }
+    cur.push(t);
+  }
+  if (cur.length) out.push({ first, last: turns.length - 1, text: cur.join('\n\n') });
+  return out;
+}
+
+const READER = `You keep a developer's list of threads: each separate piece of work they started in their Claude Code sessions,
+so nothing gets forgotten and they can see what they finished. You get the list as it is now for this project, then the
+next part of one of their sessions, turn by turn. Return every thread this part touches:
+- Work that goes on with (or finishes) one on the list: put its id in "match", even when it's worded differently. Then
+  status, done and left describe that thread as a whole, as of the end of this part.
+- New work: "match" is "".
+Status, from what was actually done and said: done = finished (and committed, deployed or sent, when that applied: built
+but not committed or deployed is still open); open = started or asked for, not finished; later = the developer put it
+off ("later", "not now", "for the future"); dropped = the developer decided against it, or it turned out not needed.
+A session often moves between several pieces of work: list each one. A thread is what the developer would think of as
+one to-do: changes built together that ship together (one upload, one deploy, one app release) are ONE thread (name the
+batch, list its parts in "done"), not one per change. Skip small questions that got their answer and checks that left
+nothing to do. Steps the developer must do themselves (a console setting, a reply to a client, a
+deploy) count when they were named as still to do. Personal things (errands, career, life admin) are kind "personal".
+Never invent: judge only from the turns. Leave out threads on the list that this part doesn't touch.`;
+
+const readerSchema = { type: 'object', additionalProperties: false, required: ['threads'], properties: { threads: { type: 'array', items: {
+  type: 'object', additionalProperties: false, required: ['match', 'title', 'status', 'done', 'left', 'next', 'kind', 'first_turn', 'last_turn'], properties: {
+    match: { type: 'string', description: 'The id of the thread on the list this is, or "" for new work' },
+    title: { type: 'string', description: 'What the work is, at most 8 words, no project name' },
+    status: { type: 'string', enum: [...STATUSES] },
+    done: { type: 'string', description: 'What is done so far, at most 2 short sentences' },
+    left: { type: 'string', description: 'What is left, at most 2 short sentences; "" when done or dropped' },
+    next: { type: 'string', description: 'One concrete next step, imperative, at most 15 words; "" when done or dropped' },
+    kind: { type: 'string', enum: ['work', 'personal'] },
+    first_turn: { type: 'integer', description: 'Turn number where this part first touches it' },
+    last_turn: { type: 'integer', description: 'Turn number where this part last touches it' } } } } } };
+
+async function haiku(system: string, prompt: string, schema: object): Promise<{ out: any; cost: number }> {
+  let res: any = null;
+  for await (const m of query({ prompt, options: { cwd: PROJECTS_DIR, pathToClaudeCodeExecutable: CLAUDE_BIN, model: 'haiku', systemPrompt: system,
+    tools: [], settingSources: [], persistSession: false, maxTurns: 2, env: agentEnv(), outputFormat: { type: 'json_schema', schema } } as any }))
+    if (m.type === 'result') res = m;
+  if (!res?.structured_output) throw new Error(String(res?.result ?? 'no answer').slice(0, 200));
+  return { out: res.structured_output, cost: res.total_cost_usd ?? 0 };
+}
+
+/** The list Haiku matches against: the project's (and personal) threads still open or put off, and recently finished. */
+function knownFor(project: string): Thread[] {
+  const since = new Date(Date.now() - 21 * DAY).toISOString();
+  return db.prepare(`select * from threads where project in (?, ?) and (status in ('open', 'later') or last_at > ?)
+    order by last_at desc limit 90`).all(project, GENERAL, since) as Thread[];
+}
+const listLine = (t: Thread) => `[${t.id}] (${t.status}, last ${t.last_at.slice(0, 10)}${t.project === GENERAL ? ', personal/other' : ''}) ${t.title}${t.left_text ? ` — left: ${clip(t.left_text, 160)}` : ''}`;
+
+/** Apply one reading to the list. `known` is what Haiku was shown: only those ids can be matched. */
+export function applyReading(o: { project: string; cwd: string; sessionId: string; turns: Turn[]; known: Thread[]; threads: any[] }) {
+  const ids = new Set(o.known.map(t => t.id)); const touched: string[] = [];
+  const atTurn = (n: unknown, fallback: string) => o.turns[Math.max(0, Math.min(o.turns.length - 1, Number(n) - 1))]?.at || fallback;
+  for (const r of o.threads) {
+    const status: Status = (STATUSES as readonly string[]).includes(r.status) ? r.status : 'open';
+    const end = o.turns[o.turns.length - 1]?.at || now();
+    const last = atTurn(r.last_turn, end), first = atTurn(r.first_turn, last);
+    const ex = r.match && ids.has(r.match) ? get(r.match) : undefined;
+    if (ex) {
+      // The developer's own word (on the phone or in the brief) stands until the work moves again after it.
+      const theirs = ex.set_by === 'you' && !!ex.set_at && ex.set_at >= last;
+      const st = theirs ? ex.status : status;
+      const sessions = [...new Set([...JSON.parse(ex.sessions) as string[], o.sessionId])];
+      db.prepare(`update threads set status = ?, done_text = ?, left_text = ?, next_step = ?, last_at = ?, done_at = ?, sessions = ?,
+        set_by = ?, cwd = coalesce(cwd, ?) where id = ?`).run(st, String(r.done || ex.done_text).slice(0, 600),
+        String(theirs ? ex.left_text : r.left ?? '').slice(0, 600), String(theirs ? ex.next_step : r.next ?? '').slice(0, 200),
+        last > ex.last_at ? last : ex.last_at, st === 'done' ? (ex.status === 'done' && ex.done_at ? ex.done_at : last) : null,
+        JSON.stringify(sessions), theirs ? 'you' : 'reader', o.cwd, ex.id);
+      touched.push(ex.id);
+    } else {
+      const id = newId(), personal = r.kind === 'personal';
+      db.prepare(`insert into threads (id, project, cwd, title, status, done_text, left_text, next_step, kind, first_at, last_at, done_at, sessions)
+        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, personal ? GENERAL : o.project, o.cwd, String(r.title || 'Untitled').slice(0, 90), status,
+        String(r.done ?? '').slice(0, 600), String(r.left ?? '').slice(0, 600), String(r.next ?? '').slice(0, 200), personal ? 'personal' : 'work',
+        first, last, status === 'done' ? last : null, JSON.stringify([o.sessionId]));
+      touched.push(id);
+    }
+  }
+  return touched;
+}
+
+/** Read one session from turn `from` on: each chunk sees the list as the chunks before it left it. */
+async function readSession(sessionId: string, turns: Turn[], from: number, cwd: string, title: string | null) {
+  const git = await gitState(cwd);
+  const project = projectOf(cwd, git?.root ?? null);
+  const gitLine = !git ? 'not a git repository (or not readable)' : [`branch ${git.branch ?? '?'}`, git.changed ? `${git.changed} uncommitted file(s)` : 'nothing uncommitted',
+    !git.upstream ? 'no upstream' : git.ahead ? `${git.ahead} commit(s) not pushed` : 'pushed'].join('; ');
+  let cost = 0;
+  for (const c of chunks(turns, from)) {
+    const known = knownFor(project);
+    const prompt = [`Project: ${project} · folder ${short(cwd)} · git now: ${gitLine}`, `Session: ${title ?? '(untitled)'} · turns ${c.first + 1}–${c.last + 1} of ${turns.length}`,
+      '', 'The list now:', ...(known.length ? known.map(listLine) : ['(empty)']), '', 'The turns:', c.text].join('\n');
+    const { out, cost: k } = await haiku(READER, prompt, readerSchema); cost += k;
+    applyReading({ project, cwd, sessionId, turns, known, threads: out.threads ?? [] });
+  }
+  return cost;
+}
+
+/** The project a session's folder belongs to: its git repository; else a linked folder it's in; else the folder above
+ *  generic ones (shop/server/src → shop, notes/spikes/05-x → notes, an app's dist → the app). */
+const GENERIC = /^(src|dist|build|out|server|client|app|apps|lib|web|frontend|backend|public|scripts|spikes|packages|\d\d-.*)$/i;
+export function projectOf(cwd: string, gitRoot: string | null): string {
+  if (gitRoot) return projectFor(gitRoot);
+  const linked = (db.prepare('select folder from projects where folder is not null').all() as { folder: string }[])
+    .map(r => r.folder).filter(f => cwd === f || cwd.startsWith(`${f}/`)).sort((a, b) => b.length - a.length)[0];
+  if (linked) return projectFor(linked);
+  let dir = cwd;
+  while (GENERIC.test(dir.split('/').pop() ?? '') && dir.lastIndexOf('/') > HOME.length) dir = dir.slice(0, dir.lastIndexOf('/'));
+  return projectFor(dir);
+}
+
+let scanning: Promise<number> | null = null;
+/** Read sessions that are new or grew (at most `max`), oldest change first. Returns how many were read. */
+export function scan(max = PER_SCAN, nowMs = Date.now()): Promise<number> {
+  return scanning ??= (async () => {
+    let read = 0;
+    try {
+      if (!existsSync(ROOT)) return 0;
+      const files: { path: string; dir: string; id: string; size: number; mtime: number }[] = [];
+      for (const d of await readdir(ROOT, { withFileTypes: true })) {
+        if (!d.isDirectory() || ours(d.name)) continue;
+        for (const f of await readdir(join(ROOT, d.name)).catch(() => [] as string[])) {
+          if (!/^[0-9a-f-]{36}\.jsonl$/.test(f)) continue;
+          const p = join(ROOT, d.name, f); const s = await stat(p).catch(() => null);
+          if (s && s.size > 0 && nowMs - s.mtimeMs < WINDOW && nowMs - s.mtimeMs > QUIET_MS)
+            files.push({ path: p, dir: join(ROOT, d.name), id: f.slice(0, -6), size: s.size, mtime: s.mtimeMs });
+        }
+      }
+      files.sort((a, b) => a.mtime - b.mtime);
+      const known = new Map((db.prepare('select session_id, size, turns, skipped, tail from thread_reads').all() as
+        { session_id: string; size: number; turns: number; skipped: string | null; tail: string | null }[]).map(r => [r.session_id, r]));
+      for (const f of files) {
+        if (read >= max) break;
+        const was = known.get(f.id);
+        if (was?.size === f.size) continue;
+        const seen = (turns: number, skipped: string | null, cost = 0, tail: string | null = null) => db.prepare(`insert into thread_reads
+          (session_id, size, turns, read_at, skipped, cost_usd, tail) values (?, ?, ?, ?, ?, ?, ?) on conflict(session_id) do update set size = excluded.size,
+          turns = excluded.turns, read_at = excluded.read_at, skipped = excluded.skipped, tail = excluded.tail,
+          cost_usd = coalesce(thread_reads.cost_usd, 0) + excluded.cost_usd`).run(f.id, f.size, turns, now(), skipped, cost, tail);
+        const t = readTurns(await readFile(f.path, 'utf8'), sid => existsSync(join(f.dir, `${sid}.jsonl`)));
+        if (t.sdk || !t.cwd || ours(t.cwd)) { seen(0, 'not a session the developer typed in'); continue; }
+        if (!t.turns.length) { seen(0, 'nothing typed'); continue; }
+        // The last turn read may have gone on (more of Claude's reply): it's read again with the new ones. A file that grew
+        // with no new turn and the same last turn (a title, a snapshot) isn't read again.
+        const last = t.turns[t.turns.length - 1], tail = createHash('sha1').update(`${t.turns.length}\0${last.prompt}\0${last.reply}`).digest('hex').slice(0, 16);
+        if (was && !was.skipped && was.tail === tail) { seen(t.turns.length, null, 0, tail); continue; }
+        const from = was && !was.skipped ? Math.max(0, Math.min(was.turns, t.turns.length) - 1) : 0;
+        try {
+          const cost = await readSession(f.id, t.turns, from, t.cwd, t.title); read++;
+          seen(t.turns.length, null, cost, tail);
+        } catch (e) { console.error(`[threads] couldn't read ${f.id}: ${(e as Error).message}`); }
+      }
+      if (read) emit(null, 'threads', { read });
+    } finally { scanning = null; }
+    return read;
+  })();
+}
+
+// ---- The list, and what the developer says about it ----
+
+const OPEN = `(snooze_until is null or snooze_until <= ?)`;
+const STALE_MS = 14 * DAY;   // open, and neither worked on nor answered for this long: asked about ("keep or drop?")
+const isStale = (t: Thread) => t.status === 'open' && Date.now() - Date.parse(t.set_at && t.set_at > t.last_at ? t.set_at : t.last_at) > STALE_MS;
+export function threadView(t: Thread, code: (p: string) => boolean = hasCode) {
+  const sessions = JSON.parse(t.sessions) as string[];
+  return { id: t.id, project: t.project, folder: t.cwd ? short(t.cwd) : null, title: t.title, status: t.status, done: t.done_text, left: t.left_text,
+    next: t.next_step, kind: t.kind, first_at: t.first_at, last_at: t.last_at, done_at: t.done_at, set_by: t.set_by, task_id: t.task_id,
+    session_id: sessions[sessions.length - 1] ?? null, sessions: sessions.length, has_code: code(t.project), stale: isStale(t),
+    resume: t.cwd && sessions.length ? `cd ${short(t.cwd)} && claude --resume ${sessions[sessions.length - 1]}` : null };
+}
+
+/** Open and put-off threads (not snoozed), and what was finished in the last two weeks; today's brief. */
+export function listThreads() {
+  const t = now(), since = new Date(Date.now() - 14 * DAY).toISOString();
+  const rows = db.prepare(`select * from threads where (status in ('open', 'later') and ${OPEN}) or (status = 'done' and done_at > ?)
+    order by last_at desc limit 600`).all(t, since) as Thread[];
+  const withCode = new Map<string, boolean>(); const code = (p: string) => withCode.get(p) ?? (withCode.set(p, hasCode(p)), withCode.get(p)!);
+  return { threads: rows.map(r => threadView(r, code)), brief: todaysBrief(), reading: readingState() };
+}
+
+export async function threadDetail(id: string) {
+  const t = get(id); if (!t) throw new Error('no such thread');
+  return { ...threadView(t), git: t.cwd ? await gitState(t.cwd) : null };
+}
+
+function readingState() {
+  const r = db.prepare("select count(*) n, sum(skipped is null) read, round(coalesce(sum(cost_usd), 0), 3) usd from thread_reads").get() as any;
+  return { sessions: r.n ?? 0, read: r.read ?? 0, cost_usd: r.usd ?? 0 };
+}
+
+/** done / later / dropped / open, or snooze (back tomorrow morning). The developer's word stands until the work moves. */
+export function setThread(id: string, action: string, note = '') {
+  const t = get(id); if (!t) throw new Error('no such thread');
+  if (action === 'snooze') db.prepare('update threads set snooze_until = ? where id = ?').run(new Date(outOfQuiet(Date.now() + DAY)).toISOString(), id);
+  else {
+    const status = action === 'drop' ? 'dropped' : action;
+    if (!(STATUSES as readonly string[]).includes(status)) throw new Error('unknown action');
+    const at = now();
+    db.prepare(`update threads set status = ?, set_by = 'you', set_at = ?, snooze_until = null, done_at = ?,
+      left_text = case when ? != '' and ? in ('open', 'later') then ? else left_text end,
+      done_text = case when ? != '' and ? = 'done' then trim(done_text || ' ' || ?) else done_text end where id = ?`)
+      .run(status, at, status === 'done' ? (t.done_at ?? at) : null, note, status, note, note, status, note, id);
+  }
+  emit(null, 'threads', { id });
+  return threadView(get(id)!);
+}
+
+/** The same action on several threads (the phone's "drop all of these"). */
+export function setThreads(ids: string[], action: string) {
+  const done = ids.filter(id => get(id)).map(id => setThread(id, action));
+  return { changed: done.length };
+}
+
+/** A thread the developer names in the brief chat ("remind me to …"). */
+export function addThread(project: string, title: string, left: string, status: Status = 'open') {
+  const p = allProjects().includes(project) ? project : GENERAL; const id = newId(), at = now();
+  db.prepare(`insert into threads (id, project, cwd, title, status, left_text, kind, first_at, last_at, sessions, set_by, set_at)
+    values (?, ?, null, ?, ?, ?, ?, ?, ?, '[]', 'you', ?)`).run(id, p, title.slice(0, 90), status, left.slice(0, 600), p === GENERAL ? 'personal' : 'work', at, at, at);
+  emit(null, 'threads', { id });
+  return threadView(get(id)!);
+}
+
+/** Start a build of a thread: a DevOS task in its project, told where the work stands. */
+export function buildThread(id: string, instructions = '') {
+  const t = get(id); if (!t) throw new Error('no such thread');
+  if (!hasCode(t.project)) throw new Error(`${t.project} has no code DevOS can build in on this Mac`);
+  const sessions = JSON.parse(t.sessions) as string[];
+  const prompt = [`Pick up this piece of work: ${t.title}.`, t.done_text && `Done so far: ${t.done_text}`, t.left_text && `What's left: ${t.left_text}`,
+    t.next_step && `Next step: ${t.next_step}`, sessions.length ? `It was worked on in Claude Code session(s) ${sessions.join(', ')} (in ${t.cwd ? short(t.cwd) : 'the project folder'}).` : '',
+    instructions.trim() && `The developer's instruction: ${instructions.trim()}`, 'Check the code for what is really there before building: the notes above can be out of date.']
+    .filter(Boolean).join('\n\n');
+  const task = startTask(t.project, prompt);
+  db.prepare("update threads set task_id = ?, status = 'open', set_by = 'you', set_at = ? where id = ?").run(task.id, now(), id);
+  emit(null, 'threads', { id });
+  return { thread: threadView(get(id)!), task };
+}
+
+// ---- The morning brief: a chat Claude starts ----
+
+const dayOf = (ms: number) => new Date(ms).toLocaleDateString('en-CA');
+type Brief = { day: string; chat_id: string; picks: string; forgotten: string | null; at: string };
+export function todaysBrief() {
+  const b = db.prepare('select * from briefs where day = ?').get(dayOf(Date.now())) as Brief | undefined;
+  if (!b || !b.chat_id) return null;
+  return { day: b.day, chat_id: b.chat_id, at: b.at, picks: (JSON.parse(b.picks) as string[]).map(get).filter(Boolean).map(t => threadView(t!)),
+    forgotten: b.forgotten && get(b.forgotten) ? threadView(get(b.forgotten)!) : null };
+}
+export const isBriefChat = (chatId: string) => !!db.prepare('select 1 from briefs where chat_id = ?').get(chatId);
+
+const ago = (iso: string) => { const d = Math.floor((Date.now() - Date.parse(iso)) / DAY); return d <= 0 ? 'today' : d === 1 ? '1 day ago' : `${d} days ago`; };
+const label = (p: string) => (p === GENERAL ? 'personal/other' : p);
+
+/** Everything the brief and its chat know: what was finished lately, what's open, what was put off. */
+export function briefContext(sinceIso: string) {
+  const done = db.prepare("select * from threads where status = 'done' and done_at > ? order by done_at desc limit 30").all(sinceIso) as Thread[];
+  const openAll = db.prepare(`select * from threads where status = 'open' and ${OPEN} order by last_at desc limit 600`).all(now()) as Thread[];
+  // Moving work in full; what's sat untouched for two weeks in short, with its exact count (the brief offers a keep-or-drop).
+  const open = openAll.filter(t => !isStale(t)).slice(0, 150), stale = openAll.filter(isStale);
+  const later = db.prepare(`select * from threads where status = 'later' and ${OPEN} order by last_at desc limit 60`).all(now()) as Thread[];
+  const notes = db.prepare(`select project, title, status, urgency, created_at from ideas where status in ('idea', 'building', 'built') order by created_at desc limit 30`).all() as any[];
+  const builds = db.prepare(`select id, project, status, substr(prompt, 1, 140) p, updated_at from tasks where status in ('done', 'waiting_approval', 'interrupted') order by updated_at desc limit 15`).all() as any[];
+  const merged = db.prepare(`select project, substr(prompt, 1, 120) p from tasks where status = 'merged' and updated_at > ? limit 10`).all(sinceIso) as any[];
+  let crm: { status: string; n: number }[] = [];   // the CRM's table exists once ingest.ts has loaded
+  try { crm = db.prepare(`select status, count(*) n from activities where status not in ('done') group by status`).all() as typeof crm; } catch {}
+  const line = (t: Thread) => `[${t.id}] ${label(t.project)} · ${t.title} (${t.status}${isStale(t) ? ', untouched 2+ weeks' : ''}${t.set_by === 'you' ? ', set by them' : ''}; started ${t.first_at.slice(0, 10)}, last touched ${ago(t.last_at)})${t.left_text ? ` — left: ${clip(t.left_text, 200)}` : ''}${t.next_step ? ` — next: ${clip(t.next_step, 120)}` : ''}${t.task_id ? ` — a DevOS build was started (task ${t.task_id})` : ''}`;
+  return [
+    `Finished since ${sinceIso.slice(0, 16).replace('T', ' ')} (newest first):`, ...(done.length ? done.map(t => `- ${label(t.project)} · ${t.title}: ${clip(t.done_text, 160)}`) : ['(nothing recorded)']),
+    ...(merged.length ? ['Builds from the phone merged in that time:', ...merged.map(m => `- ${m.project}: ${clip(m.p, 120)}`)] : []), '',
+    `Open threads (${open.length}, most recently touched first):`, ...open.map(t => `- ${line(t)}`), '',
+    `Open but untouched 2+ weeks (${stale.length} in all; they can keep or drop these):`,
+    ...stale.slice(0, 150).map(t => `- [${t.id}] ${label(t.project)} · ${t.title} (started ${t.first_at.slice(0, 10)}, last touched ${ago(t.last_at)})`), '',
+    `Put off for later (${later.length}):`, ...later.map(t => `- ${line(t)}`), '',
+    `Their notes still open (from the phone; not threads, can't be marked here): ${notes.length ? '' : '(none)'}`, ...notes.map(n => `- ${label(n.project)} · ${n.title} (${n.status}, ${n.urgency ?? 'no urgency'}, ${ago(n.created_at)})`), '',
+    `Phone builds waiting for them: ${builds.length ? '' : '(none)'}`, ...builds.map(b => `- ${b.project} (${b.status}): ${clip(b.p, 120)}`), '',
+    `Client activities from their CRM not done: ${crm.map(c => `${c.n} ${c.status}`).join(', ') || 'none'} (they have their own page)`,
+  ].join('\n');
+}
+
+const ROLE = `You are the developer's chief of staff. They're a solo developer juggling many projects (live products with real
+users and money, client work, their own tools, personal plans) and they lose track of what they started.`;
+const BRIEF = `You are the developer's chief of staff. They're a solo developer juggling many projects (live products with real
+users and money, client work, their own tools, personal plans) and they lose track of what they started. Each morning you
+write them a short brief on their phone, before they have to remember anything. Write in plain words, for a phone, in Markdown:
+
+**Yesterday** (or "Since last time"): what they finished, one short line each, at most 5. Leave the section out if nothing.
+
+**Today I'd pick**: up to 3 open threads (status open, not put off), numbered; fewer when fewer are worth it. For each: the project in bold, what it is, why now in a few words,
+and the next step. Choose in this order: what live users or money feel now (production bugs, payments, outages, data
+loss); then work that's nearly shipped (built but not committed, merged or deployed); then deadlines and people waiting
+on them. Prefer work they can actually move today.
+
+**You may have forgotten**: one thread untouched for a while (often one put off for later) that still matters, not one
+of the picks: when it came up and what they said.
+
+If there are threads under "untouched 2+ weeks", give their number (as stated there) in one line: they can tell you here which to
+keep and which to drop, or review them on the Threads page.
+
+End with one short question (which to start, or whether something is already done).
+
+At most 200 words in all. Don't list everything: the full list is one tap away. Never invent: use only what's below.`;
+const briefSchema = { type: 'object', additionalProperties: false, required: ['text', 'picks', 'forgotten'], properties: {
+  text: { type: 'string', description: 'The brief, Markdown' },
+  picks: { type: 'array', items: { type: 'string' }, description: 'The ids of the threads under "Today I\'d pick", in order (at most 3)' },
+  forgotten: { type: 'string', description: 'The id of the forgotten thread, or ""' } } };
+
+/** Write today's brief as the first message of a new chat, and send a push. `force` writes another one today. */
+export async function makeBrief(force = false, nowMs = Date.now()) {
+  const day = dayOf(nowMs);
+  const had = db.prepare('select * from briefs where day = ?').get(day) as Brief | undefined;
+  if (had && !force) return todaysBrief();
+  const prev = db.prepare('select at from briefs where day < ? and chat_id != \'\' order by day desc limit 1').get(day) as { at: string } | undefined;
+  const since = prev?.at && nowMs - Date.parse(prev.at) < 3 * DAY ? prev.at : new Date(nowMs - 1.5 * DAY).toISOString();
+  const openCount = (db.prepare(`select count(*) n from threads where status in ('open', 'later')`).get() as { n: number }).n;
+  if (!openCount) { db.prepare("insert or replace into briefs (day, chat_id, picks, forgotten, at) values (?, '', '[]', null, ?)").run(day, now()); return null; }
+  const ctx = briefContext(since);
+  let res: any = null;
+  for await (const m of query({ prompt: `Now: ${new Date(nowMs).toLocaleString('en-GB', { dateStyle: 'full', timeStyle: 'short' })}\n\n${ctx}`,
+    options: { cwd: PROJECTS_DIR, pathToClaudeCodeExecutable: CLAUDE_BIN, model: 'sonnet', systemPrompt: BRIEF, tools: [], settingSources: [],
+      persistSession: false, maxTurns: 2, env: agentEnv(), outputFormat: { type: 'json_schema', schema: briefSchema } } as any }))
+    if (m.type === 'result') res = m;
+  const out = res?.structured_output; if (!out?.text) throw new Error(String(res?.result ?? 'no brief').slice(0, 200));
+  const picks = (out.picks as string[]).filter(id => get(id)).slice(0, 3);
+  const forgotten = out.forgotten && get(out.forgotten) ? out.forgotten as string : null;
+  const cid = newId(), at = now(), title = `Morning brief · ${new Date(nowMs).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}`;
+  db.prepare('insert into chats (id, project, title, created_at, updated_at, idea_id, activity_id) values (?, null, ?, ?, ?, null, null)').run(cid, title, at, at);
+  const msg = { id: newId(), chat_id: cid, role: 'claude', text: String(out.text).trim(), status: 'done', error: null, cost_usd: res.total_cost_usd ?? null, at };
+  db.prepare('insert into chat_messages (id, chat_id, role, text, status, error, cost_usd, at) values (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(msg.id, cid, msg.role, msg.text, msg.status, msg.error, msg.cost_usd, msg.at);
+  db.prepare('insert or replace into briefs (day, chat_id, picks, forgotten, at, cost_usd) values (?, ?, ?, ?, ?, ?)').run(day, cid, JSON.stringify(picks), forgotten, at, res.total_cost_usd ?? null);
+  emit(null, 'chat', { chat: db.prepare('select * from chats where id = ?').get(cid), message: msg });
+  emit(null, 'threads', { brief: cid });
+  const names = picks.map(id => get(id)!).map(t => `${t.project === GENERAL ? '' : `${t.project}: `}${t.title}`);
+  await notify('Morning brief', (names.length ? `Today: ${names.join('; ')}` : 'What you finished, and what to pick up').slice(0, 230),
+    { screen: 'brief', chat_id: cid }, 'brief', true).catch(() => 0);
+  return todaysBrief();
+}
+
+/** Once a day, at BRIEF_HOUR or after, outside quiet hours. */
+export async function briefIfDue(nowMs = Date.now()) {
+  if (new Date(nowMs).getHours() < BRIEF_HOUR || outOfQuiet(nowMs) !== nowMs) return null;
+  if (db.prepare('select 1 from briefs where day = ?').get(dayOf(nowMs))) return null;
+  return makeBrief(false, nowMs);
+}
+
+/** What Claude knows when the developer answers in the brief chat. */
+export function briefSystem() {
+  const b = db.prepare("select at from briefs where chat_id != '' order by day desc limit 1").get() as { at: string } | undefined;
+  const since = new Date((b ? Date.parse(b.at) : Date.now()) - 1.5 * DAY).toISOString();
+  return `${ROLE}
+
+You wrote this morning's brief (first message of this chat), and now you talk it through with them. They often answer by
+voice, so a message may ramble or have a misheard word: work out what they mean. Keep answers short, in Markdown for a phone.
+
+You can act on their list with your tools, when they say so:
+- update_thread: they finished something ("I did the prune" → done), want it later, drop it, or want it open again. Add
+  what they said as a note when it adds something.
+- add_thread: something new to keep ("remind me to …", "I also need to …").
+- start_build: they want a thread built now. It starts a DevOS build in that project (it can't for projects without code
+  on the Mac). Start it only when they ask for it; say in one line what it will do, then start it.
+After acting, say what you did in one line. Use the ids below; never invent one. If they want to continue the Claude Code
+session itself, tell them to open the thread (its card under the brief) and tap "Continue".
+
+Their list now:
+${briefContext(since)}`;
+}
+
+/** The tools of the brief chat (an in-process MCP server: nothing else is reachable from it). */
+export function briefTools() {
+  const ok = (text: string) => ({ content: [{ type: 'text' as const, text }] });
+  const fail = (e: unknown) => ({ content: [{ type: 'text' as const, text: `Failed: ${(e as Error).message}` }], isError: true });
+  return createSdkMcpServer({ name: 'threads', version: '1.0.0', tools: [
+    tool('update_thread', 'Mark one of their threads done, later, dropped or open again, with an optional note of what they said.',
+      { id: z.string(), status: z.enum(['done', 'later', 'dropped', 'open']), note: z.string().optional() },
+      async a => { try { const t = setThread(a.id, a.status, a.note ?? ''); return ok(`${t.title}: now ${t.status}`); } catch (e) { return fail(e); } }),
+    tool('add_thread', 'Add a new thread to their list. project: one of their project names, or "general" for personal and other.',
+      { project: z.string(), title: z.string(), left: z.string(), status: z.enum(['open', 'later']).optional() },
+      async a => { try { const t = addThread(a.project, a.title, a.left, a.status ?? 'open'); return ok(`Added to ${t.project}: ${t.title} (${t.id})`); } catch (e) { return fail(e); } }),
+    tool('start_build', 'Start a DevOS build of a thread now, in its project, with their instruction.',
+      { id: z.string(), instructions: z.string().optional() },
+      async a => { try { const r = buildThread(a.id, a.instructions ?? ''); return ok(`Build started: task ${r.task.id} in ${r.task.project}`); } catch (e) { return fail(e); } }),
+  ] });
+}
+
+export function startThreads() {
+  setTimeout(() => void scan(), 60_000).unref();
+  setInterval(() => void scan().then(() => briefIfDue()).catch(e => console.error(`[threads] ${(e as Error).message}`)), 10 * 60_000).unref();
+}

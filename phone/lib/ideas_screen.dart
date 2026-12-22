@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'busy.dart';
+import 'due_screen.dart' show dueDay, daysUntil;
 import 'note_screen.dart' show NoteScreen, showNote;
 import 'project_screen.dart' show showProject;
 import 'compose.dart' show AddFab;
@@ -530,6 +531,8 @@ class NoteTile extends StatelessWidget {
           [
             if (showProject) projectLabel(idea['project']),
             if (idea['kind'] == 'plan') 'Plan',
+            if (idea['due_at'] != null && openStatuses.contains(status))
+              '${daysUntil(idea['due_at'] as String) < 0 ? 'late, ' : ''}due ${dueDay(idea['due_at'] as String?)}${idea['due_sure'] == true ? '' : '?'}',
             if (idea['priority'] != null)
               number != null && idea['priority'] == 'today' && sinceLabel(idea['priority_at'] as String?).isNotEmpty
                   ? sinceLabel(idea['priority_at'] as String?)

@@ -420,3 +420,13 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   merges by itself. You untick any note, then Merge (Sonnet writes one plan keeping every detail; the notes are hidden,
   not deleted, and "Unmerge" brings them back) or Keep separate (not suggested again). Tested: `plans-test.ts` 10/10;
   17/17 with `--claude`.
+- **Due and overdue** (asked 2026-12-22: "does the system know what things are due that have not been done?"). One
+  list across threads, notes and CRM activities (`due.ts`, `GET /api/due`). The session reader now records a date named
+  in a turn ("closes Jan 10", "by Friday", worked out from the turn's date, its weekday given so the model doesn't do
+  calendar sums); threads read before, and notes new or changed, get theirs from a Haiku pass (40 to a call). A date
+  found this way is unconfirmed: the phone asks Right / Change date / No deadline. Their own date, or "no deadline",
+  stands until a later session names a new one. CRM deadlines are the CRM's. Home shows a Due card (late, today,
+  tomorrow; the CRM's late ones as one row), the Due page groups Late / Today / Tomorrow / This week / Later, threads
+  and notes show and edit their date, the morning brief lists what's late or due in 3 days first, and one push goes
+  the morning before and the morning of. First pass on real data: 5 dates found in threads, none in notes.
+  Tested: `due-test.ts` 17/17; 20/20 with `--claude`.

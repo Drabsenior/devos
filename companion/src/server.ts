@@ -31,6 +31,7 @@ import { claudeInfo, setClaudeChoice } from './claude.ts';
 import { phoneLink, linkPhone, flutterProjects, phoneRun, runLog, startRun, reload, stopRun, setReloadOnSave, logForClaude } from './phonerun.ts';
 import { listIdeas, createIdea, updateIdea, ideaToTask, addIdeaProject, checkReminders, mergeIdea, addToIdea, deleteIdea, orderIdeas, GENERAL } from './ideas.ts';
 import { listPlans, scanPlans, mergePlan, dismissPlan, unmergePlan } from './plans.ts';
+import { dueView, answerDue } from './due.ts';
 import { openTerminal, listTerminals, closeTerminal, screenText, attachViewer } from './terminal.ts';
 import { readFileSync, createReadStream } from 'node:fs';
 
@@ -127,6 +128,10 @@ export function makeServer(token: string) {
       // Your priority lists: the order within one (top to bottom); and plans DevOS found to merge.
       if (req.method === 'POST' && url.pathname === '/api/ideas/order') { const b = await body(req); return send(res, 200, orderIdeas(b.priority, b.ids)); }
       if (req.method === 'GET' && url.pathname === '/api/plans') return send(res, 200, listPlans());
+      // Due and overdue across threads, notes and CRM activities; your word on a date (right / no deadline / your own).
+      if (req.method === 'GET' && url.pathname === '/api/due') return send(res, 200, dueView());
+      const du = url.pathname.match(/^\/api\/due\/(thread|note|activity)\/([^/]{4,90})$/);
+      if (du && req.method === 'POST') { const b = await body(req); return send(res, 200, answerDue(du[1], decodeURIComponent(du[2]), String(b.answer ?? ''), b.date)); }
       if (req.method === 'POST' && url.pathname === '/api/plans/scan') { await scanPlans(true); return send(res, 200, listPlans()); }
       const plm = url.pathname.match(/^\/api\/plans\/([0-9a-f]{8})\/(merge|dismiss)$/);
       if (plm && req.method === 'POST') return send(res, 200, plm[2] === 'merge' ? await mergePlan(plm[1], (await body(req)).ids) : dismissPlan(plm[1]));

@@ -15,6 +15,7 @@ import 'swipe.dart';
 import 'usage_screen.dart';
 import 'brief_screen.dart';
 import 'threads_screen.dart';
+import 'due_screen.dart' show DueScreen;
 
 /// Where a notification leads: its task, Notes, the morning brief, Threads, usage, or nowhere (Home).
 void openNotice(NavigatorState nav, Store store, Json data) {
@@ -23,6 +24,7 @@ void openNotice(NavigatorState nav, Store store, Json data) {
     'ideas' => NotesScreen(store: store),
     'brief' => data['chat_id'] is String ? BriefScreen(store: store, chatId: data['chat_id'] as String) : ThreadsScreen(store: store),
     'work' || 'threads' => ThreadsScreen(store: store),
+    'due' => DueScreen(store: store),
     'usage' => UsageScreen(store: store),
     'activities' => data['project'] is String ? ActivitiesScreen(store: store, project: data['project'] as String) : null,
     'activity' => data['activity_id'] is String ? ActivityScreen(store: store, id: data['activity_id'] as String) : null,

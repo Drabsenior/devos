@@ -17,6 +17,7 @@ import { startAutorun } from './autorun.ts';
 import { startPrompts } from './prompts.ts';
 import { startThreads } from './threads.ts';
 import { startPlans } from './plans.ts';
+import { startDue } from './due.ts';
 import { startLive } from './live.ts';
 import { startPreview, stopAllDev } from './preview.ts';
 import { killRun, restoreRun } from './phonerun.ts';
@@ -34,6 +35,7 @@ startAutorun();
 startPrompts();
 startThreads();   // replaces Unfinished work (sessions.ts) and its daily push
 startPlans();     // finds plans in notes and suggests merging a project's parts of one plan
+startDue();       // due and overdue across threads, notes and CRM activities; pushes the day before and the day of
 startIngest();
 startSessions();
 startLive();

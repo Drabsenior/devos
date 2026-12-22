@@ -5,6 +5,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'busy.dart';
+import 'due_screen.dart' show DueEditor;
 import 'ideas_screen.dart';
 import 'inbox_screen.dart' show CaptureBar, ThoughtCard, showError;
 import 'session.dart';
@@ -381,6 +382,7 @@ class _NoteScreenState extends State<NoteScreen> {
       if (open) ...[
         const SizedBox(height: 8),
         PriorityChips(store: store, idea: idea),
+        DueEditor(store: store, source: 'note', id: idea['id'] as String, fallback: idea),
       ],
       const SizedBox(height: 6),
       if (long && !_fullText) ...[

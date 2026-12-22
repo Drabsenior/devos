@@ -64,6 +64,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   List<Json> threads = const [];         // every piece of work from your Claude Code sessions: open, later, done lately
   Json? brief;                           // this morning's brief: its chat and today's picks (null before it's written)
   Json? threadsReading;                  // how many sessions the Mac has read for threads
+  Json? due;                             // due and overdue across threads, notes and CRM activities (items, counts)
+  Timer? _dueTimer;
   List<Json> planMerges = const [];      // notes DevOS thinks are one plan, waiting for you to merge them or keep them apart
   bool plansScanning = false;
   final Map<String, Json> chats = {};              // quick chats with Claude, by id
@@ -350,7 +352,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _hydrate() async {
     await Future.wait([
       refreshNotices(), refreshUsage(), refreshIdeas(), refreshInbox(), refreshAutorun(), refreshPrompts(), refreshChats(),
-      refreshThreads(), refreshPlans(), refreshLive(), refreshTasks(), refreshActivities(), refreshMac(), refreshClaude(), refreshFlutterProjects(),
+      refreshThreads(), refreshPlans(), refreshDue(), refreshLive(), refreshTasks(), refreshActivities(), refreshMac(), refreshClaude(), refreshFlutterProjects(),
     ].map((f) => f.catchError((_) {})));
     synced = true;
     notifyListeners();
@@ -488,12 +490,17 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
         }
       case 'idea':
         ideas[(data as Json)['id'] as String] = data;
+        _dueSoon();
       case 'idea_removed':
         ideas.remove((data as Json)['id']);
+        _dueSoon();
+      case 'due':
+        _dueSoon();
       case 'projects':
         refreshProjects();
       case 'threads':
         refreshThreads().catchError((_) {});
+        _dueSoon();
       case 'plans':
         refreshPlans().catchError((_) {});
       case 'notice':
@@ -502,6 +509,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
         if (!_replaying) popup.value = n;
       case 'activity':
         if (data is Json && data['id'] is String) activities[data['id'] as String] = data;
+        _dueSoon();
       case 'sources':
         sources = List<Json>.from(((data as Json)['sources'] ?? const []) as List);
       case 'notice_removed':
@@ -1053,6 +1061,28 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       notifyListeners();
       rethrow;
     }
+  }
+
+  // ---- Due and overdue ----
+
+  /// Several changes in a row (a note saved, a thread read) ask once.
+  void _dueSoon() {
+    _dueTimer?.cancel();
+    _dueTimer = Timer(const Duration(milliseconds: 800), () => refreshDue().catchError((_) {}));
+  }
+
+  Future<void> refreshDue() async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/due'), headers: _headers).timeout(const Duration(seconds: 15));
+    if (r.statusCode != 200) return;
+    due = jsonDecode(r.body) as Json;
+    notifyListeners();
+  }
+
+  /// Your word on a thread's or note's date: 'yes' (it's right), 'no' (no deadline) or 'date' with [date] (YYYY-MM-DD).
+  Future<void> answerDue(String source, String id, String answer, {String? date}) async {
+    due = await _post('/api/due/$source/${Uri.encodeComponent(id)}', {'answer': answer, 'date': ?date});
+    notifyListeners();
+    await (source == 'thread' ? refreshThreads() : refreshIdeas()).catchError((_) {});
   }
 
   // ---- Your priority lists for notes, and plans to merge ----

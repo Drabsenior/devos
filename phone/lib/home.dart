@@ -17,6 +17,7 @@ import 'usage_screen.dart';
 import 'threads_screen.dart';
 import 'live_screen.dart';
 import 'activities_screen.dart';
+import 'due_screen.dart' show DueCard;
 
 /// The dashboard: status tiles (connection, Mac, session, week, tasks, automatic runs), then only what's due.
 /// The "+" adds a note or a task; everything else is in the menu.
@@ -267,7 +268,7 @@ class HomeScreen extends StatelessWidget {
               ),
             ..._active(context, store),
             // Today: your own list for today (notes you marked), this morning's brief and its picks, then every thread.
-            if (store.threads.isNotEmpty || store.brief != null || todayNotes.isNotEmpty) ...[
+            if (store.threads.isNotEmpty || store.brief != null || todayNotes.isNotEmpty || (store.due?['items'] as List? ?? const []).isNotEmpty) ...[
               const SizedBox(height: 24),
               Row(children: [
                 Text('Today', style: theme.textTheme.titleLarge),
@@ -279,6 +280,7 @@ class HomeScreen extends StatelessWidget {
                 ),
               ]),
               const SizedBox(height: 4),
+              DueCard(store: store),
               if (todayNotes.isNotEmpty)
                 Card(
                   child: Padding(

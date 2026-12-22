@@ -10,6 +10,7 @@ import 'ideas_screen.dart' show projectLabel;
 import 'live_screen.dart' show LiveSessionScreen;
 import 'prompts_screen.dart' show ago;
 import 'screens.dart' show HomeButton, TaskScreen;
+import 'due_screen.dart' show DueEditor, dueDay, daysUntil;
 import 'store.dart';
 
 const _status = {
@@ -56,7 +57,12 @@ class ThreadRow extends StatelessWidget {
         title: Text('${t['title']}', maxLines: 2, overflow: TextOverflow.ellipsis),
         subtitle: Text(
           [
-            [if (showProject) projectLabel(t['project']), if (building) 'building' else if (t['status'] == 'later') 'later', ago((done ? t['done_at'] : t['last_at']) as String?)].join(' · '),
+            [
+              if (showProject) projectLabel(t['project']),
+              if (building) 'building' else if (t['status'] == 'later') 'later',
+              if (!done && t['due_at'] != null) '${daysUntil(t['due_at'] as String) < 0 ? 'late, ' : ''}due ${dueDay(t['due_at'] as String?)}${t['due_sure'] == true ? '' : '?'}',
+              ago((done ? t['done_at'] : t['last_at']) as String?),
+            ].join(' · '),
             if (what.isNotEmpty) what,
           ].join('\n'),
           maxLines: 3,
@@ -171,6 +177,7 @@ class _ThreadSheetState extends State<_ThreadSheet> {
             ].join(' · '),
             style: theme.textTheme.bodySmall,
           ),
+          if (status != 'done' && status != 'dropped') DueEditor(store: widget.store, source: 'thread', id: t['id'] as String, fallback: t),
           if (t['ask'] != null) ...[
             const SizedBox(height: 12),
             QuestionCard(store: widget.store, thread: t, showThread: false, onAnswered: () {

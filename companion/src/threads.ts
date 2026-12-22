@@ -24,8 +24,9 @@ import { db, now } from './db.ts';
 import { emit } from './events.ts';
 import { notify } from './push.ts';
 import { gitState, projectFor } from './sessions.ts';
-import { GENERAL, outOfQuiet, hasCode, allProjects } from './ideas.ts';
+import { GENERAL, outOfQuiet, hasCode, allProjects, dueDate } from './ideas.ts';
 import { startTask } from './agent.ts';
+import { dueLines } from './due.ts';
 
 const ROOT = process.env.DEVOS_CLAUDE_PROJECTS ?? `${homedir()}/.claude/projects`;
 const HOME = homedir();
@@ -49,6 +50,10 @@ db.exec('create table if not exists briefs (day text primary key, chat_id text n
 {
   const tc = new Set((db.prepare('pragma table_info(threads)').all() as { name: string }[]).map(c => c.name));
   for (const c of ['ask', 'ask_after', 'answer', 'answered_at']) if (!tc.has(c)) db.exec(`alter table threads add column ${c} text`);
+  // Due dates (asked 2026-12-22: "does the system know what's due and not done?"): a date named in a session (due_by
+  // 'reader', unconfirmed until due_ok = 'yes') or set by the developer ('you'). due_seen: looked for one (due.ts fills
+  // threads read before this).
+  for (const c of ['due_at', 'due_text', 'due_by', 'due_ok', 'due_set_at', 'due_seen']) if (!tc.has(c)) db.exec(`alter table threads add column ${c} text`);
   const bc = new Set((db.prepare('pragma table_info(briefs)').all() as { name: string }[]).map(c => c.name));
   if (!bc.has('questions')) db.exec(`alter table briefs add column questions text not null default '[]'`);
 }
@@ -57,7 +62,8 @@ export const STATUSES = ['open', 'later', 'done', 'dropped'] as const;
 type Status = typeof STATUSES[number];
 export type Thread = { id: string; project: string; cwd: string | null; title: string; status: Status; done_text: string; left_text: string;
   next_step: string; kind: string; first_at: string; last_at: string; done_at: string | null; sessions: string; set_by: string; set_at: string | null;
-  snooze_until: string | null; task_id: string | null; ask: string | null; ask_after: string | null; answer: string | null; answered_at: string | null };
+  snooze_until: string | null; task_id: string | null; ask: string | null; ask_after: string | null; answer: string | null; answered_at: string | null;
+  due_at: string | null; due_text: string | null; due_by: string | null; due_ok: string | null; due_set_at: string | null; due_seen: string | null };
 
 /** The question to put to the developer now, if any. */
 const asking = (t: Thread) => (t.status === 'open' || t.status === 'later') && !!t.ask && (!t.ask_after || t.ask_after <= now()) ? t.ask : null;
@@ -103,7 +109,7 @@ export function readTurns(text: string, parentThere: (sessionId: string) => bool
 }
 
 const turnText = (t: Turn, n: number) =>
-  `#${n} ${t.at.slice(0, 16).replace('T', ' ')}\nDeveloper: ${clip(t.prompt, 900)}\nClaude (its reply, start and end): ${ends(t.reply, 250, 550) || '(none)'}`;
+  `#${n} ${new Date(Date.parse(t.at)).toLocaleDateString('en-GB', { weekday: 'short' })} ${t.at.slice(0, 16).replace('T', ' ')}\nDeveloper: ${clip(t.prompt, 900)}\nClaude (its reply, start and end): ${ends(t.reply, 250, 550) || '(none)'}`;
 
 /** Turns from `from` on (0-based), as chunks of about CHUNK characters, numbered as in the whole session. */
 export function chunks(turns: Turn[], from: number): { first: number; last: number; text: string }[] {
@@ -136,10 +142,13 @@ may have done it since: published, deployed, uploaded, replied to someone, set s
 phone, decided), give a short yes/no question in "ask" that settles it, worded so that "yes" means the thread is finished
 (e.g. "Did you publish the region fix on Play?"). "ask" is "" when the session or the code shows where it stands, or the
 thread is done or dropped.
+When a date was named by which it must be done (a deadline, a closing date, "by Friday", "before the 15th"), give it in
+"due" as YYYY-MM-DD, worked out from the date of the turn it was said in, and what's due then in "due_what". Words like
+urgent, asap, today or soon are not deadlines. Otherwise both "".
 Never invent: judge only from the turns. Leave out threads on the list that this part doesn't touch.`;
 
 const readerSchema = { type: 'object', additionalProperties: false, required: ['threads'], properties: { threads: { type: 'array', items: {
-  type: 'object', additionalProperties: false, required: ['match', 'title', 'status', 'done', 'left', 'next', 'ask', 'kind', 'first_turn', 'last_turn'], properties: {
+  type: 'object', additionalProperties: false, required: ['match', 'title', 'status', 'done', 'left', 'next', 'ask', 'due', 'due_what', 'kind', 'first_turn', 'last_turn'], properties: {
     match: { type: 'string', description: 'The id of the thread on the list this is, or "" for new work' },
     title: { type: 'string', description: 'What the work is, at most 8 words, no project name' },
     status: { type: 'string', enum: [...STATUSES] },
@@ -147,6 +156,8 @@ const readerSchema = { type: 'object', additionalProperties: false, required: ['
     left: { type: 'string', description: 'What is left, at most 2 short sentences; "" when done or dropped' },
     next: { type: 'string', description: 'One concrete next step, imperative, at most 15 words; "" when done or dropped' },
     ask: { type: 'string', description: 'A yes/no question only the developer can answer that settles it ("yes" = finished), or ""' },
+    due: { type: 'string', description: 'YYYY-MM-DD it must be done by, when a date was named; else ""' },
+    due_what: { type: 'string', description: 'What is due then, at most 8 words; "" when no date' },
     kind: { type: 'string', enum: ['work', 'personal'] },
     first_turn: { type: 'integer', description: 'Turn number where this part first touches it' },
     last_turn: { type: 'integer', description: 'Turn number where this part last touches it' } } } } } };
@@ -188,13 +199,20 @@ export function applyReading(o: { project: string; cwd: string; sessionId: strin
         String(theirs ? ex.left_text : r.left ?? '').slice(0, 600), String(theirs ? ex.next_step : r.next ?? '').slice(0, 200),
         last > ex.last_at ? last : ex.last_at, st === 'done' ? (ex.status === 'done' && ex.done_at ? ex.done_at : last) : null,
         JSON.stringify(sessions), theirs ? 'you' : 'reader', o.cwd, ex.id);
+      // A date named now replaces the reader's earlier one; their own (set or "no deadline") stands until the work moves after it.
+      const due = dueDate(r.due);
+      if (due && !(ex.due_by === 'you' && !!ex.due_set_at && ex.due_set_at >= last) && due !== ex.due_at)
+        db.prepare("update threads set due_at = ?, due_text = ?, due_by = 'reader', due_ok = null where id = ?").run(due, String(r.due_what ?? '').slice(0, 120), ex.id);
+      db.prepare('update threads set due_seen = ? where id = ?').run(now(), ex.id);
       touched.push(ex.id);
     } else {
       const id = newId(), personal = r.kind === 'personal';
-      db.prepare(`insert into threads (id, project, cwd, title, status, done_text, left_text, next_step, kind, first_at, last_at, done_at, sessions, ask)
-        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, personal ? GENERAL : o.project, o.cwd, String(r.title || 'Untitled').slice(0, 90), status,
+      const due = dueDate(r.due);
+      db.prepare(`insert into threads (id, project, cwd, title, status, done_text, left_text, next_step, kind, first_at, last_at, done_at, sessions, ask,
+        due_at, due_text, due_by, due_seen) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, personal ? GENERAL : o.project, o.cwd, String(r.title || 'Untitled').slice(0, 90), status,
         String(r.done ?? '').slice(0, 600), String(r.left ?? '').slice(0, 600), String(r.next ?? '').slice(0, 200), personal ? 'personal' : 'work',
-        first, last, status === 'done' ? last : null, JSON.stringify([o.sessionId]), status === 'open' || status === 'later' ? String(r.ask ?? '').slice(0, 200) : '');
+        first, last, status === 'done' ? last : null, JSON.stringify([o.sessionId]), status === 'open' || status === 'later' ? String(r.ask ?? '').slice(0, 200) : '',
+        due, due ? String(r.due_what ?? '').slice(0, 120) : null, due ? 'reader' : null, now());
       touched.push(id);
     }
   }
@@ -289,6 +307,7 @@ export function threadView(t: Thread, code: (p: string) => boolean = hasCode) {
     next: t.next_step, kind: t.kind, first_at: t.first_at, last_at: t.last_at, done_at: t.done_at, set_by: t.set_by, task_id: t.task_id,
     session_id: sessions[sessions.length - 1] ?? null, sessions: sessions.length, has_code: code(t.project), stale: isStale(t),
     ask: asking(t), answer: t.answer, answered_at: t.answered_at,
+    due_at: t.due_at, due_text: t.due_text, due_sure: !!t.due_at && (t.due_by === 'you' || t.due_ok === 'yes'),
     resume: t.cwd && sessions.length ? `cd ${short(t.cwd)} && claude --resume ${sessions[sessions.length - 1]}` : null };
 }
 
@@ -463,6 +482,8 @@ export function briefContext(sinceIso: string) {
     `Open but untouched 2+ weeks (${stale.length} in all; they can keep or drop these):`,
     ...stale.slice(0, 150).map(t => `- [${t.id}] ${label(t.project)} · ${t.title} (started ${t.first_at.slice(0, 10)}, last touched ${ago(t.last_at)})`), '',
     `Put off for later (${later.length}):`, ...later.map(t => `- ${line(t)}`), '',
+    `Due and overdue (late or within a week; dates are theirs, the CRM's, or found in their words and marked not confirmed):`,
+    ...(() => { const d = dueLines(); return d.length ? d : ['(nothing)']; })(), '',
     `Their own priority list for notes (they set it by hand: respect it, never reorder it):`,
     `Today: ${inList('today').length ? '' : '(empty)'}`, ...inList('today'), `Next: ${inList('next').length ? '' : '(empty)'}`, ...inList('next'),
     `Planning: ${inList('planning').length ? '' : '(empty)'}`, ...inList('planning'), '',
@@ -479,6 +500,10 @@ users and money, client work, their own tools, personal plans) and they lose tra
 write them a short brief on their phone, before they have to remember anything. Write in plain words, for a phone, in Markdown:
 
 **Yesterday** (or "Since last time"): what they finished, one short line each, at most 5. Leave the section out if nothing.
+
+**Due**: what's late or due in the next 3 days (from "Due and overdue"), late first, one short line each with its
+date; say "(date not confirmed)" after a date found in their words; the CRM's late ones as one line with their count.
+Leave the section out when nothing is. Something due soon outranks other picks.
 
 **Your list for today**: when their own Today list for notes isn't empty, give it first, in their order, one short line
 each (their choice: don't reorder or judge it). Leave this section out when it's empty.
@@ -501,7 +526,7 @@ keep and which to drop, or review them on the Threads page.
 
 End with one short question (which to start, or whether something is already done).
 
-At most 200 words in all. Don't list everything: the full list is one tap away. Never invent: use only what's below.`;
+At most 230 words in all. Don't list everything: the full list is one tap away. Never invent: use only what's below.`;
 const briefSchema = { type: 'object', additionalProperties: false, required: ['text', 'picks', 'forgotten', 'questions'], properties: {
   text: { type: 'string', description: 'The brief, Markdown' },
   picks: { type: 'array', items: { type: 'string' }, description: 'The ids of the threads under "Today I\'d pick", in order (at most 3)' },

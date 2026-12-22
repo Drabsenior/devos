@@ -29,6 +29,13 @@ for (const c of ['urgency_by', 'project_by', 'similar_to', 'chat_id', 'remind_by
 // merged_into: the plan this note was merged into (plans.ts); hidden, and back as it was on "unmerge".
 for (const c of ['priority', 'priority_at', 'merged_into']) if (!icols.has(c)) db.exec(`alter table ideas add column ${c} text`);
 if (!icols.has('priority_rank')) db.exec('alter table ideas add column priority_rank real');
+// Due dates, as on threads (due.ts): found in the note (due_by 'ai', unconfirmed until due_ok = 'yes') or set by the
+// developer ('you'). due_seen: looked for one; cleared when the note's words change, so it's looked at again.
+for (const c of ['due_at', 'due_text', 'due_by', 'due_ok', 'due_set_at', 'due_seen']) if (!icols.has(c)) db.exec(`alter table ideas add column ${c} text`);
+
+/** A due date: YYYY-MM-DD, within a year back and two ahead; else null. */
+export const dueDate = (d: unknown) => { const s = String(d ?? '').trim(); if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
+  const ms = Date.parse(`${s}T12:00:00`); return Number.isFinite(ms) && Math.abs(ms - Date.now()) < 730 * 86_400_000 ? s : null; };
 export const GENERAL = 'general';   // notes about no particular project
 /** What a note is, as DevOS reads it (2026-12-14): shown on the note, and tasks and fixes wait under "Ready to start". */
 export const KINDS = ['brainstorm', 'idea', 'plan', 'task', 'fix', 'question'];
@@ -66,7 +73,8 @@ export type Idea = { id: string; project: string; title: string; text: string; t
   urgency_by: 'ai' | 'you' | null; project_by: 'ai' | 'you' | null; similar_to: string | null;
   chat_id: string | null;        // the note's conversation with Claude (chat.ts), if any
   remind_by: 'you' | null;      // 'you': the next reminder is a date and time the developer picked
-  priority: Priority | null; priority_rank: number | null; priority_at: string | null; merged_into: string | null };
+  priority: Priority | null; priority_rank: number | null; priority_at: string | null; merged_into: string | null;
+  due_at: string | null; due_text: string | null; due_by: string | null; due_ok: string | null; due_set_at: string | null; due_seen: string | null };
 
 // How soon an idea comes back, by urgency: the first reminder, then every so often until it's deployed or dropped.
 const H = 3_600_000, D = 24 * H;
@@ -89,6 +97,7 @@ export function view(i: Idea) {
   const replies = i.chat_id ? (db.prepare("select count(*) n from chat_messages where chat_id = ? and role = 'claude'").get(i.chat_id) as { n: number } | undefined)?.n ?? 0 : 0;
   const from = db.prepare('select id, title, text, created_at from ideas where merged_into = ? order by created_at').all(i.id) as { id: string; title: string; text: string; created_at: string }[];
   return { ...i, has_code: hasCode(i.project), can_read: hasCode(i.project) || !!linkedFolder(i.project), replies, merged_from: from.length ? from : null,
+    due_sure: !!i.due_at && (i.due_by === 'you' || i.due_ok === 'yes'),
     due: OPEN.includes(i.status) && !!i.reminded_at && (!i.touched_at || i.touched_at <= i.reminded_at) };
 }
 export const listIdeas = () => (db.prepare('select * from ideas where merged_into is null order by created_at desc limit 1000').all() as Idea[]).map(view);
@@ -129,7 +138,7 @@ export function addToIdea(id: string, text: string) {
   // Still writing it (the first hour): just the next paragraph. Later: dated, so you can see what came when.
   const fresh = Date.now() - Date.parse(i.created_at) < 3_600_000;
   const day = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-  return save(id, { text: `${i.text}\n\n${fresh ? '' : `(${day}) `}${text.trim()}`.slice(0, 8000) });
+  return save(id, { text: `${i.text}\n\n${fresh ? '' : `(${day}) `}${text.trim()}`.slice(0, 8000), due_seen: null });
 }
 /** Link a note and its conversation. */
 export const linkChat = (id: string, chatId: string) => save(id, { chat_id: chatId }, false);
@@ -141,11 +150,11 @@ export function appendToIdea(id: string, text: string, urgency: unknown) {
   const u = checkUrgency(urgency);
   const keep = i.urgency && URGENCY.indexOf(i.urgency) <= URGENCY.indexOf(u) ? i.urgency : u;
   const day = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-  return save(id, { text: `${i.text}\n\n(${day}) ${text.trim()}`.slice(0, 8000), urgency: keep,
+  return save(id, { text: `${i.text}\n\n(${day}) ${text.trim()}`.slice(0, 8000), urgency: keep, due_seen: null,
     remind_at: OPEN.includes(i.status) ? at(nextReminder(keep, Date.now(), true)) : i.remind_at });
 }
 
-export function updateIdea(id: string, b: { urgency?: unknown; status?: unknown; project?: unknown; title?: unknown; text?: unknown; snooze_days?: unknown; keep_separate?: unknown; remind_at?: unknown; priority?: unknown }) {
+export function updateIdea(id: string, b: { urgency?: unknown; status?: unknown; project?: unknown; title?: unknown; text?: unknown; snooze_days?: unknown; keep_separate?: unknown; remind_at?: unknown; priority?: unknown; due_at?: unknown }) {
   const i = getRow(id); if (!i) throw new Error('no such note');
   const f: Partial<Idea> = {};
   if (b.priority !== undefined) {
@@ -161,7 +170,12 @@ export function updateIdea(id: string, b: { urgency?: unknown; status?: unknown;
   if (b.status !== undefined) { if (!STATUS.includes(b.status as Status)) throw new Error('unknown status'); f.status = b.status as Status; }
   if (b.project !== undefined) { const p = String(b.project); f.project = allProjects().includes(p) ? p : addIdeaProject(p); f.project_by = 'you'; }
   if (b.title !== undefined) { const t = String(b.title).trim(); if (!t) throw new Error('empty title'); f.title = t.slice(0, 120); }
-  if (b.text !== undefined) { const t = String(b.text).trim(); if (!t) throw new Error('empty note'); f.text = t.slice(0, 8000); }
+  if (b.text !== undefined) { const t = String(b.text).trim(); if (!t) throw new Error('empty note'); f.text = t.slice(0, 8000); f.due_seen = null; }
+  if (b.due_at !== undefined) {   // their own date, or none ("no deadline"): it stands
+    const d = b.due_at === null || b.due_at === '' ? null : dueDate(b.due_at);
+    if (b.due_at && !d) throw new Error('a date as YYYY-MM-DD');
+    Object.assign(f, { due_at: d, due_text: d ? (i.due_at === d ? i.due_text : '') : null, due_by: 'you', due_ok: d ? 'yes' : null, due_set_at: now() });
+  }
   const status = f.status ?? i.status, urgency = f.urgency ?? i.urgency;
   if (!OPEN.includes(status)) { f.remind_at = null; f.remind_by = null; }               // deployed or dropped: no more reminders
   else if (b.remind_at !== undefined && b.remind_at !== null) {                           // a date and time the developer picked

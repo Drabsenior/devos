@@ -445,7 +445,12 @@ export function briefContext(sinceIso: string) {
   // Moving work in full; what's sat untouched for two weeks in short, with its exact count (the brief offers a keep-or-drop).
   const open = openAll.filter(t => !isStale(t)).slice(0, 150), stale = openAll.filter(isStale);
   const later = db.prepare(`select * from threads where status = 'later' and ${OPEN} order by last_at desc limit 60`).all(now()) as Thread[];
-  const notes = db.prepare(`select project, title, status, urgency, created_at from ideas where status in ('idea', 'building', 'built') order by created_at desc limit 30`).all() as any[];
+  const notes = db.prepare(`select project, title, status, urgency, created_at from ideas where status in ('idea', 'building', 'built') and merged_into is null
+    and priority is null order by created_at desc limit 30`).all() as any[];
+  // Their own priority lists (set by hand on the phone), in their order.
+  const listed = db.prepare(`select project, title, status, kind, priority, priority_at from ideas where status in ('idea', 'building', 'built') and merged_into is null
+    and priority is not null order by case priority when 'today' then 0 when 'next' then 1 else 2 end, priority_rank`).all() as any[];
+  const inList = (p: string) => listed.filter(n => n.priority === p).map((n, k) => `${k + 1}. ${label(n.project)} · ${n.title}${n.kind === 'plan' ? ' (a plan)' : ''}${n.status !== 'idea' ? ` (${n.status})` : ''}${p === 'today' && n.priority_at && dayOf(Date.parse(n.priority_at)) !== dayOf(Date.now()) ? ` (on the list since ${n.priority_at.slice(0, 10)})` : ''}`);
   const builds = db.prepare(`select id, project, status, substr(prompt, 1, 140) p, updated_at from tasks where status in ('done', 'waiting_approval', 'interrupted') order by updated_at desc limit 15`).all() as any[];
   const merged = db.prepare(`select project, substr(prompt, 1, 120) p from tasks where status = 'merged' and updated_at > ? limit 10`).all(sinceIso) as any[];
   let crm: { status: string; n: number }[] = [];   // the CRM's table exists once ingest.ts has loaded
@@ -458,7 +463,10 @@ export function briefContext(sinceIso: string) {
     `Open but untouched 2+ weeks (${stale.length} in all; they can keep or drop these):`,
     ...stale.slice(0, 150).map(t => `- [${t.id}] ${label(t.project)} · ${t.title} (started ${t.first_at.slice(0, 10)}, last touched ${ago(t.last_at)})`), '',
     `Put off for later (${later.length}):`, ...later.map(t => `- ${line(t)}`), '',
-    `Their notes still open (from the phone; not threads, can't be marked here): ${notes.length ? '' : '(none)'}`, ...notes.map(n => `- ${label(n.project)} · ${n.title} (${n.status}, ${n.urgency ?? 'no urgency'}, ${ago(n.created_at)})`), '',
+    `Their own priority list for notes (they set it by hand: respect it, never reorder it):`,
+    `Today: ${inList('today').length ? '' : '(empty)'}`, ...inList('today'), `Next: ${inList('next').length ? '' : '(empty)'}`, ...inList('next'),
+    `Planning: ${inList('planning').length ? '' : '(empty)'}`, ...inList('planning'), '',
+    `Their other notes still open (from the phone; not threads, can't be marked here): ${notes.length ? '' : '(none)'}`, ...notes.map(n => `- ${label(n.project)} · ${n.title} (${n.status}, ${n.urgency ?? 'no urgency'}, ${ago(n.created_at)})`), '',
     `Phone builds waiting for them: ${builds.length ? '' : '(none)'}`, ...builds.map(b => `- ${b.project} (${b.status}): ${clip(b.p, 120)}`), '',
     `Client activities from their CRM not done: ${crm.map(c => `${c.n} ${c.status}`).join(', ') || 'none'} (they have their own page)`,
   ].join('\n');
@@ -471,6 +479,9 @@ users and money, client work, their own tools, personal plans) and they lose tra
 write them a short brief on their phone, before they have to remember anything. Write in plain words, for a phone, in Markdown:
 
 **Yesterday** (or "Since last time"): what they finished, one short line each, at most 5. Leave the section out if nothing.
+
+**Your list for today**: when their own Today list for notes isn't empty, give it first, in their order, one short line
+each (their choice: don't reorder or judge it). Leave this section out when it's empty.
 
 **Today I'd pick**: up to 3 open threads (status open, not put off), numbered; fewer when fewer are worth it. For each: the project in bold, what it is, why now in a few words,
 and the next step. Choose in this order: what live users or money feel now (production bugs, payments, outages, data

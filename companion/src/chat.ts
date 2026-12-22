@@ -109,7 +109,7 @@ function styleFor(project: string | null): string {
 function recentActivity(): string {
   const since = new Date(Date.now() - 7 * 86_400_000).toISOString();
   const day = (iso: string) => new Date(iso).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-  const notes = db.prepare("select project, title, status, created_at from ideas where created_at > ? and status != 'dropped' order by created_at desc limit 15")
+  const notes = db.prepare("select project, title, status, created_at from ideas where created_at > ? and status != 'dropped' and merged_into is null order by created_at desc limit 15")
     .all(since) as { project: string; title: string; status: string; created_at: string }[];
   const tasks = (db.prepare('select project, status, prompt, created_at from tasks where created_at > ? order by created_at desc limit 10').all(since)) as
     { project: string; status: string; prompt: string; created_at: string }[];

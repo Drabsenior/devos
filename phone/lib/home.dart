@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'autorun_screen.dart';
 import 'compose.dart';
 import 'ideas_screen.dart'
-    show NotesScreen, NoteTile, ProjectsListScreen, noteRank, projectLabel, swipeNote;
+    show NotesScreen, NoteTile, ProjectsListScreen, noteRank, projectLabel, swipeNote, priorityIcons, openStatuses;
 import 'note_screen.dart' show showNote;
 import 'phone_notes.dart';
 import 'phone_run_screen.dart';
@@ -29,6 +29,9 @@ class HomeScreen extends StatelessWidget {
     listenable: store,
     builder: (context, _) {
       final theme = Theme.of(context);
+      // Notes you put on your Today list, in your order.
+      final todayNotes = store.ideas.values.where((i) => i['priority'] == 'today' && openStatuses.contains(i['status'])).toList()
+        ..sort((a, b) => ((a['priority_rank'] as num?) ?? 1e9).compareTo((b['priority_rank'] as num?) ?? 1e9));
       void go(Widget w) =>
           Navigator.push(context, MaterialPageRoute(builder: (_) => w));
       final tasks = store.sortedTasks;
@@ -263,8 +266,8 @@ class HomeScreen extends StatelessWidget {
                 )),
               ),
             ..._active(context, store),
-            // Today: this morning's brief and its picks (or a way to have it written), then the way into every thread.
-            if (store.threads.isNotEmpty || store.brief != null) ...[
+            // Today: your own list for today (notes you marked), this morning's brief and its picks, then every thread.
+            if (store.threads.isNotEmpty || store.brief != null || todayNotes.isNotEmpty) ...[
               const SizedBox(height: 24),
               Row(children: [
                 Text('Today', style: theme.textTheme.titleLarge),
@@ -276,6 +279,24 @@ class HomeScreen extends StatelessWidget {
                 ),
               ]),
               const SizedBox(height: 4),
+              if (todayNotes.isNotEmpty)
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 10, 8, 6),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                      Row(children: [
+                        Icon(priorityIcons['today'], size: 18, color: theme.colorScheme.primary),
+                        const SizedBox(width: 8),
+                        Expanded(child: Text('Your list for today', style: theme.textTheme.titleSmall)),
+                        TextButton(onPressed: () => go(NotesScreen(store: store)), child: const Text('Priorities')),
+                      ]),
+                      for (final (n, i) in todayNotes.take(5).indexed)
+                        NoteTile(store: store, idea: i, showProject: true, number: n + 1, swipe: false, trailing: const SizedBox.shrink()),
+                      if (todayNotes.length > 5)
+                        Padding(padding: const EdgeInsets.only(bottom: 6), child: Text('and ${todayNotes.length - 5} more', style: theme.textTheme.bodySmall)),
+                    ]),
+                  ),
+                ),
               BriefCard(store: store),
             ],
           ],

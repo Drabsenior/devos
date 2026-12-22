@@ -29,7 +29,8 @@ import { phoneModel } from './phonemodel.ts';
 import { devServers, startable, startDev, stopDev, devLog, openPreview, PREVIEW_PORTS } from './preview.ts';
 import { claudeInfo, setClaudeChoice } from './claude.ts';
 import { phoneLink, linkPhone, flutterProjects, phoneRun, runLog, startRun, reload, stopRun, setReloadOnSave, logForClaude } from './phonerun.ts';
-import { listIdeas, createIdea, updateIdea, ideaToTask, addIdeaProject, checkReminders, mergeIdea, addToIdea, deleteIdea, GENERAL } from './ideas.ts';
+import { listIdeas, createIdea, updateIdea, ideaToTask, addIdeaProject, checkReminders, mergeIdea, addToIdea, deleteIdea, orderIdeas, GENERAL } from './ideas.ts';
+import { listPlans, scanPlans, mergePlan, dismissPlan, unmergePlan } from './plans.ts';
 import { openTerminal, listTerminals, closeTerminal, screenText, attachViewer } from './terminal.ts';
 import { readFileSync, createReadStream } from 'node:fs';
 
@@ -123,6 +124,12 @@ export function makeServer(token: string) {
       if (req.method === 'POST' && url.pathname === '/api/ideas') { const b = await body(req);
         return send(res, 200, { idea: createIdea({ project: String(b.project || GENERAL), text: String(b.text ?? ''), urgency: b.urgency ?? 'month' }) }); }
       if (req.method === 'POST' && url.pathname === '/api/ideas/check') return send(res, 200, { due: await checkReminders() });
+      // Your priority lists: the order within one (top to bottom); and plans DevOS found to merge.
+      if (req.method === 'POST' && url.pathname === '/api/ideas/order') { const b = await body(req); return send(res, 200, orderIdeas(b.priority, b.ids)); }
+      if (req.method === 'GET' && url.pathname === '/api/plans') return send(res, 200, listPlans());
+      if (req.method === 'POST' && url.pathname === '/api/plans/scan') { await scanPlans(true); return send(res, 200, listPlans()); }
+      const plm = url.pathname.match(/^\/api\/plans\/([0-9a-f]{8})\/(merge|dismiss)$/);
+      if (plm && req.method === 'POST') return send(res, 200, plm[2] === 'merge' ? await mergePlan(plm[1], (await body(req)).ids) : dismissPlan(plm[1]));
       // A note's conversation: talk (typed or spoken), or have Claude answer the note itself.
       const nm = url.pathname.match(/^\/api\/ideas\/([0-9a-f]{8})\/(say|voice|ask|add)$/);
       if (nm && req.method === 'POST' && nm[2] === 'add') return send(res, 200, { idea: addToIdea(nm[1], String((await body(req)).text ?? '')) });
@@ -141,8 +148,9 @@ export function makeServer(token: string) {
         if (cid) { spoken.set(cid, out); setTimeout(() => spoken.delete(cid), 3_600_000).unref(); }
         return send(res, 200, out);
       }
-      const dm = url.pathname.match(/^\/api\/ideas\/([0-9a-f]{8})(\/task|\/merge|\/delete)?$/);
+      const dm = url.pathname.match(/^\/api\/ideas\/([0-9a-f]{8})(\/task|\/merge|\/delete|\/unmerge)?$/);
       if (dm && req.method === 'POST' && dm[2] === '/delete') { deleteIdea(dm[1]); return send(res, 200, { ok: true }); }
+      if (dm && req.method === 'POST' && dm[2] === '/unmerge') return send(res, 200, unmergePlan(dm[1]));
       if (dm && req.method === 'POST' && dm[2] === '/merge') { const b = await body(req); return send(res, 200, { idea: mergeIdea(dm[1], String(b.into ?? '')) }); }
       if (dm && req.method === 'POST' && dm[2]) { const b = await body(req); return send(res, 200, ideaToTask(dm[1], !!b.queue, !!b.auto, b.when === 'reset' ? 'reset' : 'leftover')); }
       if (req.method === 'POST' && url.pathname === '/api/transcribe') {   // words only: a spoken task goes into the field for you to check

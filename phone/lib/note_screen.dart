@@ -159,6 +159,27 @@ class _NoteScreenState extends State<NoteScreen> {
     });
   }
 
+  /// Undo a merge: the notes it came from come back as they were; this plan note goes (with what was added to it since).
+  Future<void> _unmerge(int n) async {
+    final nav = Navigator.of(context);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Unmerge this plan?'),
+        content: Text('Your $n notes come back as they were. This plan note is removed, with anything added to it since the merge.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Unmerge')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await _do(() async {
+      await store.unmergeIdea(_ideaId!);
+      nav.pop();
+    });
+  }
+
   Future<void> _build({bool queue = false, String? auto}) async {
     final nav = Navigator.of(context);
     await _do(() async {
@@ -357,6 +378,10 @@ class _NoteScreenState extends State<NoteScreen> {
           padding: const EdgeInsets.only(top: 6),
           child: Align(alignment: Alignment.centerLeft, child: KindChip(kind: kind)),
         ),
+      if (open) ...[
+        const SizedBox(height: 8),
+        PriorityChips(store: store, idea: idea),
+      ],
       const SizedBox(height: 6),
       if (long && !_fullText) ...[
         Text(text, maxLines: 5, overflow: TextOverflow.fade, style: theme.textTheme.bodyMedium),
@@ -381,6 +406,32 @@ class _NoteScreenState extends State<NoteScreen> {
             children: [Text('"${idea['transcript']}"', style: theme.textTheme.bodySmall?.copyWith(fontStyle: FontStyle.italic))],
           ),
         ),
+      if (idea['merged_from'] is List) ...[
+        const SizedBox(height: 8),
+        Theme(
+          data: theme.copyWith(dividerColor: Colors.transparent),
+          child: ExpansionTile(
+            dense: true,
+            tilePadding: EdgeInsets.zero,
+            expandedAlignment: Alignment.centerLeft,
+            expandedCrossAxisAlignment: CrossAxisAlignment.start,
+            leading: const Icon(Icons.merge_type, size: 20),
+            title: Text('Merged from ${(idea['merged_from'] as List).length} notes', style: theme.textTheme.bodyMedium),
+            children: [
+              for (final n in (idea['merged_from'] as List).cast<Json>())
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text('${n['title']}', style: theme.textTheme.titleSmall),
+                    Text('${n['text']}', style: theme.textTheme.bodySmall),
+                  ]),
+                ),
+              if (status == 'idea')
+                BusyButton.text(onPressed: () => _unmerge((idea['merged_from'] as List).length), label: const Text('Unmerge')),
+            ],
+          ),
+        ),
+      ],
       if (similar != null) ...[
         const SizedBox(height: 12),
         Card(
@@ -833,7 +884,7 @@ class _ChatPrefsSheetState extends State<ChatPrefsSheet> {
   }
 }
 
-/// What a note is, as DevOS reads it: brainstorm, idea, task, fix or question.
+/// What a note is, as DevOS reads it: brainstorm, idea, plan, task, fix or question.
 class KindChip extends StatelessWidget {
   const KindChip({super.key, required this.kind});
   final String kind;
@@ -841,6 +892,7 @@ class KindChip extends StatelessWidget {
   static const _icons = {
     'brainstorm': Icons.bubble_chart_outlined,
     'idea': Icons.lightbulb_outline,
+    'plan': Icons.architecture,
     'task': Icons.task_alt,
     'fix': Icons.build_outlined,
     'question': Icons.help_outline,

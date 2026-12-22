@@ -410,3 +410,13 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   the next step and maybe a follow-up question. The brief no longer picks an unconfirmed thread as if it weren't done:
   it asks up to 5 questions first (shown as cards under it), and "Update today's picks with my answers" writes it again.
   Questions are also on top of Threads and in a thread's detail. Tested: `threads-test.ts` 28/28; 37/37 with `--claude`.
+- **Priority lists and plans in notes** (asked 2026-12-22: "a priority list for my notes … things to do today and things
+  in the planning phase … the AI recognises plans and, if they're one project, merges them, with an option … the
+  priority is manual"). Notes go on Today, Next or Planning by hand (long-press, the flag in "Not sorted", or the chips on
+  a note), in an order you drag; marking one sets how often it comes back (daily, every 2 days, weekly). The Notes page
+  opens on Priorities (By project is the old view); Home shows your Today list, and the morning brief gives it first, in
+  your order. `plans.ts`: a Haiku look at open notes when they change (at most every 15 min; $0.003 for 14 notes) marks
+  plans (bigger work still being worked out) and suggests merging a project's notes that are parts of one plan; nothing
+  merges by itself. You untick any note, then Merge (Sonnet writes one plan keeping every detail; the notes are hidden,
+  not deleted, and "Unmerge" brings them back) or Keep separate (not suggested again). Tested: `plans-test.ts` 10/10;
+  17/17 with `--claude`.

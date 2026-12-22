@@ -86,8 +86,9 @@ If the thought repeats or adds to one of the open ideas listed, set duplicate_of
 Set urgency to how soon they should be reminded: "today" (a deadline today, something broken for users, "urgent", "asap"),
 "week" (soon, this week, a bug or fix that matters), "month" (a normal feature or plan), "someday" ("would be nice", "maybe",
 "one day"). When unsure, "month".
-Set kind to what the thought is: "brainstorm" (thinking aloud, exploring, several loose ideas), "idea" (one feature or plan
-to keep), "task" (concrete work that could be started), "fix" (something broken to repair), "question" (they want an answer).
+Set kind to what the thought is: "brainstorm" (thinking aloud, exploring, several loose ideas), "idea" (one small feature
+or improvement to keep), "plan" (something bigger to design or build that's still being worked out: several parts, steps
+or open questions), "task" (concrete work that could be started), "fix" (something broken to repair), "question" (they want an answer).
 Set title to a short title (at most 8 words). Give confidence from 0 to 1 and a one-sentence reason.
 Set answer_now to true when the thought asks something they want answered or thought through ("what's the best way to…",
 "should I…?", "how would I…", "is it worth…", "help me figure out…"); false for a plain idea, plan, task or reminder.
@@ -106,7 +107,7 @@ fixing, return the thought unchanged.
 Otherwise set clean_text to an empty string.`;
 const schema = { type: 'object', additionalProperties: false, required: ['decision', 'project', 'task_id', 'title', 'confidence', 'reason', 'duplicate_of', 'urgency', 'clean_text', 'answer_now', 'kind'], properties: {
   answer_now: { type: 'boolean' },
-  kind: { type: 'string', enum: ['brainstorm', 'idea', 'task', 'fix', 'question'] },
+  kind: { type: 'string', enum: ['brainstorm', 'idea', 'plan', 'task', 'fix', 'question'] },
   urgency: { type: 'string', enum: ['today', 'week', 'month', 'someday'] },
   decision: { type: 'string', enum: ['idea', 'new_task', 'follow_up', 'new_project', 'note'] }, project: { type: 'string' }, task_id: { type: 'string' },
   title: { type: 'string' }, confidence: { type: 'number' }, reason: { type: 'string' }, duplicate_of: { type: 'string' }, clean_text: { type: 'string' } } };

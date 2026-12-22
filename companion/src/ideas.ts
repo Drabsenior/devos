@@ -24,9 +24,18 @@ const pcols = new Set((db.prepare('pragma table_info(projects)').all() as { name
 if (!pcols.has('kind')) db.exec("alter table projects add column kind text not null default 'repo'");
 const icols = new Set((db.prepare('pragma table_info(ideas)').all() as { name: string }[]).map(c => c.name));
 for (const c of ['urgency_by', 'project_by', 'similar_to', 'chat_id', 'remind_by', 'kind']) if (!icols.has(c)) db.exec(`alter table ideas add column ${c} text`);
+// The developer's own priority lists (asked 2026-12-22: "a priority list for my notes … things to do today and things in
+// the planning phase … I mark things manually"): today, next or planning, in an order they drag; null = not sorted.
+// merged_into: the plan this note was merged into (plans.ts); hidden, and back as it was on "unmerge".
+for (const c of ['priority', 'priority_at', 'merged_into']) if (!icols.has(c)) db.exec(`alter table ideas add column ${c} text`);
+if (!icols.has('priority_rank')) db.exec('alter table ideas add column priority_rank real');
 export const GENERAL = 'general';   // notes about no particular project
 /** What a note is, as DevOS reads it (2026-12-14): shown on the note, and tasks and fixes wait under "Ready to start". */
-export const KINDS = ['brainstorm', 'idea', 'task', 'fix', 'question'];
+export const KINDS = ['brainstorm', 'idea', 'plan', 'task', 'fix', 'question'];
+export const PRIORITY = ['today', 'next', 'planning'] as const;
+type Priority = typeof PRIORITY[number];
+/** Marking a note for a list also sets how often it comes back: today daily, next every couple of days, planning weekly. */
+const PRIORITY_URGENCY: Record<Priority, 'today' | 'week' | 'month'> = { today: 'today', next: 'week', planning: 'month' };
 
 // ---- Projects: the code projects DevOS can run agents in, plus ideas-only ones. ----
 
@@ -56,7 +65,8 @@ export type Idea = { id: string; project: string; title: string; text: string; t
   reminders: number; touched_at: string | null; created_at: string; updated_at: string;
   urgency_by: 'ai' | 'you' | null; project_by: 'ai' | 'you' | null; similar_to: string | null;
   chat_id: string | null;        // the note's conversation with Claude (chat.ts), if any
-  remind_by: 'you' | null };     // 'you': the next reminder is a date and time the developer picked
+  remind_by: 'you' | null;      // 'you': the next reminder is a date and time the developer picked
+  priority: Priority | null; priority_rank: number | null; priority_at: string | null; merged_into: string | null };
 
 // How soon an idea comes back, by urgency: the first reminder, then every so often until it's deployed or dropped.
 const H = 3_600_000, D = 24 * H;
@@ -77,10 +87,11 @@ const getRow = (id: string) => db.prepare('select * from ideas where id = ?').ge
 /** What the phone gets: the row, plus whether it has come due since the developer last touched it. */
 export function view(i: Idea) {
   const replies = i.chat_id ? (db.prepare("select count(*) n from chat_messages where chat_id = ? and role = 'claude'").get(i.chat_id) as { n: number } | undefined)?.n ?? 0 : 0;
-  return { ...i, has_code: hasCode(i.project), can_read: hasCode(i.project) || !!linkedFolder(i.project), replies,
+  const from = db.prepare('select id, title, text, created_at from ideas where merged_into = ? order by created_at').all(i.id) as { id: string; title: string; text: string; created_at: string }[];
+  return { ...i, has_code: hasCode(i.project), can_read: hasCode(i.project) || !!linkedFolder(i.project), replies, merged_from: from.length ? from : null,
     due: OPEN.includes(i.status) && !!i.reminded_at && (!i.touched_at || i.touched_at <= i.reminded_at) };
 }
-export const listIdeas = () => (db.prepare('select * from ideas order by created_at desc limit 1000').all() as Idea[]).map(view);
+export const listIdeas = () => (db.prepare('select * from ideas where merged_into is null order by created_at desc limit 1000').all() as Idea[]).map(view);
 export const getIdea = (id: string) => { const i = getRow(id); return i ? view(i) : undefined; };
 
 function save(id: string, f: Partial<Idea>, touch = true) {
@@ -134,9 +145,17 @@ export function appendToIdea(id: string, text: string, urgency: unknown) {
     remind_at: OPEN.includes(i.status) ? at(nextReminder(keep, Date.now(), true)) : i.remind_at });
 }
 
-export function updateIdea(id: string, b: { urgency?: unknown; status?: unknown; project?: unknown; title?: unknown; text?: unknown; snooze_days?: unknown; keep_separate?: unknown; remind_at?: unknown }) {
+export function updateIdea(id: string, b: { urgency?: unknown; status?: unknown; project?: unknown; title?: unknown; text?: unknown; snooze_days?: unknown; keep_separate?: unknown; remind_at?: unknown; priority?: unknown }) {
   const i = getRow(id); if (!i) throw new Error('no such note');
   const f: Partial<Idea> = {};
+  if (b.priority !== undefined) {
+    const p = b.priority === null || b.priority === '' ? null : b.priority as Priority;
+    if (p !== null && !PRIORITY.includes(p)) throw new Error('priority is today, next or planning');
+    f.priority = p; f.priority_at = p ? now() : null;
+    // To the bottom of its new list (their order stands; they drag it up).
+    if (p !== i.priority) f.priority_rank = p ? ((db.prepare('select max(priority_rank) r from ideas where priority = ?').get(p) as { r: number | null }).r ?? 0) + 1 : null;
+    if (p && b.urgency === undefined && !(b.remind_at !== undefined && b.remind_at !== null)) b.urgency = PRIORITY_URGENCY[p];
+  }
   if (b.keep_separate) f.similar_to = null;
   if (b.urgency !== undefined) { f.urgency = checkUrgency(b.urgency); f.urgency_by = 'you'; }
   if (b.status !== undefined) { if (!STATUS.includes(b.status as Status)) throw new Error('unknown status'); f.status = b.status as Status; }
@@ -155,6 +174,14 @@ export function updateIdea(id: string, b: { urgency?: unknown; status?: unknown;
   else if (b.snooze_days !== undefined) { f.remind_at = at(outOfQuiet(Date.now() + Math.max(1, Math.min(90, Number(b.snooze_days) || 1)) * D)); f.remind_by = null; }
   else if (urgency && (f.urgency || !OPEN.includes(i.status) || !i.remind_at)) { f.remind_at = at(nextReminder(urgency, Date.now(), true)); f.remind_by = null; }
   return save(id, f);
+}
+
+/** Their order within one list (the phone's drag): ids top to bottom. */
+export function orderIdeas(priority: unknown, ids: unknown) {
+  if (!PRIORITY.includes(priority as Priority)) throw new Error('priority is today, next or planning');
+  if (!Array.isArray(ids)) throw new Error('ids top to bottom');
+  ids.map(String).forEach((id, n) => { const i = getRow(id); if (i && i.priority === priority) save(id, { priority_rank: n + 1 }, false); });
+  return { ok: true };
 }
 
 /** Two notes about the same thing: add this one's words to the other, keep the more urgent, and remove this one. */
@@ -200,7 +227,7 @@ export function ideaToTask(id: string, queue = false, auto = false, when: 'lefto
 
 /** Send what has come due as one push, and schedule each idea's next reminder. Returns the ideas that came due. */
 export async function checkReminders(nowMs = Date.now()) {
-  const due = (db.prepare(`select * from ideas where status in ('idea', 'building', 'built') and remind_at is not null and remind_at <= ?
+  const due = (db.prepare(`select * from ideas where status in ('idea', 'building', 'built') and merged_into is null and remind_at is not null and remind_at <= ?
     order by case urgency when 'today' then 0 when 'week' then 1 when 'month' then 2 else 3 end, created_at`).all(at(nowMs)) as Idea[]);
   if (!due.length) return [];
   for (const i of due) save(i.id, { reminded_at: at(nowMs), reminders: i.reminders + 1,

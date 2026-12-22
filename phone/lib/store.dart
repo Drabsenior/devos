@@ -64,6 +64,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   List<Json> threads = const [];         // every piece of work from your Claude Code sessions: open, later, done lately
   Json? brief;                           // this morning's brief: its chat and today's picks (null before it's written)
   Json? threadsReading;                  // how many sessions the Mac has read for threads
+  List<Json> planMerges = const [];      // notes DevOS thinks are one plan, waiting for you to merge them or keep them apart
+  bool plansScanning = false;
   final Map<String, Json> chats = {};              // quick chats with Claude, by id
   final Map<String, List<Json>> chatMessages = {}; // their messages, oldest first (loaded when a chat is opened)
   int lastId = 0;
@@ -348,7 +350,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _hydrate() async {
     await Future.wait([
       refreshNotices(), refreshUsage(), refreshIdeas(), refreshInbox(), refreshAutorun(), refreshPrompts(), refreshChats(),
-      refreshThreads(), refreshLive(), refreshTasks(), refreshActivities(), refreshMac(), refreshClaude(), refreshFlutterProjects(),
+      refreshThreads(), refreshPlans(), refreshLive(), refreshTasks(), refreshActivities(), refreshMac(), refreshClaude(), refreshFlutterProjects(),
     ].map((f) => f.catchError((_) {})));
     synced = true;
     notifyListeners();
@@ -492,6 +494,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
         refreshProjects();
       case 'threads':
         refreshThreads().catchError((_) {});
+      case 'plans':
+        refreshPlans().catchError((_) {});
       case 'notice':
         final n = data as Json;
         if (!notices.any((x) => x['id'] == n['id'])) notices = [n, ...notices].take(100).toList();
@@ -1049,6 +1053,69 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       notifyListeners();
       rethrow;
     }
+  }
+
+  // ---- Your priority lists for notes, and plans to merge ----
+
+  /// Put a note on a list ('today', 'next', 'planning'), or take it off (null): it goes to the bottom of the new list.
+  Future<Json> setPriority(String id, String? priority) => updateIdea(id, {'priority': priority});
+
+  /// The order within one list, top to bottom (after a drag). Shown at once; the Mac's ranks follow.
+  Future<void> orderIdeas(String priority, List<String> ids) async {
+    for (final (n, id) in ids.indexed) {
+      final i = ideas[id];
+      if (i != null) ideas[id] = {...i, 'priority_rank': n + 1};
+    }
+    notifyListeners();
+    await _post('/api/ideas/order', {'priority': priority, 'ids': ids});
+  }
+
+  Future<void> refreshPlans() async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/plans'), headers: _headers).timeout(const Duration(seconds: 15));
+    if (r.statusCode != 200) return;
+    final j = jsonDecode(r.body) as Json;
+    planMerges = List<Json>.from(j['plans'] as List);
+    plansScanning = j['scanning'] == true;
+    notifyListeners();
+  }
+
+  /// Look through the notes for plans now (a small Claude call), not waiting for the Mac's next look.
+  Future<void> scanPlans() async {
+    plansScanning = true;
+    notifyListeners();
+    try {
+      final j = await _postLong('/api/plans/scan', {}, 120);
+      planMerges = List<Json>.from(j['plans'] as List);
+    } finally {
+      plansScanning = false;
+      notifyListeners();
+    }
+  }
+
+  /// Merge the ticked notes of a suggestion into one plan (Claude writes it). Returns the new plan note.
+  Future<Json> mergePlan(String id, List<String> ids) async {
+    final j = await _postLong('/api/plans/$id/merge', {'ids': ids}, 150);
+    for (final n in ids) {
+      ideas.remove(n);
+    }
+    planMerges = [for (final m in planMerges) if (m['id'] != id) m];
+    return _upsertIdea(j);
+  }
+
+  Future<void> dismissPlan(String id) async {
+    planMerges = [for (final m in planMerges) if (m['id'] != id) m];
+    notifyListeners();
+    await _post('/api/plans/$id/dismiss');
+  }
+
+  /// Undo a merge: the notes come back as they were, and the plan note goes.
+  Future<void> unmergeIdea(String id) async {
+    final j = await _post('/api/ideas/$id/unmerge');
+    ideas.remove(id);
+    for (final i in (j['ideas'] as List).cast<Json>()) {
+      ideas[i['id'] as String] = i;
+    }
+    notifyListeners();
   }
 
   Future<void> mergeIdea(String id, String into) async {

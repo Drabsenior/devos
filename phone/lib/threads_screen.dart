@@ -171,6 +171,13 @@ class _ThreadSheetState extends State<_ThreadSheet> {
             ].join(' · '),
             style: theme.textTheme.bodySmall,
           ),
+          if (t['ask'] != null) ...[
+            const SizedBox(height: 12),
+            QuestionCard(store: widget.store, thread: t, showThread: false, onAnswered: () {
+              if (mounted) Navigator.pop(context);
+              ScaffoldMessenger.of(widget.outer).showSnackBar(const SnackBar(content: Text('Thanks: updated')));
+            }),
+          ],
           section('Done so far', t['done']),
           if (status != 'done' && status != 'dropped') ...[section("What's left", t['left']), section('Next', t['next'])],
           if (t['folder'] != null)
@@ -262,6 +269,10 @@ class _BriefCardState extends State<BriefCard> {
     final theme = Theme.of(context);
     final b = widget.store.brief;
     final picks = (b?['picks'] as List? ?? const []).cast<Json>();
+    // Today's questions still waiting for an answer.
+    final asks = (b?['questions'] as List? ?? const []).cast<Json>()
+        .where((q) => widget.store.threads.firstWhere((x) => x['id'] == q['id'], orElse: () => q)['ask'] != null)
+        .length;
     if (b == null) {
       return Card(
         child: ListTile(
@@ -284,6 +295,16 @@ class _BriefCardState extends State<BriefCard> {
           onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => BriefScreen(store: widget.store, chatId: b['chat_id'] as String))),
         ),
       ]),
+      if (asks > 0)
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.help_outline),
+            title: Text('$asks quick question${asks > 1 ? 's' : ''}'),
+            subtitle: const Text("Yes or no, so nothing's assumed"),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => BriefScreen(store: widget.store, chatId: b['chat_id'] as String))),
+          ),
+        ),
       for (final (i, t) in picks.indexed)
         ThreadRow(store: widget.store, thread: widget.store.threads.firstWhere((x) => x['id'] == t['id'], orElse: () => t), number: i + 1),
       if (picks.isEmpty) const Card(child: Padding(padding: EdgeInsets.all(16), child: Text('No picks today: open the brief to see why.'))),
@@ -368,12 +389,26 @@ class _ThreadsScreenState extends State<ThreadsScreen> {
             }
           }
           final reading = widget.store.threadsReading;
+          // Things only you can confirm (published, deployed, replied…), newest work first; not the ones waiting for a keep-or-drop.
+          final questions = all.where((t) => t['ask'] != null && t['stale'] != true).toList();
           return Scaffold(
             appBar: AppBar(title: const Text('Threads'), actions: const [HomeButton()]),
             body: RefreshIndicator(
               onRefresh: _load,
               child: ListView(padding: const EdgeInsets.fromLTRB(12, 4, 12, 40), children: [
                 BriefCard(store: widget.store),
+                if (questions.isNotEmpty) ...[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(4, 16, 4, 6),
+                    child: Text('Quick questions · ${questions.length}', style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.primary)),
+                  ),
+                  for (final t in (_expanded.contains('~asks') ? questions : questions.take(3))) QuestionCard(store: widget.store, thread: t),
+                  if (questions.length > 3 && !_expanded.contains('~asks'))
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton(onPressed: () => setState(() => _expanded.add('~asks')), child: Text('All ${questions.length} questions')),
+                    ),
+                ],
                 const SizedBox(height: 12),
                 SegmentedButton<String>(
                   showSelectedIcon: false,
@@ -440,4 +475,100 @@ class _ThreadsScreenState extends State<ThreadsScreen> {
           );
         },
       );
+}
+
+/// A quick question about a thread (asked 2026-12-20: "instead of just assuming … yes or no, or I specify the detail"):
+/// Yes (it's finished), Not yet (asked again in a few days), or Something else in your own words.
+class QuestionCard extends StatefulWidget {
+  const QuestionCard({super.key, required this.store, required this.thread, this.showThread = true, this.onAnswered});
+  final Store store;
+  final Json thread;
+  final bool showThread;
+  final VoidCallback? onAnswered;
+  @override
+  State<QuestionCard> createState() => _QuestionCardState();
+}
+
+class _QuestionCardState extends State<QuestionCard> {
+  bool _other = false, _busy = false;
+  final _words = TextEditingController();
+
+  @override
+  void dispose() {
+    _words.dispose();
+    super.dispose();
+  }
+
+  Future<void> _answer(String a) async {
+    final m = ScaffoldMessenger.of(context);
+    setState(() => _busy = true);
+    try {
+      await widget.store.answerThread(widget.thread['id'] as String, a, text: _words.text.trim());
+      if (mounted) setState(() => _other = false);
+      widget.onAnswered?.call();
+    } catch (e) {
+      m.showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final t = widget.thread;
+    final about = Text('${projectLabel(t['project'])} · ${t['title']}', maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodySmall);
+    // Answered: say what it did, so the list shows where you stand.
+    if (t['ask'] == null && t['answered_at'] != null) {
+      final a = t['answer'] as String?;
+      final said = a == 'yes'
+          ? 'Yes: marked done'
+          : a == 'no'
+              ? "Not yet: I'll ask again in a few days"
+              : 'You said: "$a" · now ${threadStatus(t).toLowerCase()}';
+      return Card(
+        margin: const EdgeInsets.only(bottom: 8),
+        child: ListTile(
+          leading: Icon(a == 'no' ? Icons.schedule : Icons.check_circle_outline, color: a == 'no' ? null : Colors.green),
+          title: Text(said, maxLines: 3, overflow: TextOverflow.ellipsis),
+          subtitle: widget.showThread ? about : null,
+          onTap: () => showThread(context, widget.store, t),
+        ),
+      );
+    }
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 12, 8),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text('${t['ask']}', style: theme.textTheme.titleMedium),
+          if (widget.showThread) ...[const SizedBox(height: 2), about],
+          const SizedBox(height: 8),
+          if (_busy)
+            const Padding(padding: EdgeInsets.all(8), child: Center(child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))))
+          else if (_other)
+            Row(children: [
+              Expanded(
+                child: TextField(
+                  controller: _words,
+                  autofocus: true,
+                  minLines: 1,
+                  maxLines: 4,
+                  textCapitalization: TextCapitalization.sentences,
+                  decoration: const InputDecoration(hintText: 'Where does it stand?', isDense: true),
+                  onSubmitted: (_) => _answer('other'),
+                ),
+              ),
+              IconButton(icon: const Icon(Icons.send), onPressed: () => _answer('other')),
+            ])
+          else
+            Wrap(spacing: 8, children: [
+              FilledButton.tonal(onPressed: () => _answer('yes'), child: const Text('Yes')),
+              OutlinedButton(onPressed: () => _answer('no'), child: const Text('Not yet')),
+              TextButton(onPressed: () => setState(() => _other = true), child: const Text('Something else')),
+            ]),
+        ]),
+      ),
+    );
+  }
 }

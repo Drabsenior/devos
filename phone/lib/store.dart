@@ -1223,6 +1223,20 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     refreshThreads().catchError((_) {});
   }
 
+  /// Answer a thread's quick question: 'yes' (finished), 'no' (not yet; asked again in a few days) or 'other' with
+  /// [text], your own words (the Mac reads them and updates where it stands).
+  Future<Json> answerThread(String id, String answer, {String text = ''}) async {
+    final r = await http
+        .post(Uri.parse('${pairing!.base}/api/threads/$id/answer'), headers: _headers, body: jsonEncode({'answer': answer, 'text': text}))
+        .timeout(const Duration(seconds: 90));
+    final j = jsonDecode(r.body) as Json;
+    if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
+    threads = [for (final x in threads) if (x['id'] == id) j else x];
+    notifyListeners();
+    await refreshThreads().catchError((_) {});
+    return j;
+  }
+
   /// The same action on several threads (drop all the old ones).
   Future<void> threadsBulk(List<String> ids, String action) async {
     await _post('/api/threads/bulk', {'ids': ids, 'action': action});

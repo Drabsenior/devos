@@ -11,7 +11,7 @@ import { status as macStatus, setAway, powerAction } from './power.ts';
 import { db, listTasks, pendingApprovals } from './db.ts';
 import { findRepos, linkFolder, linkAll, setBypass, setEnvOn, setEnvAll, setBypassAll } from './folders.ts';
 import { listWork, scan, actOnWork } from './sessions.ts';
-import { listThreads, threadDetail, setThread, setThreads, buildThread, makeBrief, scan as readThreads } from './threads.ts';
+import { listThreads, threadDetail, setThread, setThreads, buildThread, answerThread, makeBrief, scan as readThreads } from './threads.ts';
 import { liveSessions, sessionActivity, recentSessions } from './live.ts';
 import { changes, merge, discard } from './review.ts';
 import { leaveCheck, approveLeave } from './leave.ts';
@@ -190,11 +190,12 @@ export function makeServer(token: string) {
         const b = await body(req);
         try { return send(res, 200, setThreads(Array.isArray(b.ids) ? b.ids.map(String) : [], String(b.action ?? ''))); } catch (e) { return send(res, 422, { error: (e as Error).message }); }
       }
-      const th = url.pathname.match(/^\/api\/threads\/([0-9a-f]{8})(\/build)?$/);
+      const th = url.pathname.match(/^\/api\/threads\/([0-9a-f]{8})(\/build|\/answer)?$/);
       if (th && req.method === 'GET' && !th[2]) return send(res, 200, await threadDetail(th[1]));
       if (th && req.method === 'POST') {
         const b = await body(req);
         try {
+          if (th[2] === '/answer') return send(res, 200, await answerThread(th[1], String(b.answer ?? ''), String(b.text ?? '')));
           if (th[2]) return send(res, 200, buildThread(th[1], String(b.instructions ?? '')));
           return send(res, 200, setThread(th[1], String(b.action ?? ''), String(b.note ?? '')));
         } catch (e) { return send(res, 422, { error: (e as Error).message }); }

@@ -110,6 +110,29 @@ check('…and is in the brief as such', briefContext(new Date().toISOString()).i
 const { setThreads } = await import('../src/threads.ts');
 check('several dropped at once', setThreads([old.id, 'nope'], 'drop').changed === 1 && row(old.id).status === 'dropped');
 
+// ---- Quick questions: ask instead of assuming ----
+const { answerThread, todaysBrief: tb } = await import('../src/threads.ts');
+const S3 = '33333333-cccc-4ccc-8ccc-000000000003';
+const turns3 = [{ at: new Date(Date.now() - 2 * hour).toISOString(), prompt: 'e', reply: '' }];
+const [q1, q2, q3] = applyReading({ project: P, cwd: repo, sessionId: S3, turns: turns3, known: [], threads: [
+  { match: '', title: 'Region fix on the store', status: 'open', done: 'Fixed the country list.', left: 'Publish it.', next: 'Publish', ask: 'Did you publish the region fix?', kind: 'work', first_turn: 1, last_turn: 1 },
+  { match: '', title: 'Reply to the client', status: 'open', done: '', left: 'Send the reply.', next: 'Send it', ask: 'Did you send the reply?', kind: 'work', first_turn: 1, last_turn: 1 },
+  { match: '', title: 'Console alarms', status: 'open', done: '', left: 'Set alarms.', next: 'Set them', ask: 'Did you set the alarms?', kind: 'work', first_turn: 1, last_turn: 1 }] });
+const view = (id: string) => listThreads().threads.find(t => t.id === id)!;
+check('a step only the developer can confirm becomes a question', view(q1).ask === 'Did you publish the region fix?');
+check('the brief is told not to assume it', briefContext(new Date().toISOString()).includes('UNCONFIRMED') && briefContext(new Date().toISOString()).includes('Did you publish the region fix?'));
+const y = await answerThread(q1, 'yes');
+check('"yes" marks it done and stops asking', y.status === 'done' && y.ask === null && row(q1).answer === 'yes' && y.set_by === 'you');
+const n = await answerThread(q2, 'no');
+check('"no" keeps it open and asks again in a few days', n.status === 'open' && n.ask === null && !!row(q2).ask_after && row(q2).ask_after > new Date().toISOString());
+db.prepare('update threads set ask_after = ? where id = ?').run(new Date(Date.now() - 1000).toISOString(), q2);
+check('…then asks again', view(q2).ask === 'Did you send the reply?');
+applyReading({ project: P, cwd: repo, sessionId: S3, turns: turns3, known: db.prepare('select * from threads').all() as any[], threads: [
+  { match: q2, title: 'Reply', status: 'open', done: '', left: 'Send the reply.', next: '', ask: 'Did you send the reply?', kind: 'work', first_turn: 1, last_turn: 1 }] });
+check("an older reading doesn't bring back a question they answered", row(q2).set_by === 'you' && row(q2).answer === 'no');
+setThread(q3, 'drop');
+check('a dropped thread asks nothing', row(q3).ask === '' && view(q3) === undefined);
+
 if (withClaude) {
   // A real reading: one session with three pieces of work (one put off), then another session that finishes one of them.
   db.exec('delete from threads'); clock = Date.now() - 30 * hour;
@@ -150,6 +173,20 @@ if (withClaude) {
   const last = db.prepare("select text, status, looked from chat_messages where chat_id = ? order by at desc limit 1").get(brief!.chat_id) as any;
   console.log(`   reply: ${last.text}  (${last.looked})`);
   check('in the brief chat, Claude acts on the list when asked', row(later.id).status === 'dropped' && row(later.id).set_by === 'you', `${later.title}: ${row(later.id).status}`);
+
+  // Their own words instead of yes or no: Haiku reads them and updates the thread.
+  const crash = all.find(t => /android|map|crash/i.test(t.title))!;
+  console.log(`   the reader asked about "${crash.title}": ${JSON.stringify(row(crash.id).ask)}`);
+  const other = await answerThread(crash.id, 'other', "I built the fallback map and sent the APK to two drivers, waiting to hear if it still crashes");
+  console.log(`   after "other": ${other.status} — left: ${other.left} — ask: ${JSON.stringify(row(crash.id).ask)}`);
+  check('"something else" in their words updates where it stands', other.status === 'open' && /driver|crash|hear|test/i.test(other.left + other.next) && row(crash.id).answer?.includes('fallback map'));
+  // Threads read before questions existed get them in one batch.
+  const { fillAsks } = await import('../src/threads.ts');
+  const legacy = addThread(P, 'Deploy the invoice page', 'Built and tested locally; deploy it to production.');
+  db.prepare('update threads set ask = null where id = ?').run(legacy.id);
+  const filled = await fillAsks(1);
+  console.log(`   filled ${filled}: ${JSON.stringify(row(legacy.id).ask)}`);
+  check('older threads get their question in a batch', filled >= 1 && row(legacy.id).ask !== null);
 }
 
 const failed = checks.filter(c => c.startsWith('FAIL')).length;

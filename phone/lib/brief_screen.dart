@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import 'inbox_screen.dart' show CaptureBar;
 import 'note_screen.dart' show ChatBubble;
 import 'store.dart';
-import 'threads_screen.dart' show ThreadRow, ThreadsScreen;
+import 'threads_screen.dart' show QuestionCard, ThreadRow, ThreadsScreen;
 
 class BriefScreen extends StatefulWidget {
   const BriefScreen({super.key, required this.store, required this.chatId});
@@ -18,7 +18,22 @@ class BriefScreen extends StatefulWidget {
 
 class _BriefScreenState extends State<BriefScreen> {
   String? _error;
+  bool _rewriting = false;
   final _scroll = ScrollController();
+
+  /// A new brief for today, written with your answers; it replaces this one.
+  Future<void> _rewrite() async {
+    final nav = Navigator.of(context), m = ScaffoldMessenger.of(context);
+    setState(() => _rewriting = true);
+    try {
+      final id = await widget.store.makeBrief(again: true);
+      if (id != null) nav.pushReplacement(MaterialPageRoute(builder: (_) => BriefScreen(store: widget.store, chatId: id)));
+    } catch (e) {
+      m.showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))));
+    } finally {
+      if (mounted) setState(() => _rewriting = false);
+    }
+  }
 
   @override
   void initState() {
@@ -48,8 +63,11 @@ class _BriefScreenState extends State<BriefScreen> {
           final brief = store.brief?['chat_id'] == widget.chatId ? store.brief : null;
           final picks = (brief?['picks'] as List? ?? const []).cast<Json>();
           final forgotten = brief?['forgotten'] as Json?;
-          final writing = msgs.isNotEmpty && msgs.last['status'] == 'writing';
           Json live(Json t) => store.threads.firstWhere((x) => x['id'] == t['id'], orElse: () => t);
+          final questions = (brief?['questions'] as List? ?? const []).cast<Json>();
+          // Answered since the brief was written: its picks may be out of date now.
+          final answered = questions.map(live).where((q) => q['answered_at'] != null && '${q['answered_at']}'.compareTo('${brief?['at']}') > 0).length;
+          final writing = msgs.isNotEmpty && msgs.last['status'] == 'writing';
           return Scaffold(
             appBar: AppBar(
               title: Text('${store.chats[widget.chatId]?['title'] ?? 'Morning brief'}'),
@@ -69,8 +87,30 @@ class _BriefScreenState extends State<BriefScreen> {
                   for (final (i, m) in msgs.indexed) ...[
                     ChatBubble(m: m),
                     // The picks right under the brief itself: tap one for where it stands, or to continue it.
-                    if (i == 0 && (picks.isNotEmpty || forgotten != null)) ...[
+                    if (i == 0 && (picks.isNotEmpty || forgotten != null || questions.isNotEmpty)) ...[
                       const SizedBox(height: 8),
+                      if (questions.isNotEmpty) ...[
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(4, 4, 4, 6),
+                          child: Text("Quick questions, so I don't guess", style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.primary)),
+                        ),
+                        for (final q in questions) QuestionCard(store: store, thread: live(q)),
+                        if (answered > 0)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: OutlinedButton.icon(
+                              icon: _rewriting ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.refresh),
+                              label: const Text("Update today's picks with my answers"),
+                              onPressed: _rewriting ? null : _rewrite,
+                            ),
+                          ),
+                        const SizedBox(height: 8),
+                      ],
+                      if (picks.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(4, 4, 4, 6),
+                          child: Text("Today's picks", style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.primary)),
+                        ),
                       for (final (n, t) in picks.indexed) ThreadRow(store: store, thread: live(t), number: n + 1),
                       if (forgotten != null) ...[
                         Padding(

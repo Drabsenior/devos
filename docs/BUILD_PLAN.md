@@ -402,3 +402,11 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   gives their exact number). A folder that isn't a git repo belongs to the linked folder it's in, else to the folder
   above generic ones (src, dist, server, spike folders). First real read: 100 sessions, $0.42 at API prices (97 read,
   3 not the developer's). Tested: `scripts/threads-test.ts` (21/21 without Claude; 25/25 with `--claude`).
+- **Quick questions instead of assuming** (asked 2026-12-20: "I already published the fix, but I haven't told you … have
+  a short questions list, yes or no, or I specify the detail"). When only the developer can know whether a thread's next
+  step happened (published, deployed, replied, set in a console, tested on a phone), the reader writes a yes/no question
+  worded so "yes" means finished; threads read before this got theirs in batches of 40 (Haiku): 128 of ~230 open.
+  Yes → done; Not yet → asked again in 3 days; Something else → their words, read by Haiku, update status, what's left,
+  the next step and maybe a follow-up question. The brief no longer picks an unconfirmed thread as if it weren't done:
+  it asks up to 5 questions first (shown as cards under it), and "Update today's picks with my answers" writes it again.
+  Questions are also on top of Threads and in a thread's detail. Tested: `threads-test.ts` 28/28; 37/37 with `--claude`.

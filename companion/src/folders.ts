@@ -148,22 +148,22 @@ export function projectFolders(): string {
 /** A real project of the developer's (not a sandbox copy): tasks there are held to stricter rules. */
 export const isReal = (project: string) => !existsSync(join(PROJECTS_DIR, project, '.git')) && worksHere(project) && !!linkedFolder(project);
 
-/** Secret files: never read or changed by the code chat or by tasks. */
+/** Secret files: the assessments (which run by themselves) never read them; with "Don't ask" off, a task asks first. */
 export const SECRET = /(^|\/)(\.env[^/]*|[^/]*\.env(\.[^/]*)?|.*\.(pem|key|p12|keystore|jks)|id_(rsa|ed25519)[^/]*|\.npmrc|\.netrc|credentials[^/]*|secrets?[^/]*|[^/]*(service-account|firebase-adminsdk)[^/]*\.json|google-services\.json)$/i;
 
 const DEVOS_DATA = realpathSync(DATA);
 /** A path as Claude writes it ("src/a.ts", "~/Code/app", "../api"), from a folder. */
 export const absPath = (from: string, path: string) => resolve(from, path.replace(/^~(?=\/|$)/, HOME));
 const any = (re: RegExp, s: string) => new RegExp(re.source, 'i').test(s);   // the Mac's disk ignores case: ~/library is ~/Library
-/** Why a read-only chat can't look at a path, or null when it can. It may look anywhere on the Mac, in every project
- *  (asked 2026-12-23: a chat about a frontend couldn't see its backend), except secrets, the places in the home folder
+/** Why an assessment (read-only, run by itself on text from the CRM) can't look at a path, or null when it can. It may
+ *  look anywhere on the Mac, in every project, except secrets, the places in the home folder
  *  that hold logins and settings, and folders where macOS asks on the Mac's screen first. `search`: a search from there
  *  down, so not the whole home folder either (it would walk into those). */
-export function closedToChat(from: string, path: string, search = false): string | null {
+export function closedToAssess(from: string, path: string, search = false): string | null {
   const why = (p: string): string | null => {
     if (SECRET.test(p)) return 'secrets (.env, keys) stay unread';
     if (p === DEVOS_DATA || p.startsWith(DEVOS_DATA + sep)) return "DevOS's own data (its token and keys) stays unread";
-    if (/^\/(Volumes|System\/Volumes)(\/|$)/i.test(p)) return 'other disks are not read from a chat';
+    if (/^\/(Volumes|System\/Volumes)(\/|$)/i.test(p)) return 'other disks are not read here';
     if (search && (p === '/' || (HOME + sep).startsWith(p + sep))) return "that's too wide to search: name a project's folder";
     if (!p.startsWith(HOME + sep)) return null;
     const top = p.slice(HOME.length + 1).split(sep)[0];

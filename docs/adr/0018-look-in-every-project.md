@@ -1,36 +1,34 @@
-# ADR 0018: Chats, assessments and builds can look in every project on the Mac
+# ADR 0018: Claude on the phone has the access Claude Code has at the Mac
 
 ## Status
-Proposed (2026-12-23). Widens the "Look in the code" fence (milestone 10) and the build rules of milestone 12. Follows ADR 0015 (work as at the Mac).
+Proposed (2026-12-23). Replaces the "Look in the code" fence (milestone 10) and the rules on secrets and pushing of milestone 12. Follows ADR 0015 (work as at the Mac).
 
 ## Context
-Working on a frontend from the phone, the developer was told Claude couldn't see their other projects. They had already asked for everything to work as at the Mac, and asked again: "I want access to everything." Two separate rules caused it, both reproduced on 2026-12-23 with two throwaway repos (`scripts/cross-project-test.ts`):
-- **Chats and activity assessments** refused every path outside the project's own folder (`codeGuard`). The answer: "I'm limited to reading this project's folder."
-- **Builds** could read other projects, but DevOS's rules told them "Stay inside this folder".
+Working on a frontend from the phone, the developer was told Claude couldn't see their other projects: "I want access to everything." A first version opened every project for reading but kept secrets and some folders closed. The answer to that: "give it all access the mac claude have."
 
-At the Mac, Claude Code has neither limit.
+What still differed from the Mac:
+- **Chats** could only read, through a fence (`codeGuard`): no `.env`, no changes, no commands but git's read ones, and nothing at all in a note with no code folder.
+- **Builds** were told to stay in their folder and never open secrets, and stopped to ask when a command named a `.env`.
 
 ## Decision
-1. **Chats and assessments may read anywhere on the Mac**, still read-only. They are told where each project's folder is, and may run git's read commands in another project (`git -C <folder> log`).
-2. **Some places stay closed to chats** (`closedToChat` in `folders.ts`), checked on the path as written and on where its links lead:
-   - secret files (`.env`, keys, service accounts), in every project;
-   - `~/Library`, hidden folders and the media folders in the home folder, where the Mac keeps logins and settings;
-   - DevOS's own data (the phone's token, the push key);
-   - `~/Desktop`, `~/Documents`, `~/Downloads` and other disks, where macOS asks on the Mac's screen and the companion would wait;
-   - a search over the whole home folder, which would walk into all of these.
-3. **Builds are told to look in other projects when it helps,** and get the same list of folders. Without it, a test build searched the whole home folder (43 s), which can also walk into `~/Desktop`. Their changes go in their own copy, to be reviewed and merged. They change another project only when the developer asks, and say so in the summary. Automatic runs may read other projects but never change them.
-4. **The chat's git commands only list and print.** With every repository in reach, forms that got through before are now refused: `git branch -D` or a new branch, moving or deleting a tag, `--output` (writes a file), and `git diff` of files in closed places.
-5. **Leaving a secret file out isn't touching it.** The Bash guard asked about `grep -v "\.env"` and `find … -not -name ".env*"`, which stopped a build on its way through a backend. Naming the file itself still counts.
+1. **A chat with "Full access" is Claude Code as at the Mac:** its own system prompt, the developer's settings, memory and CLAUDE.md, every tool, auto mode when "Don't ask" is on, in the project's own folder. It changes and runs things when asked, and leaves changes uncommitted unless told otherwise. The switch is on every note, and on by default where the project has code. Off is the quick answer from notes and the web, as before.
+2. **Secrets are used as at the Mac,** in chats, builds and continued sessions. A value is shown only when the developer asks for it. With "Don't ask" off, a build asks before opening one.
+3. **A push, deploy or publish waits for the developer.** Builds and sessions ask on the phone. A chat can't stop halfway, so the command is held, Claude asks in its reply, and the next message has to be a yes. The yes covers that push or deploy, once: not another branch, not `--force`. Runs nobody is watching never push or deploy.
+4. **With "Don't ask" off, looking never waits** (`onlyLooks`): ls, cat, grep, git log and the like run without a yes. Anything that could change something asks.
+5. **Chats and builds are told where each project's folder is.** Without the list, a test build searched the whole home folder (43 s).
+6. **Another project is changed only when the developer asks,** and irreversible steps on production data need their go-ahead in the conversation. These are instructions, as at the Mac, not locks.
+7. **Activity assessments keep the read-only fence** (every project, no secrets, no `~/Library`, no DevOS data). They run by themselves on text other people wrote in the CRM, so a sentence in an activity must not be able to run a command or read a key.
 
 ## Alternatives considered
-- **Only projects linked in DevOS:** rejected. It is the same limit with a longer list, and fails for the next folder that isn't linked.
-- **No closed places at all:** rejected for chats. The developer asked to see their projects; keys and logins aren't needed for that, and a read in `~/Desktop` can hang the chat.
-- **Let builds change any project freely:** rejected. Those changes would skip the review and merge on the phone. Asking for it is enough.
+- **Keep secrets closed to chats:** rejected by the developer, and at the Mac they aren't.
+- **Push without asking:** rejected. Asking before each push and deploy is the developer's own choice of 2026-12-22.
+- **Approval cards in chats, as builds have:** better than a yes in the next message, but a bigger change. Revisit if saying yes gets in the way.
+- **Full access for assessments too:** rejected, see 7.
 
 ## Consequences
-+ A question or a build that spans a frontend and its backend is answered from both.
-+ The answer shows what was read in other projects (`~/shop-api/src/server.js`).
-− One more list in the instructions (each project and its folder), so slightly more tokens per chat message and build.
-− A chat about one project can quote code from another.
-− A build that tries to print another project's `.env` still asks on the phone, as for its own.
-? Notes with no code folder still can't look in code. Revisit if that gets in the way too.
++ A question or a change that spans a frontend and its backend is done from one chat, on any note.
++ The reply lists what was changed, read and run.
+− A chat now edits the developer's own checkout. A bigger change is better as a build, on its own branch; the chat offers one.
+− What a chat reads, secrets included when asked, is stored in DevOS's database on the Mac and shown on the phone.
+− Each message costs more than a quick answer: Claude Code's own prompt, and the project's memory.
+? `~/Desktop`, `~/Documents` and `~/Downloads`: macOS may ask on the Mac's screen the first time, and the command waits.

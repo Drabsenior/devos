@@ -539,7 +539,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
 
   Map<String, String> get _headers => {'authorization': 'Bearer ${pairing!.token}', 'content-type': 'application/json'};
 
-  /// Git repositories on the Mac a project can be linked to, for "Look in the code" (read-only).
+  /// Git repositories on the Mac a project can be linked to, so Claude works there.
   Future<List<Json>> macFolders() async {
     final r = await http.get(Uri.parse('${pairing!.base}/api/folders'), headers: _headers).timeout(const Duration(seconds: 20));
     if (r.statusCode != 200) throw Exception('HTTP ${r.statusCode}');
@@ -547,7 +547,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// Link a project to a folder on the Mac (null unlinks). With [work], tasks may also work there (each on its own
-  /// branch); otherwise Claude only reads it. Never its secret files either way.
+  /// branch); chats with full access work in it either way.
   Future<void> linkFolder(String project, String? path, {bool work = false}) async {
     final j = await _post('/api/projects/${Uri.encodeComponent(project)}/folder', {'path': path, 'work': work});
     projectDetails = List<Json>.from((j['details'] ?? []) as List);
@@ -1440,7 +1440,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// Talk about a note (its conversation starts on first use); Claude's answer streams in.
-  /// [code]: Claude may read the note's project (read-only) to answer.
+  /// [code]: full access, Claude as at the Mac.
   Future<void> noteSay(String ideaId, String text, {bool code = false}) async {
     _applyChat(await _post('/api/ideas/$ideaId/say', {'text': text, 'code': code}));
     notifyListeners();

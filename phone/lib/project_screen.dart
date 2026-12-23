@@ -81,7 +81,7 @@ class ProjectScreen extends StatelessWidget {
               if (desc != null && desc.isNotEmpty) Padding(padding: const EdgeInsets.fromLTRB(4, 8, 4, 0), child: Text(desc, style: theme.textTheme.bodyMedium)),
               Padding(
                 padding: const EdgeInsets.fromLTRB(4, 6, 4, 0),
-                child: Text(works ? 'Your real project: each task works on its own branch. You merge on the phone; nothing is pushed.'
+                child: Text(works ? 'Your real project: each task works on its own branch. You merge on the phone; a push asks you first.'
                     : hasCode ? 'Code here: DevOS can run tasks in it.' : 'Notes only: DevOS never runs tasks in it.', style: theme.textTheme.bodySmall),
               ),
               if ((!hasCode || works) && project != general) _FolderRow(store: store, project: project, folder: folder, works: works),
@@ -129,7 +129,7 @@ class ProjectScreen extends StatelessWidget {
       );
 }
 
-/// The project's folder on the Mac, so "Look in the code" can read it (read-only, never secret files).
+/// The project's folder on the Mac, where its chats ("Full access") and tasks work.
 class _FolderRow extends StatelessWidget {
   const _FolderRow({required this.store, required this.project, required this.folder, required this.works});
   final Store store;
@@ -145,7 +145,7 @@ class _FolderRow extends StatelessWidget {
           title: const Text('Let tasks work in this project?'),
           content: Text('Tasks for $project will change code in $folder.\n\n'
               'Each task works in its own copy on its own branch; your checkout changes only when you tap Merge. '
-              'DevOS never pushes, deploys or reads .env files, and risky commands ask you first.'),
+              'It asks you before each push or deploy, and before risky commands.'),
           actions: [
             TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
             FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Let tasks work here')),
@@ -169,8 +169,8 @@ class _FolderRow extends StatelessWidget {
           leading: const Icon(Icons.folder_open),
           title: Text(folder ?? 'Link its folder on the Mac'),
           subtitle: Text(folder == null
-              ? 'Lets Claude read the code to answer ("is it built? deployed?"). Read-only, never .env or key files.'
-              : works ? 'Tasks work here, each on its own branch. Claude may read it from any project.' : 'Claude may read it from any project, with "Look in the code" on. Read-only.'),
+              ? 'Where Claude works for this project, as at the Mac.'
+              : works ? 'Tasks work here, each on its own branch. Claude may read it from any project.' : 'Chats with "Full access" work here; tasks don\'t yet.'),
           trailing: Text(folder == null ? 'Link' : 'Change', style: TextStyle(color: Theme.of(context).colorScheme.primary)),
           onTap: () => showModalBottomSheet(
             context: context,

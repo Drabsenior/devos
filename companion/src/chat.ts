@@ -5,10 +5,10 @@
 // By default Claude is called with nothing loaded (no tools, no codebase, no project files: measured 1.2-2.3 s to the
 // first words, against much longer for an agent), streamed to the phone as it writes. It knows the note, your
 // projects' one-line descriptions and the note's project's other open notes.
-// "Look in the code" (asked 2026-12-14): for a note in a project with code, Claude may read that project, and since
-// 2026-12-23 every other one on the Mac (ADR 0018), read-only: Read, Grep, Glob (never .env or key files) and git's
-// read commands, to answer "is X built? is it deployed?". Nothing can be changed or run. A reply, or a summary of the
-// conversation, can be added to the note.
+// "Full access" (2026-12-23, the developer: "give it all access the mac claude have", ADR 0018; until then "Look in the
+// code", read-only): the chat is Claude Code as at the Mac, with every tool, their settings and memory, auto mode, and
+// every project. It changes things when asked to in the chat. A push or deploy waits for a "yes" in the chat.
+// A reply, or a summary of the conversation, can be added to the note.
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { randomBytes } from 'node:crypto';
 import { CLAUDE_BIN, DATA, PROJECTS_DIR, agentEnv } from './config.ts';
@@ -21,7 +21,8 @@ import { GENERAL, createIdea, listIdeas, getIdea, linkChat, touchIdea, addToIdea
 import { projectsWithDescriptions } from './inbox.ts';
 import { getActivity } from './ingest.ts';
 import { geminiKey } from './voice.ts';
-import { absPath, closedToChat, linkedFolder, projectFolders, repoDir, SECRET } from './folders.ts';
+import { absPath, bypassOn, closedToAssess, linkedFolder, projectFolders, repoDir, SECRET } from './folders.ts';
+import { danger, OUTWARD } from './memory.ts';
 import { isBriefChat, briefSystem, briefTools } from './threads.ts';
 
 // Gemini 3.5 Flash: answered in about 3 s (2026-12-14). "gemini-flash-latest" timed out at 60 s the same day.
@@ -121,7 +122,9 @@ function recentActivity(): string {
   return lines.join('\n');
 }
 
-function system(project: string | null, ideaId: string | null = null, code = false, web = false, activityId: string | null = null) {
+/** `full`: the chat has the Mac's full access, working in `folder` (null: a note with no project folder). */
+type Full = { folder: string | null; started: boolean };
+function system(project: string | null, ideaId: string | null = null, full: Full | null = null, web = false, activityId: string | null = null) {
   const note = ideaId ? getIdea(ideaId) : undefined;
   const act = activityId ? getActivity(activityId) : undefined;
   const projects = projectsWithDescriptions().filter(p => p.name !== GENERAL)
@@ -140,23 +143,33 @@ How to answer:
   words, \`code\` for names and commands, "### " headings only in longer answers, fenced code blocks for code.
 - Be concrete and practical. Say plainly when something is a guess.
 - End with one good question only when it would help them decide.
-- You don't change code in this chat. When they ask you to implement, fix or build something, don't refuse or explain:
-  ${howToBuild(note, act)}${styleFor(project)}
+${full ? `- When they ask you to change, fix or run something here, do it. For a bigger piece of work, offer a build, which works
+  on its own branch: ${howToBuild(note, act)}` : `- You don't change code in this chat. When they ask you to implement, fix or build something, don't refuse or explain:
+  ${howToBuild(note, act)}`}${styleFor(project)}
 ${web ? `- When the answer depends on recent facts (news, new tools, releases, prices, current APIs), search the web first,
   then name your sources briefly at the end.` : ''}
-${code ? `You can read the code of "${project}" (your working folder) and of every other project on this Mac (folders below),
-read-only: Read, Grep, Glob, and git's read commands through Bash (log, show, status, branch incl. -r, tag, diff,
-ls-files; in another project: git -C <folder> log). When the answer lies in another project (the backend a frontend
-calls, how they solved it elsewhere), open that project and look; never say you can only see this one. Search one
-project's folder at a time. Only secrets (.env, keys) and the Mac's own settings folders are closed. Nothing else is
-allowed, and nothing can be changed. When they ask what is built, how something works or where it is, look before answering: search, read the few
-files that matter, and name them. For "is it deployed?", check git (is it on the main branch, pushed to origin, tagged)
-and any deploy config, say what that shows and how sure you are: the code alone can't prove what is live.` : `You can't see their code in this chat. If a question needs it, say so in one line: ${howToSeeCode(note)}`}
+${full ? `You are Claude Code on their Mac, with the same access as when they sit at it: every tool, their settings, memory and
+instructions, the web, and every project (folders below). ${full.folder ? 'Your working folder is this project\'s.' : 'This chat has no project folder: use full paths.'}
+- Look before answering: search, read the few files that matter, run what settles it, and name them. When the answer lies
+  in another project (the backend a frontend calls, how they solved it elsewhere), open it; never say you can't see it.
+  For "is it deployed?", check git, the deploy config and, the way their memory describes, the server.
+- Change files, or run what changes something, when they ask for it in this chat; then say what you changed. In their own
+  checkout, leave changes uncommitted unless they ask.
+- Use .env files and keys as at the Mac; show a secret's value only when they ask for it. Anything irreversible on
+  production data (deleting or bulk-changing real records, messaging or charging real customers, changing production
+  settings) needs their explicit go-ahead in this conversation first.
+- They can't answer a prompt while you write. When DevOS says something needs their go-ahead, ask for it in your reply and
+  stop there. Commands left running in the background end with your reply.
+- Search one project's folder at a time, not the whole home folder: in ~/Desktop, ~/Documents and ~/Downloads macOS may
+  ask on the Mac's screen first, and the command waits.${full.started ? `
+- This conversation is already under way: what your instructions say to do at the start of a conversation is done.` : `
+- Reminders your instructions have you bring up at the start of a conversation: one short line after the answer, at most
+  the three most pressing.`}` : `This is a quick chat: you can't see their code or use the Mac in it. If a question needs that, say so in one line: ${howToSeeCode(note)}`}
 Now: ${new Date().toLocaleString('en-GB', { dateStyle: 'full', timeStyle: 'short' })}.
 
 Their projects:
 ${projects || '(none listed yet)'}
-${code ? `\nWhere their code is:\n${projectFolders()}\n` : ''}${recent ? `\nWhat they've been doing lately (newest first):\n${recent}\n` : ''}${note ? `\nThis conversation is about their note in ${note.project === GENERAL ? 'no particular project' : `"${note.project}"`} (${note.status}, ${note.urgency ?? 'no urgency'}):
+${full ? `\nWhere their code is:\n${projectFolders()}\n` : ''}${recent ? `\nWhat they've been doing lately (newest first):\n${recent}\n` : ''}${note ? `\nThis conversation is about their note in ${note.project === GENERAL ? 'no particular project' : `"${note.project}"`} (${note.status}, ${note.urgency ?? 'no urgency'}):
 "${note.title}"
 ${note.text}` : ''}
 ${project && project !== GENERAL ? `\nOther open notes in "${project}":\n${notes || '(none)'}` : ''}${act ? activityContext(act) : ''}`;
@@ -183,9 +196,7 @@ export function howToBuild(note: ReturnType<typeof getIdea>, act: ReturnType<typ
 }
 
 export function howToSeeCode(note: ReturnType<typeof getIdea>): string {
-  if (note && (note.has_code || (note as any).can_read)) return 'they can turn on "Look in the code" just above the message box.';
-  if (note) return `"${note.project}" has no code folder linked on this Mac: they can link it on the project's page ("Link its folder"), then "Look in the code" appears above the message box.`;
-  return 'this chat has no project with code.';
+  return note ? 'they can turn on "Full access" just above the message box.' : 'this chat has no note to turn on "Full access" in.';
 }
 
 /** An activity's conversation: Claude starts from what was asked and what the assessment found, and the developer
@@ -236,7 +247,8 @@ export function say(cid: string | null, text: string, project: string | null = n
   return { chat: getChat(cid)!, messages: [you, reply] };
 }
 
-/** Code mode's fence: any project on the Mac, read-only, no secrets (closedToChat has what stays closed). */
+/** The assessments' fence (ingest.ts): any project on the Mac, read-only, no secrets (closedToAssess has what stays closed).
+ *  They run by themselves, on text other people wrote in the CRM. Chats don't use it: they have full access. */
 const SECRET_PATHSPECS = ['**/.env*', '**/*.env', '**/*.env.*', '**/*.pem', '**/*.key', '**/*.p12', '**/*.keystore', '**/*.jks', '**/id_rsa*', '**/id_ed25519*',
   '**/.npmrc', '**/.netrc', '**/credentials*', '**/secret*', '**/*service-account*.json', '**/*firebase-adminsdk*.json', '**/google-services.json']
   .map(g => `':(exclude,glob)${g}'`).join(' ');
@@ -251,20 +263,20 @@ function gitRead(c: string, root: string): { dir: string; cmd: string } | string
   const at = c.match(GIT_AT), dir = at ? absPath(root, at[1].replace(/^['"]|['"]$/g, '')) : root;
   const cmd = at ? `git ${c.slice(at[0].length)}` : c;
   if (!GIT_READ.test(cmd)) return only;
-  const why = closedToChat(root, dir); if (why) return why;
+  const why = closedToAssess(root, dir); if (why) return why;
   const words = (cmd.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? []).slice(2).map(w => w.replace(/['"]/g, ''));
   if (words.some(w => /^--(ou|no-ind|ext-|textc|conte)/.test(w))) return 'that option writes or opens other files';
   if (/^git (branch|tag)\b/.test(cmd) && (words.some(w => w.startsWith('-') && !LISTS.test(w))
     || (words.some(w => !w.startsWith('-')) && !words.some(w => /^(-[a-z]*l|--(list|contains|no-contains|merged|no-merged|points-at)\b)/.test(w))))) return 'branches and tags can only be listed';
   for (const w of words) if (/^(\/|~|\.\.(\/|$))/.test(w)) {
-    const no = /^~[^/]|[*?[{]/.test(w) ? 'name the file itself' : closedToChat(dir, w); if (no) return no;
+    const no = /^~[^/]|[*?[{]/.test(w) ? 'name the file itself' : closedToAssess(dir, w); if (no) return no;
   }
   return { dir, cmd };
 }
 export function codeGuard(root: string) {
   const secretIn = (cmd: string) => cmd.split(/\s+/).some(t => SECRET.test(t.replace(/^[^:]*:/, '').replace(/^['"]|['"]$/g, '')));
   return async (tool: string, input: Record<string, unknown>) => {
-    const no = (why: string) => ({ behavior: 'deny' as const, message: `Not allowed in this read-only chat: ${why}` });
+    const no = (why: string) => ({ behavior: 'deny' as const, message: `Not allowed in this read-only look: ${why}` });
     if (tool === 'Read' || tool === 'Grep' || tool === 'Glob') {
       let p = String((tool === 'Read' ? input.file_path : input.path) ?? '') || root;   // defaults to the project folder
       if (tool === 'Glob') {   // a pattern can name a folder of its own ("/Users/x/app/**/*.ts", "../api/*.js")
@@ -272,7 +284,7 @@ export function codeGuard(root: string) {
         if (/(^|\/)\.\.(\/|$)/.test(pattern.slice(folder.length))) return no('put the folder to search in path');
         if (folder) p = absPath(absPath(root, p), folder);
       }
-      const why = closedToChat(root, p, tool !== 'Read'); if (why) return no(why);
+      const why = closedToAssess(root, p, tool !== 'Read'); if (why) return no(why);
       if (tool !== 'Read' && SECRET.test(String(input.pattern ?? input.glob ?? ''))) return no('secrets (.env, keys) stay unread');
       // A search that shows matching lines could show a line from a secret file (found 2026-12-14: a search named
       // ".env" as containing the token). Lines are shown only from code files: a file type or a "*.ext" glob.
@@ -301,15 +313,61 @@ export function codeGuard(root: string) {
   };
 }
 
+/** A command that only looks (ls, cat, grep, git log…, and pipes of them). With "Don't ask" off, a chat runs it without
+ *  asking: it can't stop for an OK, and a read held until "yes" is no answer (found 2026-12-23). Anything unclear asks. */
+const LOOKS = [/^(ls|cat|head|tail|wc|grep|egrep|fgrep|pwd|echo|cd|cut|stat|du|which|true)\b/, /^rg\b(?!.*\s--(pre|hostname-bin))/, /^sort\b(?!.*\s-\w*o|.*\s--(ou|co))/,
+  /^sed -n (Q|[\d,]+p)( |$)/, /^find\b(?!.*\s-(exec|ok|delete|fprint|fls))/];
+export function onlyLooks(command: string, root: string): boolean {
+  if (/`|\$\(|<\(/.test(command)) return false;
+  // Quoted words out of the way, unless they could hide an option ("-delete") or are glued to one; sed's must only print.
+  let hides = false;
+  const bare = command.replace(/(^|.)("(?:[^"\\]|\\.)*"|'[^']*')/gs, (_, before: string, q: string) => {
+    if (/^.-(?!--)/.test(q) || (before && !/[\s=|;&(]/.test(before))) hides = true;
+    return `${before}Q`;
+  }).replace(/\s*\d?>\s*\/dev\/null|\s*2>&1/g, ' ').replace(/\\[()]/g, ' ');
+  if (hides || /["'\\${}<>]/.test(bare) || /(^|[^&])&([^&]|$)/.test(bare)) return false;
+  for (const m of command.matchAll(/\bsed\s+-n\s+(\S+)/g)) if (!/^(['"]?)[\d,$]+p\1$/.test(m[1])) return false;
+  return bare.split(/&&|\|\||[;|\n]/).map(p => p.trim().replace(/\s+/g, ' ')).filter(Boolean)
+    .every(p => LOOKS.some(r => r.test(p)) || (/^git\b/.test(p) && typeof gitRead(p, root) !== 'string'));
+}
+
+const EDITS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+const hostOf = (url: unknown) => { try { return new URL(String(url)).host; } catch { return String(url ?? ''); } };
+
+/** A chat can't stop halfway for a permission: what needs one is refused with "ask them", and runs, once, if the
+ *  developer's next message is a yes. Kept in memory; after a restart, or when Claude asked without trying first, a yes
+ *  covers the push or deploy its last reply named. */
+const held = new Map<string, Set<string>>();
+/** What a yes is about: the push or deploy itself. "git add … && git commit … && git push origin main 2>&1" and "git
+ *  push origin main" are the same one (found 2026-12-23: a yes was asked for twice); another branch or --force is not. */
+function outwardPart(command: string): string {
+  const parts = command.replace(/\s*\d?>\s*(&\d|\/dev\/null)/g, '').split(/&&|\|\||[;|\n]/).map(p => p.trim().replace(/\s+/g, ' ')).filter(p => OUTWARD.has(danger(p) ?? ''));
+  return parts.length ? parts.join(' && ') : command.trim();
+}
+const YES = /^\W*(yes|yeah|yep|yup|ok|okay|sure|go ahead|go for it|do it|please do|approved?|confirm(ed)?|run it|push it|deploy it)\b/i, NO = /\b(no|not|don'?t|never|wait|stop|hold on)\b/i;
+export function goAhead(chatId: string, message: string, lastReply = '') {
+  const agreed = YES.test(message) && !NO.test(message);
+  const yes = agreed ? held.get(chatId) ?? new Set<string>() : new Set<string>(), used = new Set<string>();
+  const named = agreed ? lastReply.replace(/\s+/g, ' ') : '';
+  held.delete(chatId);
+  return (tool: string, input: Record<string, unknown>, why: string) => {
+    const cmd = tool === 'Bash' ? outwardPart(String(input.command ?? '')) : '', key = `${tool} ${cmd || JSON.stringify(input)}`;
+    const asked = !!cmd && OUTWARD.has(danger(cmd) ?? '') && !used.has(key) && cmd.split(' && ').every(p => named.includes(p));
+    if (yes.delete(key) || asked) { used.add(key); return { behavior: 'allow' as const, updatedInput: input }; }
+    held.set(chatId, (held.get(chatId) ?? new Set()).add(key));
+    return { behavior: 'deny' as const, message: `DevOS: this needs the developer's go-ahead (${why}). Ask for it in your reply, naming exactly what you will run, and stop. When they say yes, run exactly the same ${tool === 'Bash' ? 'command' : 'call'} again.` };
+  };
+}
+
 async function answer(c: Chat, reply: Msg, code = false) {
-  // The sandbox copy, or the real folder the developer linked to this project (read-only here, same fence).
+  // The sandbox copy, or the real folder the developer linked to this project; with neither, no folder of its own.
   // An activity with a build not merged yet: the chat reads the build's own copy (its branch), so "is it built? tested?"
   // is answered from the changes, not from the main folder that doesn't have them yet (2026-12-17).
   const act = c.activity_id ? getActivity(c.activity_id) : undefined;
   const build = act?.task_id ? getTask(act.task_id) : undefined;
   const buildDir = build?.worktree && !['merged', 'discarded'].includes(build.status) && existsSync(build.worktree) ? build.worktree : null;
-  const root = code && c.project && c.project !== GENERAL
-    ? (buildDir ?? repoDir(c.project) ?? linkedFolder(c.project)) : null;
+  const folder = c.project && c.project !== GENERAL ? buildDir ?? repoDir(c.project) ?? linkedFolder(c.project) : null;
+  const root = code ? folder ?? PROJECTS_DIR : null;   // set: full access
   const looked = new Set<string>(); let doing = '';   // what it read, searched and checked, for the phone
   // "src/a.ts" in this project, "~/shop-api/src/b.ts" in another; "git log" in this one, "git -C ~/shop-api log" in another
   const shown = (w: string) => w.split(`git -C ${root} `).join('git ').split(' ')
@@ -317,7 +375,9 @@ async function answer(c: Chat, reply: Msg, code = false) {
   const past = messages(c.id).filter(m => m.id !== reply.id && m.status === 'done').slice(-HISTORY);
   const last = past.pop()!;
   const transcript = past.map(m => `${m.role === 'you' ? 'Developer' : 'You'}: ${m.text}`).join('\n\n');
-  const prompt = transcript ? `The chat so far:\n\n${transcript}\n\nDeveloper: ${last.text}` : last.text;
+  // Each reply is a new session: without this, what their instructions say to do at the start of one comes with every answer.
+  const underWay = root ? '(DevOS: this conversation is under way. No start-of-conversation reminders or checklists in this reply.)\n\n' : '';
+  const prompt = transcript ? `The chat so far:\n\n${transcript}\n\n${underWay}Developer: ${last.text}` : last.text;
   let text = ''; let lastSent = 0;
   const push = (force = false) => {   // a few updates a second is plenty for the phone
     if (!force && Date.now() - lastSent < 250) return;
@@ -331,29 +391,32 @@ async function answer(c: Chat, reply: Msg, code = false) {
   };
   try {
     let res: any = null;
-    // Claude Code lets reads inside the folder and read-only commands through without asking, so canUseTool alone never
-    // sees them: the same fence runs as a PreToolUse hook on every tool call (found 2026-12-14: a chained
-    // `git status; git log` ran unasked).
-    const guard = root ? codeGuard(root) : null;
-    const hook = async (input: any) => {
-      const tool = String(input.tool_name), i = (input.tool_input ?? {}) as Record<string, any>;
-      const r = await guard!(tool, i);
-      if (r.behavior === 'allow') {   // only what it was allowed to look at goes on the list shown with the answer
-        const where = String(i.file_path ?? i.pattern ?? i.command ?? i.path ?? '');
-        looked.add(tool === 'Read' || tool === 'Bash' ? shown(where) : `search: ${shown(where)}${i.path && i.path !== root ? ` in ${shown(i.path)}` : ''}`);
-      }
-      return r.behavior === 'allow'
-        ? { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'allow' as const, updatedInput: r.updatedInput } }
-        : { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const, permissionDecisionReason: r.message } };
+    // Full access: as at the Mac, except that a push, deploy or publish waits for the developer's "yes" (as builds ask on
+    // the phone), and so does anything Claude Code itself would stop to ask about.
+    const ask = goAhead(c.id, last.text, past.findLast(m => m.role === 'claude')?.text ?? '');
+    const pushHook = async (input: any) => {
+      const why = danger(String(input.tool_input?.command ?? '')); if (!why || !OUTWARD.has(why)) return {};
+      const r = ask('Bash', input.tool_input, `it ${why}`);
+      return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: r.behavior, ...(r.behavior === 'deny' ? { permissionDecisionReason: r.message } : {}) } };
     };
-    // Gemini, if they chose it (not for "Look in the code": that stays with Claude and its fence).
+    const seen = async (input: any) => {   // what it did, shown under the answer (only what ran)
+      const tool = String(input.tool_name), i = (input.tool_input ?? {}) as Record<string, any>, file = shown(String(i.file_path ?? i.notebook_path ?? ''));
+      if (tool === 'Read') looked.add(file);
+      else if (EDITS.has(tool)) looked.add(`changed: ${file}`);
+      else if (tool === 'Grep' || tool === 'Glob') looked.add(`search: ${shown(String(i.pattern ?? ''))}${i.path && i.path !== root ? ` in ${shown(String(i.path))}` : ''}`);
+      else if (tool === 'Bash') { const cmd = shown(String(i.command ?? '')).replace(/\s+/g, ' ').slice(0, 160); looked.add(/^git /.test(cmd) ? cmd : `ran: ${cmd}`); }
+      else if (tool === 'WebSearch') looked.add(`web: ${i.query ?? ''}`);
+      else if (tool === 'WebFetch') looked.add(`web: ${hostOf(i.url)}`);
+      return {};
+    };
+    // Gemini, if they chose it (not with full access: that is Claude Code).
     // If Gemini is busy or slow (it answered 503 "high demand", once after a full minute, on 2026-12-14), Claude answers.
     let by = 'claude';
     // The morning brief's chat (threads.ts): Claude with the developer's list, and tools to act on it; never Gemini.
     const brief = !root && isBriefChat(c.id);
     if (!root && !brief && engine() === 'gemini') {
       try {
-        const g = await geminiAnswer(system(c.project, c.idea_id, false, true), past, last,
+        const g = await geminiAnswer(system(c.project, c.idea_id, null, true), past, last,
           t => { text = t; push(); }, d => { doing = d; push(true); });
         text = g.text;
         update(reply.id, { text, status: 'done', cost_usd: null, engine: 'gemini', looked: g.sources.length ? JSON.stringify(g.sources.map(s => `web: ${s}`)) : null } as any);
@@ -369,13 +432,19 @@ async function answer(c: Chat, reply: Msg, code = false) {
       ? { behavior: 'allow' as const, updatedInput: input } : { behavior: 'deny' as const, message: 'Only web search is available in this chat.' };
     const BRIEF_TOOLS = ['mcp__threads__update_thread', 'mcp__threads__add_thread', 'mcp__threads__start_build'];
     const options = root
-      ? { tools: ['Read', 'Grep', 'Glob', 'Bash'], canUseTool: guard, hooks: { PreToolUse: [{ hooks: [hook] }] }, permissionMode: 'default', maxTurns: 24, cwd: root }
+      ? { settingSources: ['user', 'project', 'local'], permissionMode: bypassOn(c.project ?? GENERAL) ? 'auto' : 'default', cwd: root, maxTurns: 100,
+          disallowedTools: ['AskUserQuestion', 'EnterPlanMode'],   // it asks in its reply
+          hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [pushHook] }], PostToolUse: [{ hooks: [seen] }] },
+          canUseTool: async (tool: string, input: Record<string, unknown>) =>
+            ['Read', 'Grep', 'Glob', 'WebSearch', 'WebFetch'].includes(tool) || (tool === 'Bash' && onlyLooks(String(input.command ?? ''), root))
+              ? { behavior: 'allow' as const, updatedInput: input } : ask(tool, input, 'Claude Code would stop to ask here') }
       : brief
         // No built-in tools at all: only its own three, allowed by name (nothing else exists to ask about).
         ? { tools: [], mcpServers: { threads: briefTools() }, allowedTools: BRIEF_TOOLS, permissionMode: 'dontAsk', maxTurns: 12, cwd: DATA }
         : { tools: ['WebSearch', 'WebFetch'], canUseTool: webOnly, permissionMode: 'default', maxTurns: 8, cwd: DATA };
+    const instructions = system(c.project, c.idea_id, root ? { folder, started: past.length > 0 } : null, !root, c.activity_id ?? null);
     const choice = claudeChoice();   // the same Claude as builds and the Mac (claude.ts)
-    for await (const m of query({ prompt, options: { pathToClaudeCodeExecutable: CLAUDE_BIN, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}), systemPrompt: brief ? briefSystem() : system(c.project, c.idea_id, !!root, !root, c.activity_id ?? null),
+    for await (const m of query({ prompt, options: { pathToClaudeCodeExecutable: CLAUDE_BIN, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}), systemPrompt: brief ? briefSystem() : root ? { type: 'preset', preset: 'claude_code', append: instructions } : instructions,
       settingSources: [], persistSession: false, includePartialMessages: true, env: agentEnv(), ...options } as any })) {
       const ev = (m as any).event;
       if (m.type === 'stream_event' && ev?.type === 'content_block_delta' && ev.delta?.type === 'text_delta') { text += ev.delta.text; push(); }
@@ -392,12 +461,13 @@ async function answer(c: Chat, reply: Msg, code = false) {
       }
       if (m.type === 'assistant' && root) for (const b of (m as any).message?.content ?? []) {
         if (b.type !== 'tool_use') continue;
-        const i = b.input ?? {};
-        const where = String(i.file_path ?? i.pattern ?? i.command ?? i.path ?? '');
-        doing = b.name === 'Read' ? `Reading ${shown(where)}` : b.name === 'Bash' ? `Checking git: ${shown(where).replace(/^git /, '')}` : `Searching for ${shown(where)}`;
+        const i = b.input ?? {}, file = shown(String(i.file_path ?? i.notebook_path ?? ''));
+        doing = b.name === 'Read' ? `Reading ${file}` : EDITS.has(b.name) ? `Changing ${file}` : b.name === 'Bash' ? `Running: ${shown(String(i.command ?? '')).replace(/\s+/g, ' ').slice(0, 120)}`
+          : b.name === 'Grep' || b.name === 'Glob' ? `Searching for ${shown(String(i.pattern ?? ''))}` : b.name === 'WebSearch' ? `Searching the web: ${i.query ?? ''}`
+          : b.name === 'WebFetch' ? `Reading ${hostOf(i.url)}` : `Using ${String(b.name).replace(/^mcp__/, '').replace(/__/g, ': ')}`;
         push(true);
       }
-      if (m.type === 'result') res = m;
+      if (m.type === 'result') { res = m; if (root) break; }   // a command left in the background would keep the reply open
     }
     if (res?.is_error) throw new Error(String(res.result ?? res.subtype ?? 'error').slice(0, 300));
     text = String(res?.result ?? text).trim() || text;

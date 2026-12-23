@@ -34,10 +34,9 @@ class _NoteScreenState extends State<NoteScreen> {
   bool _asked = false;    // "Chat" was tapped: ask once the note exists
   bool _details = false;  // reminder and where it stands: one line until opened
   bool _fullText = false; // long notes show their first lines until opened
-  bool? _codeChoice;      // "Look in the code": on by default for notes in a project with code
+  bool? _codeChoice;      // "Full access": Claude as at the Mac. On by default for notes in a project with code
 
-  bool get _canCode => _idea?['can_read'] == true || _idea?['has_code'] == true;   // sandbox code, or a linked real folder (read-only)
-  bool get _code => _canCode && (_codeChoice ?? true);
+  bool get _code => _idea != null && (_codeChoice ?? (_idea?['can_read'] == true || _idea?['has_code'] == true));
   String? _loadedChat;
   final _scroll = ScrollController();
   int _lastCount = 0, _lastLen = 0, _lastSteps = 0;
@@ -301,16 +300,14 @@ class _NoteScreenState extends State<NoteScreen> {
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
               child: Row(children: [
-                if (_canCode) ...[
-                  FilterChip(
-                    avatar: const Icon(Icons.code, size: 18),
-                    label: const Text('Look in the code'),
-                    tooltip: 'Claude reads ${projectLabel(idea['project'])} (read-only) to answer: slower, more thorough',
-                    selected: _code,
-                    onSelected: (v) => setState(() => _codeChoice = v),
-                  ),
-                  const SizedBox(width: 8),
-                ],
+                FilterChip(
+                  avatar: const Icon(Icons.laptop_mac, size: 18),
+                  label: const Text('Full access'),
+                  tooltip: 'On: Claude works as at the Mac, in every project, and can change and run things. Off: a quick answer from your notes and the web.',
+                  selected: _code,
+                  onSelected: (v) => setState(() => _codeChoice = v),
+                ),
+                const SizedBox(width: 8),
                 Expanded(child: StyleLine(store: store, project: idea['project'] as String?, code: _code)),
               ]),
             ),
@@ -326,6 +323,7 @@ class _NoteScreenState extends State<NoteScreen> {
             // One box: Ask talks about it, Build does it (starts the build, or tells the one there is).
             SessionComposer(
               store: store,
+              full: _code,
               writing: writing,
               buildWorking: const ['running', 'waiting_approval', 'queued', 'paused_offline'].contains(store.tasks[idea['task_id']]?['status']),
               onAsk: (t) => store.noteSay(_ideaId!, t, code: _code),
@@ -338,7 +336,7 @@ class _NoteScreenState extends State<NoteScreen> {
           else if (idea != null)
             CaptureBar(
               store: store,
-              hint: writing ? 'Claude is writing…' : _code ? 'Ask about this, Claude can look in the code…' : 'Reply…',
+              hint: writing ? 'Claude is writing…' : _code ? 'Ask, or tell Claude what to do…' : 'Reply…',
               onText: (t) => store.noteSay(_ideaId!, t, code: _code),
               onVoice: (path) => store.sendRecording(path, toNote: _ideaId!, code: _code),
             ),
@@ -590,7 +588,6 @@ Future<String?> pickAutoList(BuildContext context) => showDialog<String>(
   ]),
 );
 
-/// "fees.js, rides.js · 2 searches · git": what a code-mode answer looked at.
 /// Who wrote a reply, as the line under it says.
 String _byLabel(String? engine) => switch (engine) {
       'gemini' => 'Gemini',
@@ -623,6 +620,7 @@ MarkdownStyleSheet replyStyle(ThemeData theme) {
   );
 }
 
+/// "Changed orders.js · Read server.js · 2 searches · ran 1 command": what Claude did for an answer.
 String _looked(Json m) {
   final raw = m['looked'];
   if (raw is! String || raw.isEmpty) return '';
@@ -632,15 +630,17 @@ String _looked(Json m) {
   } catch (_) {
     return '';
   }
-  final web = l.where((x) => x.startsWith('web: ')).map((x) => x.substring(5)).toList();
-  if (web.isNotEmpty) return 'Web: ${web.join(' · ')}';
-  final files = l.where((x) => !x.startsWith('search:') && !x.startsWith('git ')).map((x) => x.split('/').last).toSet().toList();
-  final searches = l.where((x) => x.startsWith('search:')).length;
-  final git = l.any((x) => x.startsWith('git '));
+  List<String> of(String kind) => l.where((x) => x.startsWith('$kind: ')).map((x) => x.substring(kind.length + 2)).toList();
+  String names(List<String> paths) => paths.map((x) => x.split('/').last).toSet().join(', ');
+  final changed = of('changed'), ran = of('ran').length, searches = of('search').length, web = of('web');
+  final read = l.where((x) => !x.startsWith('git ') && !RegExp(r'^(changed|ran|search|web|memory|marked|added|build started)\b.*?: ').hasMatch(x)).toList() + of('memory');
   return [
-    if (files.isNotEmpty) files.join(', '),
+    if (changed.isNotEmpty) 'Changed ${names(changed)}',
+    if (read.isNotEmpty) 'Read ${names(read)}',
     if (searches > 0) '$searches search${searches == 1 ? '' : 'es'}',
-    if (git) 'git history',
+    if (ran > 0) 'ran $ran command${ran == 1 ? '' : 's'}',
+    if (l.any((x) => x.startsWith('git '))) 'git history',
+    if (web.isNotEmpty) 'Web: ${web.join(' · ')}',
   ].join(' · ');
 }
 
@@ -697,7 +697,7 @@ class ChatBubble extends StatelessWidget {
               child: Text(
                 [
                   _byLabel(m['engine'] as String?),
-                  if (_looked(m).isNotEmpty) _looked(m).startsWith('Web:') ? _looked(m) : 'Looked in the code: ${_looked(m)}',
+                  if (_looked(m).isNotEmpty) _looked(m),
                 ].where((s) => s.isNotEmpty).join(' · '),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
@@ -864,7 +864,7 @@ class _ChatPrefsSheetState extends State<ChatPrefsSheet> {
           Text(
             gemini
                 ? '${p['gemini_model'] ?? 'Gemini'}${p['gemini_search'] == true ? ', with Google Search' : ', without web search (your Gemini key was refused Google Search)'}. '
-                    'If Gemini is busy, Claude answers instead. "Look in the code" always uses Claude.'
+                    'If Gemini is busy, Claude answers instead. "Full access" always uses Claude.'
                 : 'Searches the web when a question needs recent facts.',
             style: theme.textTheme.bodySmall,
           ),

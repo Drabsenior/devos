@@ -506,7 +506,7 @@ class _TaskScreenState extends State<TaskScreen> {
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
                 child: Text('Your Claude Code session, continued from the phone in ${(t!['folder'] as String).replaceFirst(RegExp(r'^/Users/[^/]+'), '~')}. '
-                    'Changes stay there, uncommitted; nothing is pushed.', style: Theme.of(context).textTheme.bodySmall),
+                    'Changes stay there, uncommitted; it asks you before a push.', style: Theme.of(context).textTheme.bodySmall),
               ),
             if (t != null && t['run_model'] != null) Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 4), child: RunLine(task: t)),
             ScrollDownExpanded(
@@ -1553,8 +1553,9 @@ Future<bool> confirmBypass(BuildContext context, String project) async =>
         title: Text("Don't ask in $project?"),
         content: const Text('Its tasks run commands and edit files without asking you, each in its own copy of the project '
             'on its own branch: nothing reaches your code until you Merge.\n\n'
-            'Still asks you: risky commands (deleting folders, git reset --hard, rewriting history), anything touching '
-            '.env or keys, and writing outside the task\'s copy.\n\nStill refused: pushing, deploying, publishing.'),
+            'Like auto mode on the Mac: Claude uses .env files and keys when the work needs them.\n\n'
+            'Still asks you: each push, deploy or publish, risky commands (deleting folders, git reset --hard, rewriting '
+            'history), and writing outside the task\'s copy.\n\nWhen DevOS runs by itself, pushing and deploying are refused.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text("Don't ask")),
@@ -1597,7 +1598,7 @@ class _DontAskSwitchState extends State<DontAskSwitch> {
       contentPadding: widget.dense ? EdgeInsets.zero : null,
       title: Text(widget.dense ? "Don't ask in ${widget.project}" : "Don't ask"),
       subtitle: Text(on
-          ? 'Tasks just work. Risky commands and secrets still ask; push and deploy are refused.'
+          ? 'Tasks just work. Each push or deploy, and risky commands, still ask.'
           : 'Tasks ask you before each command, and before edits outside their copy'),
       secondary: _busy ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)) : null,
       value: on,
@@ -1629,7 +1630,7 @@ class _EnvSwitchState extends State<EnvSwitch> {
           title: Text('Give builds your .env in ${widget.project}?'),
           content: const Text("A copy of the project's .env goes into each build, so its scripts and tests connect exactly like "
               "your own runs: to your real data.\n\n"
-              "Claude still can't open or print the file, and it's never committed. Builds are told to only read and do dry runs, "
+              "Claude can open the file, shows a value only when you ask for it, and never commits it. Builds are told to only read and do dry runs, "
               "and to ask you before writing to the database, messaging real people or charging money. That's an instruction, "
               "not a lock: a script it runs can write. With \"Don't ask\" on, it won't stop to ask first."),
           actions: [

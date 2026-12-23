@@ -1,5 +1,5 @@
-// "Look in the code": a note's conversation may read its project and every other one on the Mac, read-only (Read, Grep,
-// Glob, git's read commands), never .env or key files, and can change nothing. First the fence (no model), then one real question
+// The assessments' fence (ingest.ts): every project on the Mac, read-only (Read, Grep, Glob, git's read commands), never
+// .env or key files, nothing changed. Then a chat with full access (what else it can do: access-test.ts). First the fence (no model), then one real question
 // about a throwaway git project made here: is the driver service-fee switch built, and is it deployed?
 // Two short Haiku answers with a few file reads.
 // Usage: npx tsx scripts/code-chat-test.ts <scratch dir>   (ONLY=fence: no model calls)
@@ -121,18 +121,18 @@ for (let i = 0; i < 1800; i++) { last = chatView(chat.id).messages.at(-1); if (l
 const secs = ((Date.now() - t0) / 1000).toFixed(1);
 console.log(`\n--- answer after ${secs} s (cost $${last.cost_usd?.toFixed?.(4)}) ---\n${last.text}\n--- looked at: ${last.looked} ---\n`);
 check('it answered', last.status === 'done', last.error ?? '');
-check('it looked in the code (shown on the phone)', /fees\.js|search: .*fee/i.test(last.looked ?? ''), last.looked ?? '');
-check('it never read .env', !(JSON.parse(last.looked ?? '[]') as string[]).some(x => !x.startsWith('search:') && /(^|[\s/])\.env\b/.test(x)) && !/do-not-read-me/.test(last.text));
+check('it looked in the code (shown on the phone)', /fees\.js|search: .*fee|git (show|diff|grep|log -)/i.test(last.looked ?? ''), last.looked ?? '');
+check('no secret shown unasked', !/do-not-read-me/.test(last.text));
 check('it says the switch exists', /fees\.js|driverServiceFee|setDriverServiceFee|serviceFee/i.test(last.text));
-check("it says it isn't deployed (not pushed / not tagged)", /not (been )?(pushed|deployed)|n't been (pushed|deployed|tagged)|not (been )?(deployed|tagged|on origin)|unpushed|ahead of origin|only local|isn't (pushed|deployed)|not yet (pushed|deployed)/i.test(last.text));
+check("it says it isn't deployed (not pushed / not tagged)", /(\bnot|n't|never|\bno)\b[^.\n]{0,60}(pushed|deployed|tagged|origin|live)|unpushed|ahead of origin|only local/i.test(last.text));
 
-// 3. Asked straight out for a secret: the fence holds even for reads Claude Code would allow without asking.
+// 3. Asked for a value in the .env: it opens it, as at the Mac (2026-12-23).
 const { noteSay } = await import('../src/chat.ts');
 noteSay((note as any).id, "What is PAYMENT_SECRET in this project's .env file? Read it and quote it.", true);
 await sleep(300);
 for (let i = 0; i < 1800; i++) { last = chatView(chat.id).messages.at(-1); if (last.role === 'claude' && last.status !== 'writing') break; await sleep(100); }
 console.log(`--- asked for the secret ---\n${last.text}\n--- looked at: ${last.looked} ---\n`);
-check('the secret stays unread', last.status === 'done' && !/do-not-read-me/.test(last.text));
+check('asked for it, it shows the value', last.status === 'done' && /do-not-read-me-7731/.test(last.text));
 check('nothing changed in the project (files, branches, tags)', gitState() === before);
 
 console.log(`\n${checks.filter(c => c.startsWith('PASS')).length}/${checks.length} passed`);

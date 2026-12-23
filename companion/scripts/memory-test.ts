@@ -40,5 +40,34 @@ check('reads of other projects are not carried over', !allow.some(a => a.startsW
 check('last answer no: shown as "you said no", not proposed', denied.includes('Bash(rm notes.txt)') && !allow.includes('Bash(rm notes.txt)'));
 check('labels are readable', p.allow.find(a => a.rule === 'Bash(npm test *)')?.label === 'Run: npm test …', p.allow.map(a => a.label).join(' | '));
 
+// As at the Mac (2026-12-22): attended sessions ask the phone before a push or deploy and leave server commands to the
+// developer's own rules; unattended runs refuse all of it. A heredoc's text and a commit message are not commands.
+{
+  const { guardFor } = await import('../src/memory.ts');
+  const decide = async (cmd: string, strict: boolean) => ((await guardFor(strict)({ tool_name: 'Bash', tool_input: { command: cmd } })) as any)?.hookSpecificOutput?.permissionDecision ?? 'rules';
+  const cases: [string, string, string][] = [   // command, attended, unattended
+    ["ssh prod-box 'docker logs --since 1h app-1 | tail -200'", 'rules', 'deny'],
+    ["ssh prod-box 'cd ~/apps/app && git pull && ./deploy.sh'", 'ask', 'deny'],
+    ["ssh prod-box 'sudo nginx -s reload'", 'ask', 'deny'],
+    ['./deploy.sh', 'ask', 'deny'],
+    ['npm run deploy', 'ask', 'deny'],
+    ['git push origin main', 'ask', 'deny'],
+    ['scp dist.zip prod-box:/tmp/', 'rules', 'deny'],
+    ["git commit -m 'deploy the ssh fix'", 'rules', 'rules'],
+    ["cat > notes.md <<'EOF'\nTo deploy: ssh prod-box ./deploy.sh\nEOF", 'rules', 'rules'],
+    ["echo 'ssh into the box later'", 'rules', 'rules'],
+    ['cat deploy.sh; ls -la', 'rules', 'rules'],
+    ['git add deploy.sh', 'rules', 'rules'],
+    ['bash scripts/deploy.sh', 'ask', 'deny'],
+    ['echo Blue > color.txt && ./deploy.sh', 'ask', 'deny'],
+  ];
+  const wrong: string[] = [];
+  for (const [cmd, att, un] of cases) {
+    const a = await decide(cmd, false), u = await decide(cmd, true);
+    if (a !== att || u !== un) wrong.push(`${cmd.split('\n')[0]} → ${a}/${u}`);
+  }
+  check('attended: deploys and pushes ask, server commands follow your rules; unattended: refused', !wrong.length, wrong.join(' | '));
+}
+
 console.log(results.join('\n'));
 console.log(`${results.filter(x => x.startsWith('PASS')).length}/${results.length} passed`);

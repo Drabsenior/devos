@@ -14,7 +14,7 @@ import { emit } from './events.ts';
 import { currentBranch, snapshot } from './review.ts';
 import { canReachApi, looksOffline } from './net.ts';
 import { setBusy, setOnline, asleepMsSince } from './power.ts';
-import { guardFor, remember, suggestedRules, label, danger, withoutExclusions, OUTWARD } from './memory.ts';
+import { guardFor, remember, suggestedRules, label, danger, withoutExclusions, OUTWARD, REMOTE_WHY } from './memory.ts';
 import { onRateLimitEvent, addTaskTokens } from './usage.ts';
 import { repoDir, isReal, projectFolders, workingProjects, SECRET, PROTECTED, bypassOn, envOn } from './folders.ts';
 import { sessionActivity, liveSessions } from './live.ts';
@@ -182,10 +182,18 @@ usage allowance resets). Rules for this run:
 - Finish the task properly, with tests where the project has them. If you can't finish all of it, stop and say plainly
   at the end what is done, what is not, and why. Never present unfinished work as finished.`;
 
-const FROM_PHONE = `The developer is continuing this session from their phone, through DevOS, while away from the Mac.
-You work in the same folder as before, on the developer's own checkout. Rules for this part:
-- Never push, deploy, release or publish, and don't run commands on other machines. DevOS refuses those.
-- Never read, copy or change .env files, keys or other secrets.
+// As at the Mac (2026-12-22, the developer's decision): a session from the phone may push, deploy and use their servers
+// when asked. DevOS asks the phone before each push or deploy; only unattended runs (UNATTENDED) never do them.
+const AS_AT_THE_MAC = `- Work as you would at the Mac, with the same tools and access. When the developer asks, you may push, deploy, read
+  server logs and run commands on their servers, the way the project's memory and instructions describe (its deploy path,
+  its servers). DevOS asks the developer on the phone before each push or deploy. Anything irreversible on production
+  data (deleting or bulk-changing real records, messaging or charging real customers, changing production settings)
+  needs their explicit go-ahead in this conversation first.`;
+
+const FROM_PHONE = `The developer is working with you from their phone, through DevOS, while away from the Mac. You work in
+their own checkout of the project, as at the Mac. Rules for this part:
+${AS_AT_THE_MAC}
+- Use the project's .env, keys and config files as at the Mac; show a secret's value only when the developer asks for it.
 - Don't commit, switch branches, stash, reset or discard changes unless the developer asks: leave the work in place for them.
 - Keep replies short: they read them on a phone.`;
 
@@ -299,9 +307,9 @@ export function showsSecret(command: string): boolean {
 
 export const REAL = `This is the developer's real project. You work in your own git worktree on the branch shown by git; the
 developer reviews and merges it from their phone. Rules:
-- Never push, deploy, release or publish, and don't run commands on other machines. DevOS refuses those.
-- Never read, copy or change .env files, keys or other secrets. Untracked files such as .env and node_modules are not in
-  this copy: if a step needs secrets, skip it and say so; if dependencies are missing, install them.
+${AS_AT_THE_MAC} Deploy what has been reviewed and merged, not this unmerged branch, unless the developer says so.
+- Use .env files, keys and config as at the Mac; show a secret's value only when the developer asks for it. Untracked
+  files such as .env are not in this copy: the developer's own checkout has them. If dependencies are missing, install them.
 - Look anywhere on this Mac that helps, as the developer's own sessions do: their other projects (their folders
   are listed below), such as the backend this frontend calls. Never say you can't see another project: open it.
   Your changes go in this folder, where they're reviewed and merged. Change another project, or the developer's own
@@ -310,11 +318,10 @@ developer reviews and merges it from their phone. Rules:
 - Commit nothing yourself unless asked: DevOS commits your changes on this branch when you finish.`;
 
 /** The same rules when the developer gave builds their .env ("Builds get your .env"). */
-export const REAL_WITH_ENV = REAL.replace(/- Never read, copy or change \.env files[\s\S]*?if dependencies are missing, install them\./,
+export const REAL_WITH_ENV = REAL.replace(/- Use \.env files, keys and config[\s\S]*?If dependencies are missing, install them\./,
 `- A copy of the project's .env and its untracked config (google-services.json, GoogleService-Info.plist,
   local.properties…) is in this folder, as in the developer's own checkout: build, run the app, scripts and tests
-  normally. Use those files freely (build with them, copy them where a tool expects them), but never print, search or
-  show their contents, and don't change them.
+  normally. Use those files and any keys as at the Mac; show a secret's value only when the developer asks for it.
 - Test the way the developer does on the Mac: run the tests, start the app or API, and use the test accounts,
   credentials and approach your memory and the project's instructions (CLAUDE.md, CLAUDE.local.md) describe. Creating
   test data with those accounts is fine. It is the developer's real data, so anything irreversible (deleting or
@@ -322,13 +329,14 @@ export const REAL_WITH_ENV = REAL.replace(/- Never read, copy or change \.env fi
   explicit go-ahead in this conversation first, as it would at the Mac.
 - If dependencies are missing, install them.`);
 
-/** Tasks never read or change secret files: refused before they run (the Bash guard asks about them instead). */
+/** With "Don't ask" off, opening or changing a secret file asks on the phone first. With it on, nothing here: Claude opens
+ *  them as at the Mac (2026-12-23, the developer: "give it all access the mac claude have", ADR 0018). */
 export const secretGuard = async (input: any) => {
   const i = input?.tool_input ?? {};
   const paths = [i.file_path, i.notebook_path, i.path, i.pattern, i.glob].filter(Boolean).map(String);
   if (!paths.some(p => SECRET.test(p))) return {};
-  return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const,
-    permissionDecisionReason: 'DevOS guard: secrets (.env, keys) stay unread. If the task needs them, say so in your summary.' } };
+  return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'ask' as const,
+    permissionDecisionReason: 'DevOS guard: this opens a secrets file (.env, keys), so it asks you.' } };
 };
 
 async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = false, fork = false) {
@@ -363,9 +371,9 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   // (user, project, local: permission rules, hooks, auto-mode rules), and the model and effort the Mac uses unless the
   // phone picked others. "Don't ask" is Claude Code's auto mode, as at the Mac: its classifier approves or refuses each
   // action and asks the phone only when it can't decide. DevOS's own hooks still run first and win: pushing, deploying
-  // and publishing are refused (real projects, unattended runs), secrets stay unread and unshown.
-  const choice = claudeChoice(); const strict = unattended || real || !!task.folder; const dontAskOn = bypassOn(task.project);
-  const bashGuard = dontAskOn ? hardGuard(strict, withEnv) : withEnv ? envGuard(guardFor(strict)) : guardFor(strict);
+  // and publishing ask the phone (and are refused in unattended runs). Everything else is as at the Mac, secrets included.
+  const choice = claudeChoice(); const strict = unattended; const dontAskOn = bypassOn(task.project);
+  const bashGuard = dontAskOn ? hardGuard(strict) : withEnv ? envGuard(guardFor(strict)) : guardFor(strict);
   const q = query({ prompt, options: {
     systemPrompt: { type: 'preset' as const, preset: 'claude_code' as const, ...(append ? { append } : {}) },
     cwd: dir, pathToClaudeCodeExecutable: CLAUDE_BIN, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}), env: agentEnv(),
@@ -375,7 +383,7 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
     allowedTools: [...JSON.parse(getTask(task.id)!.allowed_rules ?? '[]'), `Edit(/${dir}/**)`],
     hooks: { PreToolUse: [
       { matcher: 'Bash', hooks: [bashGuard] },
-      { matcher: 'Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Glob', hooks: [secretGuard] }] },
+      ...(dontAskOn ? [] : [{ matcher: 'Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Glob', hooks: [secretGuard] }])] },
     canUseTool: (tool, input, o) => askPhone(task.id, tool, input, o) } });
   const l: Live = { q, lastEventAt: Date.now(), stuck: false, stopRequested: false, turnOpen: true, bg: [] };
   live.set(task.id, l); refreshBusy();
@@ -498,13 +506,12 @@ const envGuard = (guard: (input: any) => Promise<any>) => async (input: any) => 
   return guard(input);
 };
 
-/** The Bash guard when "Don't ask" is on: auto mode decides like at the Mac; DevOS only refuses reaching beyond the Mac
- *  (push, deploy, publish) where it must, and asks before showing or (without the .env given to builds) touching secrets. */
-export const hardGuard = (strict: boolean, withEnv: boolean) => async (input: any) => {
+/** The Bash guard when "Don't ask" is on: auto mode decides like at the Mac, secrets included. DevOS only asks before a
+ *  push, deploy or publish, and refuses them (and commands on other machines) when nobody is watching (`strict`). */
+export const hardGuard = (strict: boolean) => async (input: any) => {
   const cmd = String(input?.tool_input?.command ?? ''); const why = danger(cmd);
   if (!why) return {};
-  if (why === SECRET_WHY) return withEnv && !showsSecret(cmd) ? {} : guardFor(strict)(input);
-  return OUTWARD.has(why) ? guardFor(strict)(input) : {};
+  return OUTWARD.has(why) || why === REMOTE_WHY ? guardFor(strict)(input) : {};
 };
 
 function askPhone(taskId: string, tool: string, input: Record<string, unknown>,

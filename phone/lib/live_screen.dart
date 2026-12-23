@@ -223,7 +223,7 @@ class _LiveSessionScreenState extends State<LiveSessionScreen> {
                   ? 'It\'s busy at the Mac. You can continue it here once it stops.'
                   : s['running'] == true && s['status'] == 'waiting'
                   ? 'Waiting at the Mac. Continue here and a copy carries on in ${s['folder'] ?? 'its folder'}; the terminal stays as it was.'
-                  : 'Continue here: a copy carries on in ${s['folder'] ?? 'its folder'}. Risky steps ask you; nothing is pushed.',
+                  : 'Continue here: a copy carries on in ${s['folder'] ?? 'its folder'}. Risky steps and pushes ask you.',
               style: theme.textTheme.bodySmall,
             ),
           ),

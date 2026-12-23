@@ -30,9 +30,20 @@ const DEPLOY = new RegExp([
   String.raw`\bgcloud\b[^|;&]*\b(deploy|submit)\b`, String.raw`\baws\b[^|;&]*\b(deploy|s3\s+(cp|sync)|update-function-code)\b`, String.raw`\bheroku\b`,
   String.raw`\bkubectl\s+(apply|create|delete|rollout|set|scale)\b`, String.raw`\bhelm\s+(install|upgrade|uninstall)\b`, String.raw`\bterraform\s+(apply|destroy)\b`,
   String.raw`\bdocker\s+(push|compose\s+push)\b`, String.raw`\beas\s+(submit|update|build)\b`, String.raw`\bfastlane\b`, String.raw`\bflutter\s+pub\s+publish\b`,
-  String.raw`\bgh\s+(pr|release|repo)\s+(create|merge|edit|delete)\b`, String.raw`\b(ssh|scp|sftp)\s`, String.raw`\brsync\b[^|;&]*\S+:`,
+  String.raw`\bgh\s+(pr|release|repo)\s+(create|merge|edit|delete)\b`,
+  // The project's own deploy scripts and commands (2026-12-22: taxi-pay-server deploys with ./deploy.sh on its server).
+  // …when run (at the start, after ; & | ( or a newline, or by sh/bash/sudo), not when read or named (2026-12-22: `cat deploy.sh` asked).
+  String.raw`(^|[;&|(\n'"]\s*|\b(sudo|sh|bash|zsh|exec|time)\s+)(\.?\.?\/|[\w.~-]+\/)*[\w.-]*(deploy|run-prod|release)[\w.-]*\.sh\b`, String.raw`\b(npm|yarn|pnpm|bun)\s+(run\s+)?(deploy|release)\b`,
+  String.raw`\bmake\s+(deploy|release)\b`,
 ].join('|'));
+// Running commands on another machine: logs and checks are fine at the Mac's rules; changing what a server runs is a deploy.
+// Only where it is the command (start, after ; & | ( or a newline, or after sudo/time/timeout), not words in a message.
+const REMOTE = /(^|[;&|(\n]\s*|\b(sudo|exec|time|timeout\s+\S+)\s+)((ssh|scp|sftp)(\s|$)|rsync\b[^|;&]*\S+:)/;
+const REMOTE_CHANGE = /\b(docker(-compose)?\s+(compose\s+)?(up|down|build|restart|stop|start|rm|run|kill|pull)|pm2\s+(restart|reload|start|stop|delete)|systemctl\s+(restart|stop|start|reload|enable|disable)|service\s+\S+\s+(restart|stop|start|reload)|nginx\s+-s|git\s+(pull|checkout|reset|merge|switch)|npm\s+(i|install|ci)\b|deploy|run-prod|release)/;
 export const OUTWARD = new Set(['pushes to a remote', 'publishes a package', 'deploys or releases something']);
+export const REMOTE_WHY = 'runs commands on another machine';
+/** A heredoc's body is text, not commands (2026-12-19: writing a file that mentions ssh was refused as a deploy). */
+const withoutHeredocs = (c: string) => c.replace(/<<-?\s*['"]?(\w+)['"]?[^\n]*\n[\s\S]*?\n\s*\1\s*(?=\n|$)/g, '<<heredoc');
 
 const DANGER: [RegExp, string][] = [
   [/--amend\b/, 'rewrites a commit'],
@@ -55,8 +66,11 @@ const LEFT_OUT = new RegExp(String.raw`(\bgrep\s+-(?=[a-zA-Z]*v)[a-dg-zA-Z]+\s+|
 export const withoutExclusions = (command: string) => command.replace(LEFT_OUT, '$1');
 
 /** Why a command is risky, or null. */
-export function danger(command: string): string | null {
+export function danger(full: string): string | null {
+  const command = withoutHeredocs(full);
+  if (REMOTE.test(command) && REMOTE_CHANGE.test(command)) return 'deploys or releases something';
   for (const [re, why] of DANGER) if (re.test(command)) return why;
+  if (REMOTE.test(command)) return REMOTE_WHY;
   if (withoutExclusions(command).split(/[\s<>|;&()=]+/).some(t => SECRET.test(t.replace(/^['"]|['"]$/g, '')))) return 'touches a secrets file (.env, keys)';
   return null;
 }
@@ -66,8 +80,9 @@ export function danger(command: string): string | null {
 export const guardFor = (strict: boolean) => async (input: any) => {
   const why = input?.tool_name === 'Bash' ? danger(String(input?.tool_input?.command ?? '')) : null;
   if (!why) return {};
-  if (strict && OUTWARD.has(why)) return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const,
-    permissionDecisionReason: `DevOS guard: this ${why}. DevOS never pushes, deploys or publishes here: leave it for the developer and say so in your summary.` } };
+  if (strict && (OUTWARD.has(why) || why === REMOTE_WHY)) return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const,
+    permissionDecisionReason: `DevOS guard: this ${why}. Nobody is watching this automatic run, so DevOS never pushes, deploys, publishes or runs commands on other machines in it: leave it for the developer and say so in your summary.` } };
+  if (why === REMOTE_WHY) return {};   // as at the Mac: the developer's permission rules (or auto mode) decide
   return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'ask' as const,
     permissionDecisionReason: `DevOS guard: this ${why}, so it always asks you.` } };
 };

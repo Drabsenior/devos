@@ -173,10 +173,11 @@ class _BuildBlockState extends State<_BuildBlock> {
   }
 }
 
-/// The one box: Ask (talk; Claude reads the code, changes nothing) or Build (the build does it).
+/// The one box: Ask (talk; with full access Claude also does things, in the project's folder) or Build (the build does it).
 class SessionComposer extends StatefulWidget {
-  const SessionComposer({super.key, required this.store, required this.onAsk, required this.onBuild, required this.writing, required this.buildWorking});
+  const SessionComposer({super.key, required this.store, required this.onAsk, required this.onBuild, required this.writing, required this.buildWorking, this.full = true});
   final Store store;
+  final bool full;   // Ask has full access (activities always do; a note has a switch)
   final Future<void> Function(String text) onAsk;
   final Future<void> Function(String text) onBuild;
   final bool writing, buildWorking;
@@ -211,7 +212,7 @@ class _SessionComposerState extends State<SessionComposer> {
             child: Text(
               _build
                   ? (widget.buildWorking ? 'It gets this when it finishes' : 'Changes code, on its own branch')
-                  : 'Reads the code, changes nothing',
+                  : widget.full ? 'As on your Mac, in your folder' : 'A quick answer, changes nothing',
               style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.outline),
               overflow: TextOverflow.ellipsis,
             ),

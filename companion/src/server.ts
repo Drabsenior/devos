@@ -9,6 +9,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { listProjects, startTask, answer, resume, stop, keepWaiting, continueSession, runStates, whyNotContinue, continuedFrom } from './agent.ts';
 import { status as macStatus, setAway, powerAction } from './power.ts';
 import { db, listTasks, pendingApprovals } from './db.ts';
+import { projectGit } from './git.ts';
 import { findRepos, linkFolder, linkAll, setBypass, setEnvOn, setEnvAll, setBypassAll } from './folders.ts';
 import { listWork, scan, actOnWork } from './sessions.ts';
 import { listThreads, threadDetail, setThread, setThreads, buildThread, answerThread, makeBrief, scan as readThreads } from './threads.ts';
@@ -236,6 +237,9 @@ export function makeServer(token: string) {
       if (ev && req.method === 'POST') { setEnvOn(ev[1], (await body(req)).on === true); emit(null, 'projects', {}); return send(res, 200, { projects: listProjects(), details: projectsWithDescriptions() }); }
       const bp = url.pathname.match(/^\/api\/projects\/([a-z0-9-]{1,40})\/bypass$/);   // "Don't ask" for this project's tasks
       if (bp && req.method === 'POST') { setBypass(bp[1], (await body(req)).on === true); emit(null, 'projects', {}); return send(res, 200, { projects: listProjects(), details: projectsWithDescriptions() }); }
+      // Git on the project's page: where its code is, what's uncommitted and not pushed, or what's in the way.
+      const gm = url.pathname.match(/^\/api\/projects\/([a-z0-9-]{1,40})\/git$/);
+      if (gm && req.method === 'GET') return send(res, 200, await projectGit(gm[1]));
       const fm = url.pathname.match(/^\/api\/projects\/([a-z0-9-]{1,40})\/folder$/);
       if (fm && req.method === 'POST') { const b = await body(req);
         return send(res, 200, { folder: linkFolder(fm[1], b.path ? String(b.path) : null, b.work === true), projects: listProjects(), details: projectsWithDescriptions() }); }

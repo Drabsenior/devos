@@ -67,7 +67,9 @@ export function linkFolder(project: string, path: string | null, work = false) {
   const parts = real.slice(HOME.length + 1).split(sep);
   if (parts.some(part => OFF.test(part))) throw new Error('that folder can\'t be linked');
   if (PROTECTED.test(parts[0])) throw new Error(`macOS guards ~/${parts[0]}: DevOS doesn't read there. Move the project out of it to link it.`);
-  if (!statSync(real).isDirectory() || !existsSync(join(real, '.git'))) throw new Error('pick a project folder (a git repository)');
+  if (!statSync(real).isDirectory()) throw new Error('pick a project folder');
+  // Without git a folder can still be read (2026-12-23: two of the developer's apps have none); a task needs its own branch.
+  if (work && !existsSync(join(real, '.git'))) throw new Error(`${short(real)} isn't a git repository: Claude can read it, but tasks need git, for a branch of their own`);
   if (work && existsSync(join(PROJECTS_DIR, project, '.git'))) throw new Error(`${project} already has a sandbox copy that tasks work in`);
   db.prepare('update projects set folder = ?, works = ?, updated_at = ? where name = ?').run(real, work ? 1 : 0, now(), project);
   emit(null, 'projects', {});

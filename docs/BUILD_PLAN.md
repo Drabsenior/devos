@@ -430,3 +430,14 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   and notes show and edit their date, the morning brief lists what's late or due in 3 days first, and one push goes
   the morning before and the morning of. First pass on real data: 5 dates found in threads, none in notes.
   Tested: `due-test.ts` 17/17; 20/20 with `--claude`.
+- **Git status from the phone** (asked 2026-12-23: "we can't check git status from the project … is it because I'm on chat
+  mode or agent mode?"). It was neither: the project's code was in `~/Downloads`, DevOS had never found it, and the chat
+  said it had "no code on this Mac". Now DevOS reads git itself (`git.ts`) and gives it to every chat, for its project and
+  up to three projects named in the message ("taxi pay server" works): branch, uncommitted files, commits on no remote on any
+  branch, stashes. It takes about 66 ms, 3 s at most. A chat answered by Gemini gets counts only, no file names or commit
+  titles. A project's folder is the linked one, else the one the developer's own sessions used, else one with its name in
+  the home folder or `~/Code`. When DevOS can't use it, the chat and the project's page say where it is and why: in a folder
+  macOS guards (named, never touched, ADR 0006; with the `mv` command to run at the Mac) or not a git repository. A
+  folder without git can now be linked for reading; tasks still need git. The project's page has a git card
+  (`GET /api/projects/<name>/git`). Also fixed: a branch name with a dot was cut short in the threads' git state.
+  Tested: `git-test.ts` 28/28; 31/31 with `--claude`; `phone/test/git_card_test.dart`. Not run on the real phone yet.

@@ -18,6 +18,7 @@ import { db, now, getTask } from './db.ts';
 import { emit, flash } from './events.ts';
 import { GENERAL, createIdea, listIdeas, getIdea, linkChat, touchIdea, addToIdea, hasCode } from './ideas.ts';
 import { projectsWithDescriptions } from './inbox.ts';
+import { gitNote, obstacle, whereIs, withGit } from './git.ts';
 import { getActivity } from './ingest.ts';
 import { geminiKey } from './voice.ts';
 import { linkedFolder, repoDir, SECRET } from './folders.ts';
@@ -131,6 +132,7 @@ function system(project: string | null, ideaId: string | null = null, code = fal
   return `You are a sharp thinking partner for a solo developer who runs many projects at once and keeps lots of ideas.
 They talk to you from their phone, often by voice, so a message may ramble, repeat itself or contain a misheard word
 ("future" for "feature"): work out what they mean and answer that.
+${gitNote(!(web && engine() === 'gemini'))}
 
 How to answer:
 - Start with the answer itself, in one bold line. No preamble. Don't describe yourself, how you read their message or
@@ -170,6 +172,8 @@ export function howToBuild(note: ReturnType<typeof getIdea>, act: ReturnType<typ
     return `say in one line that the "Build what we agreed" button right under this conversation sends what you've settled here to the build (it continues on its branch), and "Review changes" in the build's card shows what it changed; ${plan}`;
   }
   if (note) {
+    const w = note.has_code ? null : whereIs(note.project), o = w && obstacle(w);
+    if (o) return `say in one line that "${note.project}" can't be built from here yet, and why: ${o.why} ${plan}`;
     if (!note.has_code) return `say in one line that "${note.project}" has no code on this Mac, so it can't be built from here: they can move the note to the project with the code (the ⋮ menu at the top → "Move to another project"), then "Build it" appears below this chat; ${plan}`;
     if (note.status === 'idea') return `say in one line that the "Build it" button just above the message box starts it as a task in "${note.project}", with this conversation (the ⋮ menu also has "Queue it" and "Run automatically"); ${plan}`;
     if (note.status === 'building') return 'say in one line that a task is already building this note: they can open it from the note (scroll up) and send it a follow-up there; then give the short plan.';
@@ -228,7 +232,7 @@ export function say(cid: string | null, text: string, project: string | null = n
   const ideaOf = getChat(cid)!.idea_id; if (ideaOf && getIdea(ideaOf)) touchIdea(ideaOf);
   emit(null, 'chat', { chat: getChat(cid), message: you });
   emit(null, 'chat', { chat: getChat(cid), message: reply });
-  void answer(c, reply, code);
+  void withGit(c.project, messages(cid).filter(m => m.role === 'you').slice(-4).map(m => m.text), () => answer(c, reply, code));
   return { chat: getChat(cid)!, messages: [you, reply] };
 }
 

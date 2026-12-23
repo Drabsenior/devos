@@ -570,6 +570,13 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  /// Where a project's code is on the Mac and what git says there (uncommitted, not pushed), or what's in the way.
+  Future<Json> projectGit(String project) async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/projects/${Uri.encodeComponent(project)}/git'), headers: _headers).timeout(const Duration(seconds: 15));
+    if (r.statusCode != 200) throw Exception('HTTP ${r.statusCode}');
+    return jsonDecode(r.body) as Json;
+  }
+
   Future<void> refreshProjects() async {
     try {
       final r = await http.get(Uri.parse('${pairing!.base}/api/projects'), headers: _headers).timeout(const Duration(seconds: 10));

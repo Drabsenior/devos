@@ -12,6 +12,7 @@ The real DevOS code. Plan: `docs/BUILD_PLAN.md`. Decisions: `docs/adr/` (follow 
 - Notes: `npx tsx scripts/ideas-test.ts <scratch dir>` (`ROUTER=0` skips its seven Haiku calls).
 - Automatic runs: `npx tsx scripts/autorun-test.ts <scratch dir>` (no model calls).
 - Terminal: `npx tsx scripts/term-test.ts <scratch dir>` (no Claude calls); the page is re-read per request, so page fixes need only reopening it on the phone.
+- Git status of projects: `npx tsx scripts/git-test.ts <scratch dir>` (a made-up home folder, no Claude calls; `--claude` adds three short Haiku replies); `GET /api/projects/<name>/git`.
 - Usage: `npx tsx scripts/usage-test.ts <scratch dir>` (no Claude calls); `GET /api/usage`, `POST /api/usage/refresh`.
 - Inbox and router: `npx tsx scripts/inbox-test.ts <scratch dir>` (six Haiku router calls, no agent runs).
 - Permission memory and guard: `npx tsx scripts/memory-test.ts <scratch dir>` (no Claude calls); end to end `npx tsx scripts/leave-test.ts <scratch dir>` (two tiny Haiku tasks).

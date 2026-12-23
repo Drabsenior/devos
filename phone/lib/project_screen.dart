@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'ideas_screen.dart' show NoteTile, noteRank, projectLabel, statusLabels, general, swipeNote;
 import 'screens.dart' as s show TaskScreen, statusLabel, taskStatusIcon, newTask, ConnectionChip, DontAskSwitch, EnvSwitch;
 import 'activities_screen.dart';
+import 'git_card.dart';
 import 'store.dart';
 
 void showProject(BuildContext context, Store store, String project) =>
@@ -85,6 +86,8 @@ class ProjectScreen extends StatelessWidget {
                     : hasCode ? 'Code here: DevOS can run tasks in it.' : 'Notes only: DevOS never runs tasks in it.', style: theme.textTheme.bodySmall),
               ),
               if ((!hasCode || works) && project != general) _FolderRow(store: store, project: project, folder: folder, works: works),
+              if (project != general && store.live)
+                GitCard(key: ValueKey('git $folder'), load: () => store.projectGit(project), onLink: (f) => store.linkFolder(project, f)),
               // Work from other systems (CutCRM, …) that lands in this project.
               if (store.activitiesOf(project).isNotEmpty || store.sources.any((s) => s['project'] == project))
                 Builder(builder: (context) {

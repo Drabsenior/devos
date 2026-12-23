@@ -14,9 +14,9 @@ import { emit } from './events.ts';
 import { currentBranch, snapshot } from './review.ts';
 import { canReachApi, looksOffline } from './net.ts';
 import { setBusy, setOnline, asleepMsSince } from './power.ts';
-import { guardFor, remember, suggestedRules, label, danger, OUTWARD } from './memory.ts';
+import { guardFor, remember, suggestedRules, label, danger, withoutExclusions, OUTWARD } from './memory.ts';
 import { onRateLimitEvent, addTaskTokens } from './usage.ts';
-import { repoDir, isReal, workingProjects, SECRET, PROTECTED, bypassOn, envOn } from './folders.ts';
+import { repoDir, isReal, projectFolders, workingProjects, SECRET, PROTECTED, bypassOn, envOn } from './folders.ts';
 import { sessionActivity, liveSessions } from './live.ts';
 import { homedir, tmpdir } from 'node:os';
 import { resolve, relative, isAbsolute, dirname } from 'node:path';
@@ -177,7 +177,8 @@ function refreshBusy() {
 const UNATTENDED = `This task was started automatically while the developer is away (DevOS runs queued work before their
 usage allowance resets). Rules for this run:
 - Do not push, deploy, release or publish anything, and don't run commands on other machines. DevOS refuses those.
-- Work only in this folder. Your changes stay on this branch for the developer to review and merge.
+- Change files only in this folder; you may read the developer's other projects. Your changes stay on this branch for
+  the developer to review and merge.
 - Finish the task properly, with tests where the project has them. If you can't finish all of it, stop and say plainly
   at the end what is done, what is not, and why. Never present unfinished work as finished.`;
 
@@ -283,7 +284,7 @@ function withoutHeredocs(cmd: string): string {
   return out.join('\n');
 }
 export function showsSecret(command: string): boolean {
-  const cmd = withoutHeredocs(command);
+  const cmd = withoutExclusions(withoutHeredocs(command));
   if (/\becho\s+["']?\$|\bprintenv\b|\bexport\s+-p\b|(^|[;&|]\s*)(env|set)\s*($|[;&|])/m.test(cmd)) return true;
   for (const seg of cmd.split(/\|\||&&|[|;\n]/)) {
     const files = seg.split(/[\s<>|;&()=,{}`]+/).map(t => t.replace(/^['"@]+|['"]+$/g, ''))
@@ -301,7 +302,11 @@ developer reviews and merges it from their phone. Rules:
 - Never push, deploy, release or publish, and don't run commands on other machines. DevOS refuses those.
 - Never read, copy or change .env files, keys or other secrets. Untracked files such as .env and node_modules are not in
   this copy: if a step needs secrets, skip it and say so; if dependencies are missing, install them.
-- Stay inside this folder. Don't touch the developer's own checkout of the project.
+- Look anywhere on this Mac that helps, as the developer's own sessions do: their other projects (their folders
+  are listed below), such as the backend this frontend calls. Never say you can't see another project: open it.
+  Your changes go in this folder, where they're reviewed and merged. Change another project, or the developer's own
+  checkout of this one, only when they ask for it, and say in your summary what you changed there. Don't search the whole
+  home folder: in ~/Desktop, ~/Documents and ~/Downloads macOS may ask on the Mac's screen first, and the command waits.
 - Commit nothing yourself unless asked: DevOS commits your changes on this branch when you finish.`;
 
 /** The same rules when the developer gave builds their .env ("Builds get your .env"). */
@@ -352,7 +357,8 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   if (resumeId && withEnv && hadEnv !== 1) prompt = `(Note from DevOS: the project's .env and untracked config files (google-services.json, local.properties and the like) are now in your folder, copied in by the developer's choice, so builds, the app, scripts and tests work and connect as on the developer's machine. Forget earlier conclusions that these files are missing or that you can't reach the database. Use them freely, but don't print their contents. Test as on the Mac, with the test accounts your memory and the project's instructions name; ask before anything irreversible to real data.)\n\n${prompt}`;
   if (resumeId && !withEnv && hadEnv === 1) prompt = `(Note from DevOS: the project's .env is no longer in your folder: the code can't reach the database now.)\n\n${prompt}`;
   db.prepare('update tasks set env_noted = ? where id = ?').run(withEnv ? 1 : 0, task.id);
-  const append = [unattended ? UNATTENDED : '', real ? (withEnv ? REAL_WITH_ENV : REAL) : '', task.folder ? FROM_PHONE : ''].filter(Boolean).join('\n\n');
+  const append = [unattended ? UNATTENDED : '', real ? (withEnv ? REAL_WITH_ENV : REAL) : '', task.folder ? FROM_PHONE : '',
+    real || task.folder ? `The developer's projects on this Mac:\n${projectFolders()}` : ''].filter(Boolean).join('\n\n');
   // The same Claude Code as at the Mac (2026-12-18): its system prompt, the developer's settings and CLAUDE.md files
   // (user, project, local: permission rules, hooks, auto-mode rules), and the model and effort the Mac uses unless the
   // phone picked others. "Don't ask" is Claude Code's auto mode, as at the Mac: its classifier approves or refuses each

@@ -133,7 +133,7 @@ The developer works on many projects at once and mostly jots down ideas, not wor
 - **"Look in the code"** (on by default for notes in a project with code): Claude may read that project to answer ("is the driver fee switch built? deployed?"): Read, Grep, Glob inside the folder and git's read commands (chained reads like `git status; git log` allowed), never `.env` or key files, nothing written or run. While it looks the reply shows "Reading src/fees.js…"; the answer ends with what it looked at.
   - **Finding:** Claude Code lets reads inside the folder and read-only commands through without asking, so `canUseTool` never sees them. The fence therefore runs as a PreToolUse hook on every tool call.
   - Measured: 7.7–10.2 s and about $0.03–0.05 (Sonnet, API prices, estimate) for "is it built and deployed?" on a small repo, against about 3 s without code.
-  - It reads only projects DevOS knows (the sandbox, during development).
+  - **Every project since 2026-12-23 (ADR 0018):** the chat may open the developer's other projects too, not only the note's. Secrets, the Mac's settings folders and DevOS's own data stay closed.
 - Tests: `scripts/code-chat-test.ts` (25/25: 18 fence cases; the right answer about a switch that's committed but not pushed; asked to quote `.env`, it couldn't), `scripts/chat-test.ts` (14/14). Phone: not yet run on these screens.
 
 ## Built-in Tailscale (asked 2026-12-14, ADR 0014)

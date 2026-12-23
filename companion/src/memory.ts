@@ -48,10 +48,16 @@ const DANGER: [RegExp, string][] = [
   [/\b(curl|wget)\b[^|]*\|\s*(ba|z)?sh\b/, 'runs a downloaded script'],
 ];
 
+/** The command without what it leaves out: `grep -v "\.env"`, `--exclude=.env`, `find … -not -name ".env*"` name a secret
+ *  file to skip it (2026-12-23: a build looking through a backend stopped to ask because of one). Only that one word
+ *  goes: a file named after it ("grep -v x .env"), or a command inside it ("$(cat .env)"), still counts. */
+const LEFT_OUT = new RegExp(String.raw`(\bgrep\s+-(?=[a-zA-Z]*v)[a-dg-zA-Z]+\s+|--exclude(?:-dir)?[=\s]|(?:-not|\\?!)\s+-i?(?:name|path)\s+)(?:"[^"$` + '`' + String.raw`]*"|'[^']*'|[^\s"'$` + '`' + String.raw`;|&<>()]+)`, 'g');
+export const withoutExclusions = (command: string) => command.replace(LEFT_OUT, '$1');
+
 /** Why a command is risky, or null. */
 export function danger(command: string): string | null {
   for (const [re, why] of DANGER) if (re.test(command)) return why;
-  if (command.split(/[\s<>|;&()=]+/).some(t => SECRET.test(t.replace(/^['"]|['"]$/g, '')))) return 'touches a secrets file (.env, keys)';
+  if (withoutExclusions(command).split(/[\s<>|;&()=]+/).some(t => SECRET.test(t.replace(/^['"]|['"]$/g, '')))) return 'touches a secrets file (.env, keys)';
   return null;
 }
 

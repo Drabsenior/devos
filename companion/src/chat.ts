@@ -5,22 +5,23 @@
 // By default Claude is called with nothing loaded (no tools, no codebase, no project files: measured 1.2-2.3 s to the
 // first words, against much longer for an agent), streamed to the phone as it writes. It knows the note, your
 // projects' one-line descriptions and the note's project's other open notes.
-// "Look in the code" (asked 2026-12-14): for a note in a project with code, Claude may read that project, read-only:
-// Read, Grep, Glob inside its folder (never .env or key files) and git's read commands, to answer "is X built? is it
-// deployed?". Nothing can be changed or run. A reply, or a summary of the conversation, can be added to the note.
+// "Look in the code" (asked 2026-12-14): for a note in a project with code, Claude may read that project, and since
+// 2026-12-23 every other one on the Mac (ADR 0018), read-only: Read, Grep, Glob (never .env or key files) and git's
+// read commands, to answer "is X built? is it deployed?". Nothing can be changed or run. A reply, or a summary of the
+// conversation, can be added to the note.
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { randomBytes } from 'node:crypto';
 import { CLAUDE_BIN, DATA, PROJECTS_DIR, agentEnv } from './config.ts';
 import { claudeChoice, modelLabel } from './claude.ts';
-import { realpathSync, existsSync } from 'node:fs';
-import { isAbsolute, resolve, relative } from 'node:path';
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { db, now, getTask } from './db.ts';
 import { emit, flash } from './events.ts';
 import { GENERAL, createIdea, listIdeas, getIdea, linkChat, touchIdea, addToIdea, hasCode } from './ideas.ts';
 import { projectsWithDescriptions } from './inbox.ts';
 import { getActivity } from './ingest.ts';
 import { geminiKey } from './voice.ts';
-import { linkedFolder, repoDir, SECRET } from './folders.ts';
+import { absPath, closedToChat, linkedFolder, projectFolders, repoDir, SECRET } from './folders.ts';
 import { isBriefChat, briefSystem, briefTools } from './threads.ts';
 
 // Gemini 3.5 Flash: answered in about 3 s (2026-12-14). "gemini-flash-latest" timed out at 60 s the same day.
@@ -143,16 +144,19 @@ How to answer:
   ${howToBuild(note, act)}${styleFor(project)}
 ${web ? `- When the answer depends on recent facts (news, new tools, releases, prices, current APIs), search the web first,
   then name your sources briefly at the end.` : ''}
-${code ? `You can read the code of "${project}" (your working folder), read-only: Read, Grep, Glob, and git's read commands
-through Bash (log, show, status, branch incl. -r, tag, diff, ls-files). Nothing else is allowed, and nothing can be
-changed. When they ask what is built, how something works or where it is, look before answering: search, read the few
+${code ? `You can read the code of "${project}" (your working folder) and of every other project on this Mac (folders below),
+read-only: Read, Grep, Glob, and git's read commands through Bash (log, show, status, branch incl. -r, tag, diff,
+ls-files; in another project: git -C <folder> log). When the answer lies in another project (the backend a frontend
+calls, how they solved it elsewhere), open that project and look; never say you can only see this one. Search one
+project's folder at a time. Only secrets (.env, keys) and the Mac's own settings folders are closed. Nothing else is
+allowed, and nothing can be changed. When they ask what is built, how something works or where it is, look before answering: search, read the few
 files that matter, and name them. For "is it deployed?", check git (is it on the main branch, pushed to origin, tagged)
 and any deploy config, say what that shows and how sure you are: the code alone can't prove what is live.` : `You can't see their code in this chat. If a question needs it, say so in one line: ${howToSeeCode(note)}`}
 Now: ${new Date().toLocaleString('en-GB', { dateStyle: 'full', timeStyle: 'short' })}.
 
 Their projects:
 ${projects || '(none listed yet)'}
-${recent ? `\nWhat they've been doing lately (newest first):\n${recent}\n` : ''}${note ? `\nThis conversation is about their note in ${note.project === GENERAL ? 'no particular project' : `"${note.project}"`} (${note.status}, ${note.urgency ?? 'no urgency'}):
+${code ? `\nWhere their code is:\n${projectFolders()}\n` : ''}${recent ? `\nWhat they've been doing lately (newest first):\n${recent}\n` : ''}${note ? `\nThis conversation is about their note in ${note.project === GENERAL ? 'no particular project' : `"${note.project}"`} (${note.status}, ${note.urgency ?? 'no urgency'}):
 "${note.title}"
 ${note.text}` : ''}
 ${project && project !== GENERAL ? `\nOther open notes in "${project}":\n${notes || '(none)'}` : ''}${act ? activityContext(act) : ''}`;
@@ -232,26 +236,44 @@ export function say(cid: string | null, text: string, project: string | null = n
   return { chat: getChat(cid)!, messages: [you, reply] };
 }
 
-/** Code mode's fence: the project folder, read-only, no secrets. */
+/** Code mode's fence: any project on the Mac, read-only, no secrets (closedToChat has what stays closed). */
 const SECRET_PATHSPECS = ['**/.env*', '**/*.env', '**/*.env.*', '**/*.pem', '**/*.key', '**/*.p12', '**/*.keystore', '**/*.jks', '**/id_rsa*', '**/id_ed25519*',
-  '**/.npmrc', '**/.netrc', '**/credentials*', '**/secret*', '**/*service-account*.json', '**/google-services.json']
+  '**/.npmrc', '**/.netrc', '**/credentials*', '**/secret*', '**/*service-account*.json', '**/*firebase-adminsdk*.json', '**/google-services.json']
   .map(g => `':(exclude,glob)${g}'`).join(' ');
 const GIT_READ = /^git (log|show|status|branch|tag|diff|ls-files|describe|rev-parse|shortlog|blame)\b[^;&|<>`$\n]*$/;
+const GIT_AT = /^git\s+-C\s+("[^"$`\\]+"|'[^']+'|(?:~?\/)?[\w.@+-][\w.@+\/-]*)\s+/;   // git -C <folder>: another project's repository
+const LISTS = /^(-[ravlqin]+\d*|--(list|all|remotes|verbose|contains|no-contains|merged|no-merged|points-at|sort|format|show-current|column|no-column|color|no-color|ignore-case)(=.*)?)$/;
+/** One git command, split into where it runs and the command itself; a string says why it's refused. "git branch" and
+ *  "git tag" only list, no option writes a file, and a path it names is held to the same rule as a file read: git diff
+ *  prints any two files on the Mac (2026-12-23, when the fence opened to every project). */
+function gitRead(c: string, root: string): { dir: string; cmd: string } | string {
+  const only = 'only git\'s read commands (log, show, status, branch, tag, diff…)';
+  const at = c.match(GIT_AT), dir = at ? absPath(root, at[1].replace(/^['"]|['"]$/g, '')) : root;
+  const cmd = at ? `git ${c.slice(at[0].length)}` : c;
+  if (!GIT_READ.test(cmd)) return only;
+  const why = closedToChat(root, dir); if (why) return why;
+  const words = (cmd.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? []).slice(2).map(w => w.replace(/['"]/g, ''));
+  if (words.some(w => /^--(ou|no-ind|ext-|textc|conte)/.test(w))) return 'that option writes or opens other files';
+  if (/^git (branch|tag)\b/.test(cmd) && (words.some(w => w.startsWith('-') && !LISTS.test(w))
+    || (words.some(w => !w.startsWith('-')) && !words.some(w => /^(-[a-z]*l|--(list|contains|no-contains|merged|no-merged|points-at)\b)/.test(w))))) return 'branches and tags can only be listed';
+  for (const w of words) if (/^(\/|~|\.\.(\/|$))/.test(w)) {
+    const no = /^~[^/]|[*?[{]/.test(w) ? 'name the file itself' : closedToChat(dir, w); if (no) return no;
+  }
+  return { dir, cmd };
+}
 export function codeGuard(root: string) {
-  const inside = (p: unknown) => {
-    if (p === undefined || p === null || p === '') return true;   // defaults to the project folder
-    const abs = resolve(root, String(p));
-    let real = abs; try { real = realpathSync(abs); } catch {}
-    const rel = relative(root, real);
-    return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
-  };
   const secretIn = (cmd: string) => cmd.split(/\s+/).some(t => SECRET.test(t.replace(/^[^:]*:/, '').replace(/^['"]|['"]$/g, '')));
   return async (tool: string, input: Record<string, unknown>) => {
     const no = (why: string) => ({ behavior: 'deny' as const, message: `Not allowed in this read-only chat: ${why}` });
     if (tool === 'Read' || tool === 'Grep' || tool === 'Glob') {
-      const p = tool === 'Read' ? input.file_path : input.path;
-      if (!inside(p)) return no('only this project\'s folder can be read');
-      if (SECRET.test(String(p ?? '')) || (tool !== 'Read' && SECRET.test(String(input.pattern ?? input.glob ?? '')))) return no('secrets (.env, keys) stay unread');
+      let p = String((tool === 'Read' ? input.file_path : input.path) ?? '') || root;   // defaults to the project folder
+      if (tool === 'Glob') {   // a pattern can name a folder of its own ("/Users/x/app/**/*.ts", "../api/*.js")
+        const pattern = String(input.pattern ?? ''), folder = pattern.split(/[*?[{]/)[0].replace(/[^/]*$/, '');
+        if (/(^|\/)\.\.(\/|$)/.test(pattern.slice(folder.length))) return no('put the folder to search in path');
+        if (folder) p = absPath(absPath(root, p), folder);
+      }
+      const why = closedToChat(root, p, tool !== 'Read'); if (why) return no(why);
+      if (tool !== 'Read' && SECRET.test(String(input.pattern ?? input.glob ?? ''))) return no('secrets (.env, keys) stay unread');
       // A search that shows matching lines could show a line from a secret file (found 2026-12-14: a search named
       // ".env" as containing the token). Lines are shown only from code files: a file type or a "*.ext" glob.
       if (tool === 'Grep' && input.output_mode === 'content') {
@@ -265,13 +287,15 @@ export function codeGuard(root: string) {
       const cmd = String(input.command ?? '').trim();
       if (secretIn(cmd)) return no('secrets (.env, keys) stay unread');
       const parts = cmd.split(/\s*(?:;|&&)\s*/).filter(Boolean);   // "git status; git log" is fine: each part is checked
-      if (!(parts.length > 0 && parts.every(c => GIT_READ.test(c)))) return no('only git\'s read commands (log, show, status, branch, tag, diff…)');
-      // Diffs can contain a committed secret file: show, diff and log leave secret files out of what they print.
-      const safe = parts.map(c => {
-        if (!/^git (show|diff|log)\b/.test(c) || /\s\S+:\S/.test(c)) return c;   // "git show HEAD:src/a.js" names one file (checked above)
-        return `${c}${/\s--(\s|$)/.test(c) ? '' : ' -- .'} ${SECRET_PATHSPECS}`;
-      }).join(' && ');
-      return { behavior: 'allow' as const, updatedInput: { ...input, command: safe } };
+      if (!parts.length) return no('nothing to run');
+      const safe: string[] = [];
+      for (const c of parts) {
+        const g = gitRead(c, root); if (typeof g === 'string') return no(g);
+        // Diffs can contain a committed secret file: show, diff and log leave secret files out of what they print.
+        safe.push(!/^git (show|diff|log)\b/.test(g.cmd) || /\s\S+:\S/.test(g.cmd) ? c   // "git show HEAD:src/a.js" names one file (checked above)
+          : `${c}${/\s--(\s|$)/.test(c) ? '' : ' -- .'} ${SECRET_PATHSPECS}`);
+      }
+      return { behavior: 'allow' as const, updatedInput: { ...input, command: safe.join(' && ') } };
     }
     return no(`${tool} isn't available here`);
   };
@@ -287,6 +311,9 @@ async function answer(c: Chat, reply: Msg, code = false) {
   const root = code && c.project && c.project !== GENERAL
     ? (buildDir ?? repoDir(c.project) ?? linkedFolder(c.project)) : null;
   const looked = new Set<string>(); let doing = '';   // what it read, searched and checked, for the phone
+  // "src/a.ts" in this project, "~/shop-api/src/b.ts" in another; "git log" in this one, "git -C ~/shop-api log" in another
+  const shown = (w: string) => w.split(`git -C ${root} `).join('git ').split(' ')
+    .map(t => t.startsWith(`${root}/`) ? t.slice(root!.length + 1) : t.startsWith(`${homedir()}/`) ? `~${t.slice(homedir().length)}` : t).join(' ');
   const past = messages(c.id).filter(m => m.id !== reply.id && m.status === 'done').slice(-HISTORY);
   const last = past.pop()!;
   const transcript = past.map(m => `${m.role === 'you' ? 'Developer' : 'You'}: ${m.text}`).join('\n\n');
@@ -313,8 +340,7 @@ async function answer(c: Chat, reply: Msg, code = false) {
       const r = await guard!(tool, i);
       if (r.behavior === 'allow') {   // only what it was allowed to look at goes on the list shown with the answer
         const where = String(i.file_path ?? i.pattern ?? i.command ?? i.path ?? '');
-        const short = where.startsWith(root!) ? where.slice(root!.length + 1) : where;
-        looked.add(tool === 'Read' || tool === 'Bash' ? short : `search: ${short}`);
+        looked.add(tool === 'Read' || tool === 'Bash' ? shown(where) : `search: ${shown(where)}${i.path && i.path !== root ? ` in ${shown(i.path)}` : ''}`);
       }
       return r.behavior === 'allow'
         ? { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'allow' as const, updatedInput: r.updatedInput } }
@@ -368,8 +394,7 @@ async function answer(c: Chat, reply: Msg, code = false) {
         if (b.type !== 'tool_use') continue;
         const i = b.input ?? {};
         const where = String(i.file_path ?? i.pattern ?? i.command ?? i.path ?? '');
-        const short = where.startsWith(root) ? where.slice(root.length + 1) : where;
-        doing = b.name === 'Read' ? `Reading ${short}` : b.name === 'Bash' ? `Checking git: ${short.replace(/^git /, '')}` : `Searching for ${short}`;
+        doing = b.name === 'Read' ? `Reading ${shown(where)}` : b.name === 'Bash' ? `Checking git: ${shown(where).replace(/^git /, '')}` : `Searching for ${shown(where)}`;
         push(true);
       }
       if (m.type === 'result') res = m;

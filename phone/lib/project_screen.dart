@@ -170,7 +170,7 @@ class _FolderRow extends StatelessWidget {
           title: Text(folder ?? 'Link its folder on the Mac'),
           subtitle: Text(folder == null
               ? 'Lets Claude read the code to answer ("is it built? deployed?"). Read-only, never .env or key files.'
-              : works ? 'Tasks work here, each on its own branch. Claude may also read it.' : 'Claude may read it when you turn on "Look in the code". Read-only.'),
+              : works ? 'Tasks work here, each on its own branch. Claude may read it from any project.' : 'Claude may read it from any project, with "Look in the code" on. Read-only.'),
           trailing: Text(folder == null ? 'Link' : 'Change', style: TextStyle(color: Theme.of(context).colorScheme.primary)),
           onTap: () => showModalBottomSheet(
             context: context,

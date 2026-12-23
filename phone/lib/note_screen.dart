@@ -10,7 +10,7 @@ import 'ideas_screen.dart';
 import 'inbox_screen.dart' show CaptureBar, ThoughtCard, showError;
 import 'session.dart';
 import 'screens.dart' show TaskScreen, HomeButton;
-import 'notices.dart' show ShowsTask, askingTask;
+import 'notices.dart' show ShowsTask, askingTask, askingChat;
 import 'store.dart';
 import 'threads_screen.dart' show showThread;
 import 'project_picker.dart';
@@ -48,7 +48,7 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
   @override
   Store get store => widget.store;
   @override
-  String? get shownTask => askingTask(store, _idea?['task_id'] as String?);
+  String? get shownTask => askingTask(store, _idea?['task_id'] as String?) ?? askingChat(store, _chatId);
 
   @override
   void dispose() {
@@ -222,7 +222,7 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
       _loadChat(chatId);
       final msgs = chatId == null ? const <Json>[] : (store.chatMessages[chatId] ?? const <Json>[]);
       final buildId = idea?['task_id'] as String?;
-      _follow(msgs, buildId == null ? 0 : (store.log[buildId]?.length ?? 0) + store.pending(buildId).length + (store.tasks[buildId]?['status'] == 'running' ? 0 : 1));
+      _follow(msgs, store.pendingChat(chatId).length + (buildId == null ? 0 : (store.log[buildId]?.length ?? 0) + store.pending(buildId).length + (store.tasks[buildId]?['status'] == 'running' ? 0 : 1)));
       if (idea == null && item == null) {
         return Scaffold(appBar: AppBar(actions: const [HomeButton()]), body: const Center(child: Text('This note is gone (merged or removed).')));
       }
@@ -302,7 +302,8 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
                   else
                     Text('Talking it through', style: theme.textTheme.titleSmall),
                   // One timeline (asked 2026-12-18): the conversation and the build's work, in order.
-                  ...sessionTimeline(context, store, chatId: chatId, taskId: idea?['task_id'] as String?, onKeep: idea == null ? null : (id) => _addToNote(id)),
+                  ...sessionTimeline(context, store, chatId: chatId, taskId: idea?['task_id'] as String?, onKeep: idea == null ? null : (id) => _addToNote(id),
+                      onSay: idea == null ? null : (t) => store.noteSay(_ideaId!, t, code: _code)),
                 ],
               ],
             ),
@@ -340,6 +341,7 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
               store: store,
               full: _code,
               writing: writing,
+              held: store.pendingChat(chatId).isNotEmpty,
               buildWorking: const ['running', 'waiting_approval', 'queued', 'paused_offline'].contains(store.tasks[idea['task_id']]?['status']),
               onAsk: (t) => store.noteSay(_ideaId!, t, code: _code),
               onBuild: (t) async {
@@ -351,7 +353,7 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
           else if (idea != null)
             CaptureBar(
               store: store,
-              hint: writing ? 'Claude is writing…' : _code ? 'Ask, or tell Claude what to do…' : 'Reply…',
+              hint: store.pendingChat(chatId).isNotEmpty ? 'Tap a button above, or say something else…' : writing ? 'Claude is writing…' : _code ? 'Ask, or tell Claude what to do…' : 'Reply…',
               onText: (t) => store.noteSay(_ideaId!, t, code: _code),
               onVoice: (path) => store.sendRecording(path, toNote: _ideaId!, code: _code),
             ),

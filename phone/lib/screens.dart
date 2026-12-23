@@ -21,6 +21,7 @@ import 'phone_run_screen.dart';
 import 'preview_screen.dart';
 import 'store.dart';
 import 'needs_card.dart';
+import 'choices.dart';
 
 class PairScreen extends StatefulWidget {
   const PairScreen({super.key, required this.store});
@@ -519,6 +520,14 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
           for (final a in store.pending(taskId)) ApprovalCard(key: ValueKey('approval-${a['id']}'), store: store, approval: a),
           for (final open in [true, false])
             for (final n in needs.where((n) => (n['status'] == 'open') == open)) NeedCard(key: ValueKey('need-${n['id']}'), store: store, need: n),
+          if (buildOptions(store, taskId).isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: OptionButtons(key: ValueKey('options-$taskId-${store.log[taskId]?.length}'), options: buildOptions(store, taskId), onPick: (s) => store.resume(taskId, s)),
+              ),
+            ),
         ];
         // Typing an answer: the keyboard takes half the screen, so the rest of the page steps aside for the card.
         final answering = asks.isNotEmpty && _inAsks && MediaQuery.viewInsetsOf(context).bottom > 0;
@@ -635,8 +644,8 @@ class TaskEntry extends StatelessWidget {
         ),
       'approval' => Text(switch (d['status']) {
           'pending' => '✋ Asked: ${d['title']}',
-          'allowed' => '✓ Allowed from the phone',
-          'denied' => '✗ Denied from the phone',
+          'allowed' => '✓ ${d['action'] ?? 'Allowed'}: tapped on the phone',
+          'denied' => d['action'] != null ? '✗ Not now: it did not run' : '✗ Denied from the phone',
           _ => '… Request ${d['status']}',
         }, style: const TextStyle(fontStyle: FontStyle.italic)),
       'result' => switch (d['status']) {
@@ -708,6 +717,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
   @override
   Widget build(BuildContext context) {
     final a = widget.approval;
+    if (a['action'] != null) return GoAheadCard(store: widget.store, approval: a, header: widget.header);
     if (a['tool'] == 'AskUserQuestion') return ClaudeAsksCard(store: widget.store, approval: a, header: widget.header);
     return SafeArea(
       top: false,
@@ -752,7 +762,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
     );
   }
 
-  String? get _project => widget.store.tasks[widget.approval['task_id']]?['project'] as String?;
+  String? get _project => (widget.approval['project'] ?? widget.store.tasks[widget.approval['task_id']]?['project']) as String?;
   bool get _bypassed => widget.store.projectDetails.any((p) => p['name'] == _project && p['bypass'] == true);
 
   Future<void> _send(String decision) async {
@@ -1762,6 +1772,7 @@ List<Json> withoutRepeat(List<Json> entries) {
   final out = <Json>[];
   String? lastText;
   for (final e in entries) {
+    if (e['kind'] == 'options') continue;   // shown as buttons where they can be tapped
     final text = (e['data'] as Json?)?['text'];
     if (e['kind'] == 'result' && text != null && text == lastText) {
       out.add({...e, 'repeat': true});

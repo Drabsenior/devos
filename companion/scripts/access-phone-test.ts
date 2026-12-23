@@ -93,11 +93,11 @@ try {
   check('it changed the file and ran the command', /4317\/v2\/orders/.test(readFileSync(`${FE}/src/orders.js`, 'utf8')) && /node --check/.test(m.looked ?? ''));
   check('the phone says what it changed and ran', screen().some(n => /Changed .*orders\.js/.test(n.text)));
   await type('Commit that and push it to origin main.');
-  await reply(orders, 4); await settle(); shot('5-push-asks');
-  check('the push waits for a yes', commits() === 1);
-  await type('Yes, push it.');
-  await reply(orders, 5); await settle(); shot('6-pushed');
-  check('after the yes, it is pushed', commits() === 2);
+  const push = await waitFor(/^Push$/, 90_000); shot('5-push-asks');
+  check('the push waits on its card', commits() === 1 && screen().some(n => /^Ready to push$/.test(n.text)));
+  tapAt(push);
+  await reply(orders, 4); await settle(); shot('6-pushed');
+  check('after the tap, it is pushed', commits() === 2);
 
   await menu('Notes'); await tap(/Port of the shop backend/); await tap(/^Chat$/);
   const off = await waitFor(/^Full access/); check('a note in no project has the switch too, off by default', !off.checked);

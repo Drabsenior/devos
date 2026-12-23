@@ -1,0 +1,167 @@
+// Buttons instead of typing an answer (asked 2026-12-23: "a button like deploy … instead of typing out everything … not
+// just here, across the platform"): the card of a push or deploy, with the whole command and its own button, and the
+// answers to the question a reply or a finished build ends with. Companion side: asks.ts and options.ts, ADR 0019.
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+
+import 'busy.dart';
+import 'ideas_screen.dart' show projectLabel;
+import 'store.dart';
+
+/// "Ready to deploy", from the button's word.
+String readyTo(String action) => action == 'Go ahead' ? 'Needs your go-ahead' : 'Ready to ${action.toLowerCase()}';
+
+/// Who asks, for a list of what needs you (Home): "seeb-app · ready to deploy".
+String askerTitle(Store store, Json a) {
+  final project = projectLabel(a['project'] ?? store.tasks[a['task_id']]?['project'] ?? 'general');
+  final action = a['action'] as String?;
+  return action == null ? '$project needs your permission' : '$project · ${readyTo(action).toLowerCase()}';
+}
+
+/// A push, deploy or publish, held until you tap: what it is in words, the whole command, and one button that does it.
+class GoAheadCard extends StatefulWidget {
+  const GoAheadCard({super.key, required this.store, required this.approval, this.header});
+  final Store store;
+  final Json approval;
+  final Widget? header;
+
+  @override
+  State<GoAheadCard> createState() => _GoAheadCardState();
+}
+
+class _GoAheadCardState extends State<GoAheadCard> {
+  bool _all = false, _busy = false;
+
+  @override
+  void didUpdateWidget(GoAheadCard old) {
+    super.didUpdateWidget(old);
+    if (old.approval['id'] != widget.approval['id']) _all = _busy = false;
+  }
+
+  Future<void> _send(String decision) async {
+    setState(() => _busy = true);
+    try {
+      await widget.store.answer(widget.approval['id'] as String, decision);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final a = widget.approval, theme = Theme.of(context), cs = theme.colorScheme;
+    final raw = a['input'];
+    final input = raw is String ? jsonDecode(raw) as Json : (raw as Json? ?? const {});
+    final action = a['action'] as String, command = '${input['command'] ?? a['title']}'.trim();
+    final what = '${input['description'] ?? ''}'.trim();
+    final force = action.toLowerCase().contains('force');
+    final long = command.length > 200 || '\n'.allMatches(command).length > 3;
+    return SafeArea(
+      top: false,
+      child: Card(
+        margin: const EdgeInsets.all(12),
+        color: cs.tertiaryContainer,
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            if (widget.header != null) ...[widget.header!, const SizedBox(height: 6)],
+            Row(children: [
+              Icon(force ? Icons.warning_amber : Icons.rocket_launch_outlined, size: 20, color: force ? cs.error : cs.onTertiaryContainer),
+              const SizedBox(width: 8),
+              Expanded(child: Text(readyTo(action), style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700))),
+            ]),
+            if (what.isNotEmpty) ...[const SizedBox(height: 4), Text(what, style: theme.textTheme.bodyLarge)],
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(color: cs.surface.withValues(alpha: 0.6), borderRadius: BorderRadius.circular(10)),
+              child: Text(command,
+                  maxLines: long && !_all ? 4 : null,
+                  overflow: long && !_all ? TextOverflow.ellipsis : null,
+                  style: theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace')),
+            ),
+            if (long)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(
+                  style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                  onPressed: () => setState(() => _all = !_all),
+                  child: Text(_all ? 'Show less' : 'Show the whole command'),
+                ),
+              ),
+            const SizedBox(height: 10),
+            Row(children: [
+              Expanded(child: BusyButton.outlined(onPressed: _busy ? null : () => _send('deny'), label: const Text('Not now'))),
+              const SizedBox(width: 12),
+              Expanded(
+                child: BusyButton(
+                  style: force ? FilledButton.styleFrom(backgroundColor: cs.error, foregroundColor: cs.onError) : null,
+                  onPressed: _busy ? null : () => _send('allow'),
+                  label: Text(action, textAlign: TextAlign.center),
+                ),
+              ),
+            ]),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+/// The answers Claude offered with a chat reply.
+List<Json> replyOptions(Json? m) {
+  final raw = m?['options'];
+  if (m?['role'] != 'claude' || m?['status'] != 'done' || raw is! String || raw.isEmpty) return const [];
+  try {
+    return (jsonDecode(raw) as List).cast<Json>();
+  } catch (_) {
+    return const [];
+  }
+}
+
+/// The answers a build offered with the question it ended on: gone once it goes on, or is merged or discarded.
+List<Json> buildOptions(Store store, String? taskId) {
+  if (!const {'done', 'failed', 'interrupted', 'waiting_you'}.contains(store.tasks[taskId]?['status'])) return const [];
+  for (final e in (store.log[taskId] ?? const <Json>[]).reversed) {
+    if (e['kind'] == 'resumed') return const [];
+    if (e['kind'] == 'options') return ((e['data'] as Json)['options'] as List).cast<Json>();
+  }
+  return const [];
+}
+
+/// The answers as buttons; a tap sends one, as if you had typed it.
+class OptionButtons extends StatefulWidget {
+  const OptionButtons({super.key, required this.options, required this.onPick});
+  final List<Json> options;
+  final Future<void> Function(String text) onPick;
+
+  @override
+  State<OptionButtons> createState() => _OptionButtonsState();
+}
+
+class _OptionButtonsState extends State<OptionButtons> {
+  bool _sent = false;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Wrap(spacing: 8, runSpacing: 4, children: [
+          for (final o in widget.options)
+            BusyButton.tonal(   // all alike: none is suggested by its looks
+              onPressed: _sent
+                  ? null
+                  : () async {
+                      setState(() => _sent = true);
+                      try {
+                        await widget.onPick('${o['send'] ?? o['label']}');
+                      } catch (_) {
+                        if (mounted) setState(() => _sent = false);   // not sent: they can tap again
+                        rethrow;
+                      }
+                    },
+              label: Text('${o['label']}'),
+            ),
+        ]),
+      );
+}

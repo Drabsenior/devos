@@ -32,6 +32,9 @@ function macEffort(model: string): Effort | null {
   return EFFORTS.includes(e as Effort) ? (e as Effort) : null;
 }
 
+/** The model and effort they use at the Mac, whatever is picked in the app. */
+export function macChoice(): { model: string; effort: Effort | null } { const model = macSettings().model || 'opus'; return { model, effort: macEffort(model) }; }
+
 export type Choice = { model: string; effort: Effort | null; model_from: 'mac' | 'phone' | 'agent' | 'auto'; effort_from: 'mac' | 'phone' | 'agent' | 'default' | 'auto' };
 /** "Auto": DevOS picks the model and effort for each build and chat message (auto.ts). */
 export const AUTO = 'auto';

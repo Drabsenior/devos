@@ -8,9 +8,18 @@
 // A build that only resumes by itself (after the Mac was offline) keeps the model it had.
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { CLAUDE_BIN, DATA, agentEnv } from './config.ts';
-import type { Effort } from './claude.ts';
+import { macChoice, type Effort } from './claude.ts';
 
 export type Pick = { model: 'haiku' | 'sonnet' | 'opus'; effort: Effort; why: string };
+
+/** "Deploy it", "yes, push that to main": Auto uses the model they use at the Mac (asked 2026-12-23: "deploy with the model
+ *  I usually use"; that day "Yes deploy it" went to Haiku, as a quick question). A question about deploying isn't one. */
+export function deployPick(text: string): { model: string; effort: Effort | null; why: string } | null {
+  const t = text.trim();
+  if (t.length > 400 || /\?\s*$/.test(t) || /^\W*(why|is|are|was|did|does|do you|can|could|how|what|when|where|which|should|if)\b/i.test(t)) return null;
+  if (!/\b(deploy|publish|ship|release|roll ?back)\b|\bpush (it|this|that|them|the|to|main|my|everything|and)\b|\bgo live\b/i.test(t) || /\b(don'?t|do not|never|without) (deploy|push|publish|ship|releas)/i.test(t)) return null;
+  return { ...macChoice(), why: 'a deploy, so the model you use at the Mac' };
+}
 
 const HARD = /\b(architect\w*|design|redesign|plan|planning|trade-?offs?|root cause|security|auth\w*|payment\w*|migrat\w*|race condition|deadlock|performance|refactor\w*|strategy|compare|review|investigate)\b/i;
 const THINK = /\b(why|debug\w*|error|bug|broken|fail\w*|crash\w*|not working|doesn'?t work|still|wrong|fix\w*|explain|how (do|does|should|would|can))\b/i;

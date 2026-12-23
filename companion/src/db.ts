@@ -39,12 +39,15 @@ if (!(db.prepare('select * from pragma_table_info(?)').all('chat_messages') as {
   db.exec('alter table chat_messages add column looked text');   // code mode: the files an answer read (JSON list)
 if (!(db.prepare('select * from pragma_table_info(?)').all('chat_messages') as { name: string }[]).some(c => c.name === 'engine'))
   db.exec('alter table chat_messages add column engine text');   // who wrote a reply: claude or gemini
+if (!(db.prepare('select * from pragma_table_info(?)').all('chat_messages') as { name: string }[]).some(c => c.name === 'options'))
+  db.exec('alter table chat_messages add column options text');   // buttons under a reply (options.ts; JSON list)
 
 if (!new Set((db.prepare('pragma table_info(chats)').all() as { name: string }[]).map(c => c.name)).has('idea_id')) db.exec('alter table chats add column idea_id text');
 // A conversation about an activity from another system (the ingestor): adding detail, or disagreeing with its assessment.
 if (!new Set((db.prepare('pragma table_info(chats)').all() as { name: string }[]).map(c => c.name)).has('activity_id')) db.exec('alter table chats add column activity_id text');
 const acols = new Set((db.prepare('pragma table_info(approvals)').all() as any[]).map(c => c.name));
-for (const c of ['suggested', 'reason']) if (!acols.has(c)) db.exec(`alter table approvals add column ${c} text`);
+// chat_id: a chat asks, not a task (task_id is then ''). action: the button of a push or deploy ("Deploy").
+for (const c of ['suggested', 'reason', 'chat_id', 'action']) if (!acols.has(c)) db.exec(`alter table approvals add column ${c} text`);
 if (!cols.has('folder')) db.exec('alter table tasks add column folder text');   // a Claude Code session continued from the phone: its own folder (never a worktree)
 if (!cols.has('resume_failures')) db.exec('alter table tasks add column resume_failures integer not null default 0');
 for (const f of readdirSync(DATA)) if (f.startsWith('devos.sqlite')) chmodSync(`${DATA}${f}`, 0o600);
@@ -59,7 +62,8 @@ export type Task = { id: string; project: string; prompt: string; status: string
   auto_run: number; auto_started_at: string | null; auto_when: 'leftover' | 'reset'; auto_added_at: string | null; folder: string | null; next_message?: string | null;
   run_model?: string | null; run_effort?: string | null; run_mode?: string | null };
 export type Approval = { id: string; task_id: string; tool: string; input: string; title: string; status: string;
-  message: string | null; created_at: string; answered_at: string | null; suggested: string | null; reason: string | null };
+  message: string | null; created_at: string; answered_at: string | null; suggested: string | null; reason: string | null;
+  chat_id: string | null; action: string | null };
 export type Event = { id: number; task_id: string | null; kind: string; data: unknown; at: string };
 
 export const now = () => new Date().toISOString();
@@ -78,5 +82,8 @@ export function updateTask(id: string, fields: Partial<Task>) {
 /** After a companion restart, nothing is running any more: mark it, so the phone doesn't wait forever. */
 export function markInterrupted() {
   db.prepare("update tasks set status = 'interrupted', updated_at = ? where status in ('running', 'waiting_approval')").run(now());
+  const held = db.prepare("select distinct chat_id from approvals where status = 'pending' and chat_id is not null").all() as { chat_id: string }[];
   db.prepare("update approvals set status = 'expired', answered_at = ? where status = 'pending'").run(now());
+  for (const { chat_id } of held) db.prepare("update chat_messages set status = 'error', error = 'DevOS restarted before you tapped, so nothing ran. Ask for it again.' where chat_id = ? and status = 'writing'").run(chat_id);
+  db.prepare("update chat_messages set status = 'error', error = 'DevOS restarted while this was being written. Ask again.' where status = 'writing'").run();
 }

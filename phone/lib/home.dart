@@ -13,6 +13,8 @@ import 'run_status.dart';
 import 'screens.dart';
 import 'store.dart';
 import 'needs_card.dart';
+import 'choices.dart' show askerTitle;
+import 'notices.dart' show openAsker;
 import 'terminal_screen.dart';
 import 'usage_screen.dart';
 import 'threads_screen.dart';
@@ -204,13 +206,13 @@ class HomeScreen extends StatelessWidget {
                     store: store,
                     approval: ap,
                     header: InkWell(
-                      onTap: () => go(TaskScreen(store: store, taskId: ap['task_id'] as String)),
+                      onTap: () => openAsker(Navigator.of(context), store, ap),
                       child: Row(children: [
                         const Icon(Icons.front_hand, size: 18),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            '${store.tasks[ap['task_id']]?['project'] ?? 'A task'} needs your permission',
+                            askerTitle(store, ap),
                             style: theme.textTheme.titleSmall,
                           ),
                         ),

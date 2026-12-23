@@ -4,6 +4,7 @@
 // The project's switches live in a settings sheet, out of the way.
 import 'package:flutter/material.dart';
 
+import 'choices.dart';
 import 'inbox_screen.dart' show CaptureBar;
 import 'note_screen.dart' show ChatBubble;
 import 'run_status.dart';
@@ -13,7 +14,9 @@ import 'store.dart';
 const _working = ['running', 'waiting_approval', 'queued', 'paused_offline'];
 
 /// The timeline's widgets, to put in the page's list: messages and build blocks in the order they happened.
-List<Widget> sessionTimeline(BuildContext context, Store store, {String? chatId, String? taskId, Future<void> Function(String id)? onKeep}) {
+/// [onSay] sends a message to the chat: what a tap on one of a reply's buttons does.
+List<Widget> sessionTimeline(BuildContext context, Store store,
+    {String? chatId, String? taskId, Future<void> Function(String id)? onKeep, Future<void> Function(String text)? onSay}) {
   final msgs = chatId == null ? const <Json>[] : (store.chatMessages[chatId] ?? const <Json>[]);
   final t = taskId == null ? null : store.tasks[taskId];
   // The build's log comes from the Mac when first shown (an app just opened gets no replay of old events).
@@ -61,6 +64,16 @@ List<Widget> sessionTimeline(BuildContext context, Store store, {String? chatId,
     for (final ap in store.pending(taskId)) {
       out.add(Padding(padding: const EdgeInsets.only(top: 6), child: ApprovalCard(key: ValueKey('s-approval-${ap['id']}'), store: store, approval: ap)));
     }
+  }
+  for (final ap in store.pendingChat(chatId)) {
+    out.add(ApprovalCard(key: ValueKey('c-approval-${ap['id']}'), store: store, approval: ap));
+  }
+  // The answers to the question at the very end: the chat's last reply, or the build when it was the last to speak.
+  final newest = items.where((x) => x.$2 != 'start').lastOrNull;
+  if (newest?.$2 == 'msg' && onSay != null && replyOptions(newest!.$3).isNotEmpty) {
+    out.add(OptionButtons(key: ValueKey('options-${newest.$3['id']}'), options: replyOptions(newest.$3), onPick: onSay));
+  } else if (newest?.$2 == 'ev' && buildOptions(store, taskId).isNotEmpty) {
+    out.add(OptionButtons(key: ValueKey('options-$taskId-${log.length}'), options: buildOptions(store, taskId), onPick: (s) => store.resume(taskId!, s)));
   }
   return out;
 }
@@ -220,12 +233,12 @@ class _BuildBlockState extends State<_BuildBlock> {
 /// The one box, with no Ask/Build switch (asked 2026-12-23: "if I tell it to build it should build, if I ask a question it
 /// should answer"): everything goes to Claude, which answers a question and starts (or tells) the build when told to build.
 class SessionComposer extends StatefulWidget {
-  const SessionComposer({super.key, required this.store, required this.onAsk, required this.onBuild, required this.writing, required this.buildWorking, this.full = true});
+  const SessionComposer({super.key, required this.store, required this.onAsk, required this.onBuild, required this.writing, required this.buildWorking, this.full = true, this.held = false});
   final Store store;
   final bool full;   // Ask has full access (activities always do; a note has a switch)
   final Future<void> Function(String text) onAsk;
   final Future<void> Function(String text) onBuild;
-  final bool writing, buildWorking;
+  final bool writing, buildWorking, held;   // held: a card in the conversation waits for a tap
   @override
   State<SessionComposer> createState() => _SessionComposerState();
 }
@@ -256,7 +269,7 @@ class _SessionComposerState extends State<SessionComposer> {
       ),
       CaptureBar(
         store: widget.store,
-        hint: widget.writing ? 'Claude is writing…' : 'Ask, or say what to build…',
+        hint: widget.held ? 'Tap a button above, or say something else…' : widget.writing ? 'Claude is writing…' : 'Ask, or say what to build…',
         onText: _send,
         onVoice: (path) async {
           await _send(await widget.store.transcribe(path));

@@ -561,6 +561,10 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   List<Json> pending([String? taskId]) =>
       approvals.values.where((a) => a['status'] == 'pending' && (taskId == null || a['task_id'] == taskId)).toList();
 
+  /// What a chat waits on: a push or deploy to tap, or a command Claude Code would stop to ask about.
+  List<Json> pendingChat(String? chatId) =>
+      chatId == null ? const [] : approvals.values.where((a) => a['status'] == 'pending' && a['chat_id'] == chatId).toList();
+
   Map<String, String> get _headers => {'authorization': 'Bearer ${pairing!.token}', 'content-type': 'application/json'};
 
   /// Git repositories on the Mac a project can be linked to, so Claude works there.

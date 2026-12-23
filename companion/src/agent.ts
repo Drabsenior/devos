@@ -9,23 +9,24 @@ import { existsSync, readdirSync, statSync, mkdirSync, readFileSync, copyFileSyn
 import { randomBytes } from 'node:crypto';
 import { CLAUDE_BIN, PROJECTS_DIR, WORKTREES_DIR, STUCK_MS, agentEnv } from './config.ts';
 import { claudeChoice, learnModel, modelLabel, AUTO, type Effort } from './claude.ts';
-import { buildPick } from './auto.ts';
-import { db, now, getTask, getApproval, updateTask, type Task, type Approval } from './db.ts';
+import { buildPick, deployPick } from './auto.ts';
+import { db, now, getTask, pendingApprovals, updateTask, type Task } from './db.ts';
 import { emit } from './events.ts';
 import { currentBranch, snapshot } from './review.ts';
 import { canReachApi, looksOffline } from './net.ts';
 import { setBusy, setOnline, asleepMsSince } from './power.ts';
-import { guardFor, remember, suggestedRules, label, danger, withoutExclusions, OUTWARD, REMOTE_WHY } from './memory.ts';
+import { guardFor, label, danger, withoutExclusions, remote, OUTWARD } from './memory.ts';
 import { onRateLimitEvent, addTaskTokens } from './usage.ts';
 import { repoDir, isReal, projectFolders, workingProjects, SECRET, PROTECTED, bypassOn, envOn } from './folders.ts';
 import { sessionActivity, liveSessions } from './live.ts';
+import { queueAsk, dropAsk, describe } from './asks.ts';
+import { OPTIONS_RULE, DEPLOY_RULE, beforeOptions } from './options.ts';
 import { needTools, NEED_TOOLS, NEEDS_RULES, deliverHook, openNeeds, undelivered, undeliveredCount } from './needs.ts';
 import { notify } from './push.ts';
 import { homedir, tmpdir } from 'node:os';
 import { resolve, relative, isAbsolute, dirname } from 'node:path';
 
 const id = () => randomBytes(4).toString('hex');
-const waiting = new Map<string, (r: PermissionResult) => void>();
 // turnOpen: Claude is working on a message (false once its result is in). bg: background commands still running. After
 // the result of a one-message run, Claude Code stays up while background commands run and answers no control requests
 // (interrupt and stopTask never return): only close() ends it (2026-12-18, task 0719d7b7: a log-follow kept a finished
@@ -185,9 +186,7 @@ export function stop(taskId: string): { state: string } {
   const l = live.get(taskId);
   if (!l) { const t = getTask(taskId); if (!t) throw new Error('unknown task'); return { state: t.status }; }
   if (!l.stopRequested) { l.stopRequested = true; emit(taskId, 'stopping', { background: l.bg.length }); }
-  for (const [aid, resolve] of waiting) if (getApproval(aid)?.task_id === taskId) {
-    waiting.delete(aid); settle(aid, 'expired', null); resolve({ behavior: 'deny', message: 'The task was stopped.', interrupt: true });
-  }
+  for (const a of pendingApprovals()) if (a.task_id === taskId) dropAsk(a.id, 'The task was stopped.');
   if (!l.turnOpen) { l.q.close(); return { state: 'stopping' }; }   // only background commands left: nothing to interrupt
   void l.q.interrupt().catch(() => {});
   // An interrupt that doesn't end the run within seconds (a hung command, a lost control channel) closes it.
@@ -236,9 +235,10 @@ usage allowance resets). Rules for this run:
 // when asked. DevOS asks the phone before each push or deploy; only unattended runs (UNATTENDED) never do them.
 const AS_AT_THE_MAC = `- Work as you would at the Mac, with the same tools and access. When the developer asks, you may push, deploy, read
   server logs and run commands on their servers, the way the project's memory and instructions describe (its deploy path,
-  its servers). DevOS asks the developer on the phone before each push or deploy. Anything irreversible on production
-  data (deleting or bulk-changing real records, messaging or charging real customers, changing production settings)
-  needs their explicit go-ahead in this conversation first.`;
+  its servers). ${DEPLOY_RULE}
+  Anything irreversible on production data (deleting or bulk-changing real records, messaging or charging real
+  customers, changing production settings) needs their explicit go-ahead in this conversation first: ask with
+  AskUserQuestion, which shows them buttons.`;
 
 const FROM_PHONE = `The developer is working with you from their phone, through DevOS, while away from the Mac. You work in
 their own checkout of the project, as at the Mac. Rules for this part:
@@ -416,7 +416,7 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   if (task.worktree && resumeId && withEnv && hadEnv !== 1) prompt = `(Note from DevOS: the project's .env and untracked config files (google-services.json, local.properties and the like) are now in your folder, copied in by the developer's choice, so builds, the app, scripts and tests work and connect as on the developer's machine. Forget earlier conclusions that these files are missing or that you can't reach the database. Use them freely, but don't print their contents. Test as on the Mac, with the test accounts your memory and the project's instructions name; ask before anything irreversible to real data.)\n\n${prompt}`;
   if (task.worktree && resumeId && !withEnv && hadEnv === 1) prompt = `(Note from DevOS: the project's .env is no longer in your folder: the code can't reach the database now.)\n\n${prompt}`;
   db.prepare('update tasks set env_noted = ? where id = ?').run(withEnv ? 1 : 0, task.id);
-  const append = [unattended ? UNATTENDED : '', real ? (withEnv ? REAL_WITH_ENV : REAL) : '', task.folder ? FROM_PHONE : '', NEEDS_RULES,
+  const append = [unattended ? UNATTENDED : '', real ? (withEnv ? REAL_WITH_ENV : REAL) : '', task.folder ? FROM_PHONE : '', NEEDS_RULES, OPTIONS_RULE,
     real || task.folder ? `The developer's projects on this Mac:\n${projectFolders()}` : ''].filter(Boolean).join('\n\n');
   // The same Claude Code as at the Mac (2026-12-18): its system prompt, the developer's settings and CLAUDE.md files
   // (user, project, local: permission rules, hooks, auto-mode rules), and the model and effort the Mac uses unless the
@@ -430,10 +430,10 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
     else {
       const last = db.prepare("select data from events where task_id = ? and kind = 'result' order by id desc limit 1").get(task.id) as { data: string } | undefined;
       const lastOk = last ? JSON.parse(last.data)?.ok : null;
-      const p = await buildPick({ prompt, project: task.project,
+      const p = deployPick(prompt) ?? await buildPick({ prompt, project: task.project,
         previous: resumeId && before.run_model ? { model: modelLabel(before.run_model), effort: before.run_effort ?? null, status: lastOk === true ? 'finished' : lastOk === false ? 'without finishing' : 'stopped' } : undefined });
       choice = { ...choice, model: p.model, effort: p.effort };
-      emit(task.id, 'note', { text: `Auto picked ${modelLabel(p.model)} · ${p.effort}: ${p.why}` });
+      emit(task.id, 'note', { text: `Auto picked ${modelLabel(p.model)}${p.effort ? ` · ${p.effort}` : ''}: ${p.why}` });
     }
   }
   const bashGuard = dontAskOn ? hardGuard(strict) : withEnv ? envGuard(guardFor(strict)) : guardFor(strict);
@@ -457,6 +457,7 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
       : askPhone(task.id, tool, input, o) } });
   const l: Live = { q, lastEventAt: Date.now(), stuck: false, stopRequested: false, turnOpen: true, bg: [] };
   live.set(task.id, l); refreshBusy();
+  const words = beforeOptions();
   try {
     for await (const m of q) {
       l.lastEventAt = Date.now();
@@ -481,7 +482,7 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
         emit(task.id, 'retry', { attempt: r.attempt, max: r.max_retries, delay_ms: r.retry_delay_ms, status: r.error_status });
       }
       if (m.type === 'assistant') {
-        progressed = true; l.turnOpen = true;   // also when a background command's end wakes Claude for another turn
+        words.see(m); progressed = true; l.turnOpen = true;   // also when a background command's end wakes Claude for another turn
         for (const b of m.message.content as any[]) {
           if (b.type === 'text' && b.text.trim()) emit(task.id, 'text', { text: b.text });
           if (b.type === 'tool_use') emit(task.id, 'tool', { tool: b.name, title: describe(b.name, b.input, dir) });
@@ -494,7 +495,7 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
       }
       if (m.type === 'result') {
         addTaskTokens(task.id, (m as any).modelUsage);
-        const r = m as any; const text = l.stopRequested ? 'Stopped from the phone' : String(r.result ?? r.errors?.join('; ') ?? r.subtype);
+        const r = m as any; const text = l.stopRequested ? 'Stopped from the phone' : words.whole(String(r.result ?? r.errors?.join('; ') ?? r.subtype));
         // Read the outcome from is_error and terminal_reason, never from subtype (spike 07, ADR 0009).
         if (['five_hour_line_reached', 'blocking_limit'].includes(r.terminal_reason)) limited ??= { resets_at: null, window: r.terminal_reason === 'five_hour_line_reached' ? 'five_hour' : null };
         if (!r.is_error && r.subtype === 'success') outcome = { status: 'done', result: text, cost: r.total_cost_usd ?? null };
@@ -590,69 +591,22 @@ const envGuard = (guard: (input: any) => Promise<any>) => async (input: any) => 
 export const hardGuard = (strict: boolean) => async (input: any) => {
   const cmd = String(input?.tool_input?.command ?? ''); const why = danger(cmd);
   if (!why) return {};
-  return OUTWARD.has(why) || why === REMOTE_WHY ? guardFor(strict)(input) : {};
+  return OUTWARD.has(why) || (strict && remote(cmd)) ? guardFor(strict)(input) : {};
 };
 
+/** Claude's requests and questions (AskUserQuestion) wait on the phone (asks.ts); the answer goes back as the tool's
+ *  input, as at the Mac's terminal (2026-12-22: questions used to be refused with "make a reasonable choice"). */
 function askPhone(taskId: string, tool: string, input: Record<string, unknown>,
   { signal, suggestions, decisionReason }: { signal: AbortSignal; suggestions?: unknown; decisionReason?: string }): Promise<PermissionResult> {
-  // Claude's questions (AskUserQuestion) wait on the phone like an approval; the answer goes back as the tool's input,
-  // as at the Mac's terminal (2026-12-22: they used to be refused with "make a reasonable choice").
-  const aid = id(); const t = now();
-  const reason = decisionReason?.startsWith('DevOS guard') ? decisionReason : null;   // the guard's reason is for the card
-  db.prepare('insert into approvals (id, task_id, tool, input, title, status, created_at, suggested, reason) values (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(aid, taskId, tool, JSON.stringify(input), describe(tool, input, getTask(taskId)?.worktree ?? getTask(taskId)?.folder), 'pending', t, JSON.stringify(suggestedRules(suggestions)), reason);
-  emit(taskId, 'approval', getApproval(aid));
+  const t = getTask(taskId);
+  const { answered } = queueAsk({ task_id: taskId }, tool, input, t?.worktree ?? t?.folder, { signal, suggestions,
+    reason: decisionReason?.startsWith('DevOS guard') ? decisionReason : null,   // the guard's reason is for the card
+    before: () => {
+      emit(taskId, 'task', updateTask(taskId, { status: 'running' }));
+      const l = live.get(taskId); if (l) l.lastEventAt = Date.now();   // waiting for the user is not being stuck
+    } });
   emit(taskId, 'task', updateTask(taskId, { status: 'waiting_approval' }));
-  return new Promise(resolve => {
-    waiting.set(aid, resolve);
-    signal.addEventListener('abort', () => { if (waiting.delete(aid)) settle(aid, 'expired', null); });
-  });
-}
-
-export function answer(approvalId: string, decision: 'allow' | 'deny', message?: string, answers?: Record<string, string>): Approval {
-  const a = getApproval(approvalId);
-  if (!a) throw new Error('unknown approval');
-  const resolve = waiting.get(approvalId);
-  if (a.status !== 'pending' || !resolve) throw new Error(`approval is ${a.status === 'pending' ? 'no longer waited for' : a.status}`);
-  if (a.tool === 'AskUserQuestion') {   // an answer, not a permission: nothing to remember
-    const input = JSON.parse(a.input);
-    const given = Object.fromEntries(Object.entries(answers ?? {}).filter(([q, v]) => typeof v === 'string' && v.trim()).map(([q, v]) => [q, v.trim()]));
-    if (decision === 'allow' && !Object.keys(given).length) throw new Error('no answer given');
-    waiting.delete(approvalId);
-    const updated = settle(approvalId, decision === 'allow' ? 'answered' : 'denied', decision === 'allow' ? JSON.stringify(given) : (message ?? null));
-    emit(a.task_id, 'task', updateTask(a.task_id, { status: 'running' }));
-    const l = live.get(a.task_id); if (l) l.lastEventAt = Date.now();
-    resolve(decision === 'allow' ? { behavior: 'allow', updatedInput: { ...input, answers: given } }
-      : { behavior: 'deny', message: message || "The developer skipped this question. Make a reasonable choice, say which, and go on." });
-    return updated;
-  }
-  waiting.delete(approvalId);
-  const updated = settle(approvalId, decision === 'allow' ? 'allowed' : 'denied', message ?? null);
-  // Remember the answer for the whole user (ADR 0008). Guard prompts are remembered too, but their rules are never proposed.
-  remember({ project: getTask(a.task_id)?.project ?? '', task_id: a.task_id, tool: a.tool, input: JSON.parse(a.input),
-    suggested: JSON.parse(a.suggested ?? '[]'), answer: decision, source: 'phone' });
-  emit(a.task_id, 'task', updateTask(a.task_id, { status: 'running' }));
-  const l = live.get(a.task_id); if (l) l.lastEventAt = Date.now();   // waiting for the user is not being stuck
-  resolve(decision === 'allow' ? { behavior: 'allow' } : { behavior: 'deny', message: message || 'The developer denied this from the phone.' });
-  return updated;
-}
-
-function settle(approvalId: string, status: string, message: string | null): Approval {
-  db.prepare('update approvals set status = ?, message = ?, answered_at = ? where id = ?').run(status, message, now(), approvalId);
-  const a = getApproval(approvalId)!;
-  emit(a.task_id, 'approval', a);
-  return a;
-}
-
-/** One line a person can approve on a phone screen. Paths inside the task's own copy are shown relative to it. */
-function describe(tool: string, input: any, cwd?: string | null): string {
-  const s = (v: unknown) => { let t = String(v ?? '').replace(/\s+/g, ' '); if (cwd) t = t.split(`${cwd}/`).join(''); return t.slice(0, 200); };
-  if (tool === 'Bash') return `Run: ${s(input.command)}`;
-  if (['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(tool)) return `${tool}: ${s(input.file_path ?? input.notebook_path)}`;
-  if (tool === 'Read') return `Read: ${s(input.file_path)}`;
-  if (tool === 'WebFetch') return `Fetch: ${s(input.url)}`;
-  if (tool === 'AskUserQuestion') return `Claude asks: ${s(input.questions?.[0]?.question)}`;
-  return `${tool}: ${s(JSON.stringify(input))}`;
+  return answered;
 }
 
 function preview(content: unknown): string {

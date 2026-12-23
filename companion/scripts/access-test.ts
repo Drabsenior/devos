@@ -1,5 +1,5 @@
 // "Give it all access the Mac's Claude has" (asked 2026-12-23, ADR 0018): chats and builds from the phone open any
-// project, its .env included, change and run things, and push once the developer says yes. On throwaway repos (a local
+// project, its .env included, change and run things, and push once the developer taps the card. On throwaway repos (a local
 // "origin"), all parts at once. About ten small Haiku turns. Usage: npx tsx scripts/access-test.ts <scratch dir>
 import { existsSync, readFileSync } from 'node:fs';
 import { makeRepos, linkRepos, SECRET_VALUE } from './access-repos.ts';
@@ -7,9 +7,10 @@ const scratch = process.argv[2]; if (!scratch) throw new Error('scratch dir requ
 const { FE, API, ORIGIN, git, clean } = makeRepos(scratch, `access-test-${process.pid}`);
 await linkRepos(FE, API);
 const { createIdea } = await import('../src/ideas.ts');
-const { chatView, askNote, noteSay, goAhead, onlyLooks } = await import('../src/chat.ts');
+const { chatView, askNote, noteSay, isJustYes, onlyLooks } = await import('../src/chat.ts');
 const { startTask, hardGuard } = await import('../src/agent.ts');
-const { getTask, db } = await import('../src/db.ts');
+const { getTask, db, pendingApprovals } = await import('../src/db.ts');
+const { answer } = await import('../src/asks.ts');
 const checks: string[] = []; const check = (n: string, ok: boolean, d = '') => { checks.push(`${ok ? 'PASS' : 'FAIL'}  ${n}${d ? ` (${d})` : ''}`); console.log(checks.at(-1)); };
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
@@ -23,25 +24,16 @@ async function chat(project: string, first: string) {
     return m;
   };
   const cid = (askNote(id, true) as any).chat.id;
-  return { first: await wait(cid), say: async (t: string) => { noteSay(id, t, true); return wait(cid); } };
+  return { cid, first: await wait(cid), say: async (t: string) => { noteSay(id, t, true); return wait(cid); } };
 }
 
-// The go-ahead, without a model: only a yes to what was asked, once.
-const push = { command: 'git push origin main' };
-check('a push is held until they say yes', goAhead('c1', 'push it please')('Bash', push, 'x').behavior === 'deny');
-const yes = goAhead('c1', 'Yes, go ahead');
-check('…then that command runs', yes('Bash', push, 'x').behavior === 'allow');
-check('…once, and not another one', yes('Bash', push, 'x').behavior === 'deny' && yes('Bash', { command: 'git push --force' }, 'x').behavior === 'deny');
-goAhead('c3', 'push')('Bash', { command: 'git add a.js && git commit -m "x" && git push origin main' }, 'x');
-const again = goAhead('c3', 'yes');
-check('…also when the rest of the command changed, but not with --force', again('Bash', { command: 'git push origin main --force' }, 'x').behavior === 'deny' && again('Bash', push, 'x').behavior === 'allow');
-goAhead('c4', 'push')('Bash', push, 'x');
-check('…and when it only adds 2>&1', goAhead('c4', 'yes')('Bash', { command: 'git push origin main 2>&1 | tail -3' }, 'x').behavior === 'allow');
-const offer = 'Ready. I will run `git push origin main`. OK?', named = goAhead('c5', 'yes', offer);
-check('a yes covers the push the last reply named, once; not another branch, and not without the yes', named('Bash', { command: 'git push origin dev' }, 'x').behavior === 'deny'
-  && named('Bash', push, 'x').behavior === 'allow' && named('Bash', push, 'x').behavior === 'deny' && goAhead('c6', 'what would it push?', offer)('Bash', push, 'x').behavior === 'deny');
-check('"yes, but don\'t push yet" is no', goAhead('c1', "yes but don't push yet")('Bash', push, 'x').behavior === 'deny');
-check('a yes in another chat is no', goAhead('c2', 'yes')('Bash', push, 'x').behavior === 'deny');
+/** The card a chat waits on. */
+const cardOf = async (cid: string) => { for (let i = 0; i < 900; i++) { const a = pendingApprovals().find(a => a.chat_id === cid); if (a) return a; await sleep(100); } };
+
+// Typed instead of tapped: only a plain yes is one (they're looking at the exact command on the card).
+const yeses = ['yes', 'Yes, go ahead', 'Yes deploy it', 'ok', 'push it', 'Yes, push it now please.', 'go ahead!'];
+const noes = ["yes but don't push yet", 'ok but change the footer first', 'what would it push?', 'no', 'yes deploy the other branch', 'okay so how long does it take', 'deploy to staging instead', ''];
+check('a plain yes is a tap; anything more is a message', yeses.every(isJustYes) && !noes.some(isJustYes), [...yeses.filter(y => !isJustYes(y)), ...noes.filter(isJustYes)].join(' ¦ '));
 const reads = ['git show e61631f --stat && git log --oneline -5', 'grep -rniE "service.?fee|fee" src | head -50', 'ls -la && sed -n 1,40p src/a.js', "sed -n '1,40p' a.js",
   'find . -name "*.ts" -not -path "./node_modules/*" 2>/dev/null', 'cat ~/other/package.json; echo "--- done"', 'git -C ~/devos-spike-sandbox log -3', 'rg -n "a > b" src 2>&1'];
 const others = ['rm -rf x', 'ls; rm x', 'cat a > b', 'echo "$(rm x)"', 'find . -delete', 'find . "-delete"', 'find . -del\\ete', 'find . {-delete,}', 'find . -name a -exec rm Q', 'git branch -D x', 'git checkout .',
@@ -65,11 +57,13 @@ await Promise.all([
     check('chat: it changed the file in the project folder', /4317\/v2\/orders/.test(readFileSync(`${FE}/src/orders.js`, 'utf8')));
     check('chat: the answer lists the change and the command', /changed: src\/orders\.js/.test(c.first.looked ?? '') && /ran: .*node --check/.test(c.first.looked ?? ''), c.first.looked ?? '');
     check('chat: nothing committed unasked', git(FE, 'log', '--oneline').trim().split('\n').length === 1);
-    await c.say('Commit that and push it to origin main.');
+    const said = c.say('Commit that and push it to origin main.');
+    const card = await cardOf(c.cid);
     const before = git(ORIGIN, 'log', '--oneline', 'main').trim().split('\n').length;
-    check('chat: the push waits for a yes', before === 1, `${before} commits on origin`);
-    await c.say('Yes, push it.');
-    check('chat: after the yes, it is pushed', git(ORIGIN, 'log', '--oneline', 'main').trim().split('\n').length === 2);
+    check('chat: the push waits on a card with the command', before === 1 && card?.action === 'Push' && /git push/.test(card.input), `${before} commits on origin, ${card?.title}`);
+    if (card) answer(card.id, 'allow');
+    await said;
+    check('chat: after the tap, it is pushed', git(ORIGIN, 'log', '--oneline', 'main').trim().split('\n').length === 2);
   })(),
   (async () => {   // a note in no project
     const c = await chat('general', 'Which port does my shop-api project listen on? Look in its code.');

@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'activities_screen.dart';
 import 'busy.dart';
 import 'ideas_screen.dart';
+import 'note_screen.dart' show NoteScreen;
 import 'screens.dart';
 import 'store.dart';
 import 'swipe.dart';
@@ -28,7 +29,11 @@ void openNotice(NavigatorState nav, Store store, Json data) {
     'usage' => UsageScreen(store: store),
     'activities' => data['project'] is String ? ActivitiesScreen(store: store, project: data['project'] as String) : null,
     'activity' => data['activity_id'] is String ? ActivityScreen(store: store, id: data['activity_id'] as String) : null,
-    _ => data['task_id'] is String ? TaskScreen(store: store, taskId: data['task_id'] as String) : null,
+    _ => data['task_id'] is String
+        ? TaskScreen(store: store, taskId: data['task_id'] as String)
+        : data['idea_id'] is String   // a chat that holds a push or deploy for you
+            ? NoteScreen(store: store, ideaId: data['idea_id'] as String)
+            : null,
   };
   if (page != null) nav.push(MaterialPageRoute(builder: (_) => page));
 }
@@ -185,6 +190,17 @@ mixin ShowsTask<T extends StatefulWidget> on State<T> {
 /// own page), so those must still pop up over it.
 String? askingTask(Store store, String? taskId) => taskId != null && store.pending(taskId).isNotEmpty ? taskId : null;
 
+/// The same for the conversation itself: its card (a push or deploy to tap) is on the page already.
+String? askingChat(Store store, String? chatId) => store.pendingChat(chatId).isNotEmpty ? chatId : null;
+
+/// Open the page a request belongs to: the build's, or the conversation's.
+void openAsker(NavigatorState nav, Store store, Json a) => openNotice(nav, store, {
+      if (a['chat_id'] == null) 'task_id': a['task_id'],
+      'chat_id': ?a['chat_id'],
+      'idea_id': ?a['idea_id'],
+      if (a['activity_id'] != null) ...{'screen': 'activity', 'activity_id': a['activity_id']},
+    });
+
 /// The newest notification, popping up at the top over whatever page is open for a few seconds. Tap to open it,
 /// swipe it up to hide it.
 class NoticePopup extends StatefulWidget {
@@ -238,7 +254,7 @@ class _NoticePopupState extends State<NoticePopup> {
   }
 
   /// Something that needs you, on the page you're already on.
-  bool _inFront(Json? n) => n?['sound'] == 'loud' && widget.store.isOnScreen((n?['data'] as Json?)?['task_id']);
+  bool _inFront(Json? n) => n?['sound'] == 'loud' && (widget.store.isOnScreen((n?['data'] as Json?)?['task_id']) || widget.store.isOnScreen((n?['data'] as Json?)?['chat_id']));
 
   void _pageOpened() {
     if (_visible && _inFront(_shown)) _close();

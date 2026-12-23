@@ -4,6 +4,7 @@
 import 'package:flutter/material.dart';
 
 import 'inbox_screen.dart' show CaptureBar;
+import 'choices.dart';
 import 'note_screen.dart' show ChatBubble;
 import 'store.dart';
 import 'threads_screen.dart' show QuestionCard, ThreadRow, ThreadsScreen;
@@ -122,6 +123,15 @@ class _BriefScreenState extends State<BriefScreen> {
                       const SizedBox(height: 8),
                     ],
                   ],
+                  if (replyOptions(msgs.lastOrNull).isNotEmpty)
+                    OptionButtons(
+                      key: ValueKey('options-${msgs.last['id']}'),
+                      options: replyOptions(msgs.last),
+                      onPick: (t) async {
+                        await store.chatSay(widget.chatId, t);
+                        _toEnd();
+                      },
+                    ),
                 ]),
               ),
               CaptureBar(

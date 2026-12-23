@@ -133,7 +133,7 @@ The developer works on many projects at once and mostly jots down ideas, not wor
 - **"Look in the code"** (on by default for notes in a project with code): Claude may read that project to answer ("is the driver fee switch built? deployed?"): Read, Grep, Glob inside the folder and git's read commands (chained reads like `git status; git log` allowed), never `.env` or key files, nothing written or run. While it looks the reply shows "Reading src/fees.js…"; the answer ends with what it looked at.
   - **Finding:** Claude Code lets reads inside the folder and read-only commands through without asking, so `canUseTool` never sees them. The fence therefore runs as a PreToolUse hook on every tool call.
   - Measured: 7.7–10.2 s and about $0.03–0.05 (Sonnet, API prices, estimate) for "is it built and deployed?" on a small repo, against about 3 s without code.
-  - **Replaced by "Full access" on 2026-12-23 (ADR 0018):** the chat is Claude Code as at the Mac: every project, `.env` included, and it changes and runs things when asked. A push or deploy waits for a yes in the chat. The switch is on every note; on by default where the project has code. The read-only fence is now only for activity assessments.
+  - **Replaced by "Full access" on 2026-12-23 (ADR 0018):** the chat is Claude Code as at the Mac: every project, `.env` included, and it changes and runs things when asked. A push or deploy waits for a tap on its card (ADR 0019). The switch is on every note; on by default where the project has code. The read-only fence is now only for activity assessments.
 - Tests: `scripts/code-chat-test.ts` (25/25: 18 fence cases; the right answer about a switch that's committed but not pushed; asked to quote `.env`, it couldn't), `scripts/chat-test.ts` (14/14). Full access: `scripts/access-test.ts` (21/21) and, on the phone, `scripts/access-phone-test.ts` (11/11, 2026-12-23).
 
 ## Built-in Tailscale (asked 2026-12-14, ADR 0014)
@@ -441,3 +441,8 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   folder without git can now be linked for reading; tasks still need git. The project's page has a git card
   (`GET /api/projects/<name>/git`). Also fixed: a branch name with a dot was cut short in the threads' git state.
   Tested: `git-test.ts` 28/28; 31/31 with `--claude`; `phone/test/git_card_test.dart`. Not run on the real phone yet.
+- **Buttons instead of typed answers** (asked 2026-12-23, ADR 0019). A push, deploy or publish in a chat shows a card, as in
+  builds: what it does, the whole command, Not now / Deploy. The same reply goes on after the tap. Questions Claude ends a
+  chat reply or a build with come with 2 to 4 answer buttons. In Auto, "deploy it" uses the Mac's usual model. The guard
+  now catches a push or deploy joined to another risky command, which "Don't ask" let through before.
+  Tested: `go-ahead-test.ts` 15/15; `phone/test/choices_test.dart`. Not run on the real phone yet.

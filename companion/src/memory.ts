@@ -42,19 +42,24 @@ const REMOTE = /(^|[;&|(\n]\s*|\b(sudo|exec|time|timeout\s+\S+)\s+)((ssh|scp|sft
 const REMOTE_CHANGE = /\b(docker(-compose)?\s+(compose\s+)?(up|down|build|restart|stop|start|rm|run|kill|pull)|pm2\s+(restart|reload|start|stop|delete)|systemctl\s+(restart|stop|start|reload|enable|disable)|service\s+\S+\s+(restart|stop|start|reload)|nginx\s+-s|git\s+(pull|checkout|reset|merge|switch)|npm\s+(i|install|ci)\b|deploy|run-prod|release)/;
 export const OUTWARD = new Set(['pushes to a remote', 'publishes a package', 'deploys or releases something']);
 export const REMOTE_WHY = 'runs commands on another machine';
+/** Runs something on another machine, whatever else the command does. */
+export const remote = (command: string) => REMOTE.test(withoutHeredocs(command));
 /** A heredoc's body is text, not commands (2026-12-19: writing a file that mentions ssh was refused as a deploy). */
 const withoutHeredocs = (c: string) => c.replace(/<<-?\s*['"]?(\w+)['"]?[^\n]*\n[\s\S]*?\n\s*\1\s*(?=\n|$)/g, '<<heredoc');
 
+const PUSH = new RegExp(`${GIT}push\\b`), PUBLISH = /\bnpm\s+publish\b|\byarn\s+publish\b|\bpnpm\s+publish\b/;
+// The first match is the reason given, so what reaches beyond this Mac comes first (2026-12-23: "git commit --amend &&
+// git push" counted only as rewriting a commit, and with "Don't ask" on it pushed without asking).
 const DANGER: [RegExp, string][] = [
+  [PUSH, 'pushes to a remote'],
+  [PUBLISH, 'publishes a package'],
+  [DEPLOY, 'deploys or releases something'],
   [/--amend\b/, 'rewrites a commit'],
-  [new RegExp(`${GIT}push\\b`), 'pushes to a remote'],
   [/\breset\s+--hard\b/, 'throws away changes'],
   [new RegExp(`${GIT}rebase\\b|${GIT}pull\\b[^|;&]*--rebase\\b`), 'rewrites history'],
   [/\bbranch\s+(-D|--delete\s+--force|-d\s+--force)\b/, 'deletes a branch'],
   [/\bconfig\s+--global\b/, 'changes your global git settings'],
   [/\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|-r\s+-f|-f\s+-r|--recursive\s+--force|--force\s+--recursive)\b/, 'deletes files recursively'],
-  [/\bnpm\s+publish\b|\byarn\s+publish\b|\bpnpm\s+publish\b/, 'publishes a package'],
-  [DEPLOY, 'deploys or releases something'],
   [/\bsudo\b/, 'runs as administrator'],
   [/\b(curl|wget)\b[^|]*\|\s*(ba|z)?sh\b/, 'runs a downloaded script'],
 ];
@@ -75,11 +80,22 @@ export function danger(full: string): string | null {
   return null;
 }
 
+/** The button for a command that reaches beyond this Mac ("Deploy", "Push and deploy"), or null when it doesn't. */
+export function outwardAction(full: string): string | null {
+  const c = withoutHeredocs(full); const does: string[] = [];
+  if (PUSH.test(c)) does.push(/\bpush\b[^|;&\n]*\s(--force\S*|-[a-zA-Z]*f[a-zA-Z]*|--delete|-d|--mirror|\+\S+|:\S+)(\s|$)/.test(c) ? 'Force push' : 'Push');
+  if (PUBLISH.test(c) || /\bflutter\s+pub\s+publish\b/.test(c)) does.push('Publish');
+  else if ((REMOTE.test(c) && REMOTE_CHANGE.test(c)) || DEPLOY.test(c)) does.push(/\bgh\s+(pr|release|repo)\s/.test(c) ? 'Go ahead' : /\bdocker\s+(compose\s+)?push\b/.test(c) ? 'Push' : 'Deploy');
+  if (!does.length) return null;
+  return [...new Set(does)].map((d, i) => i ? d.toLowerCase() : d).join(' and ');
+}
+
 /** PreToolUse hook: risky Bash commands always go to the phone, even when an allow rule matches. In an automatic run
  *  (milestone 7) or a real project (milestone 12), pushing, deploying and publishing are refused outright. */
 export const guardFor = (strict: boolean) => async (input: any) => {
-  const why = input?.tool_name === 'Bash' ? danger(String(input?.tool_input?.command ?? '')) : null;
+  const cmd = input?.tool_name === 'Bash' ? String(input?.tool_input?.command ?? '') : ''; let why = danger(cmd);
   if (!why) return {};
+  if (strict && !OUTWARD.has(why) && remote(cmd)) why = REMOTE_WHY;   // "rm -rf x; ssh host …" too
   if (strict && (OUTWARD.has(why) || why === REMOTE_WHY)) return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const,
     permissionDecisionReason: `DevOS guard: this ${why}. Nobody is watching this automatic run, so DevOS never pushes, deploys, publishes or runs commands on other machines in it: leave it for the developer and say so in your summary.` } };
   if (why === REMOTE_WHY) return {};   // as at the Mac: the developer's permission rules (or auto mode) decide

@@ -10,7 +10,7 @@ import 'busy.dart';
 import 'session.dart';
 import 'note_screen.dart' show replyStyle;
 import 'screens.dart' show ConnectionChip, HomeButton, ChangesScreen;
-import 'notices.dart' show ShowsTask, askingTask;
+import 'notices.dart' show ShowsTask, askingTask, askingChat;
 import 'store.dart';
 import 'scroll_down.dart';
 
@@ -305,7 +305,7 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
   @override
   Store get store => widget.store;
   @override
-  String? get shownTask => askingTask(store, store.activities[widget.id]?['task_id'] as String?);
+  String? get shownTask => askingTask(store, store.activities[widget.id]?['task_id'] as String?) ?? askingChat(store, store.activities[widget.id]?['chat_id'] as String?);
 
   @override
   void initState() {
@@ -399,7 +399,7 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
           final ts = a['task_status'] as String?;
           final working = const ['running', 'waiting_approval', 'queued', 'paused_offline'].contains(ts);
           final steps = taskId == null ? 0 : (store.log[taskId]?.length ?? 0);
-          _follow(msgs.length * 100000 + (msgs.isEmpty ? 0 : (msgs.last['text'] as String).length) + steps * 7);
+          _follow(msgs.length * 100000 + (msgs.isEmpty ? 0 : (msgs.last['text'] as String).length) + steps * 7 + store.pendingChat(cid).length);
           final talked = msgs.isNotEmpty || taskId != null;
           Widget section(String title, String? text) => text == null || text.trim().isEmpty
               ? const SizedBox.shrink()
@@ -524,12 +524,13 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
                       child: Text('Ask about it or push back, then switch the box to Build when you want it done. You decide the scope.',
                           style: theme.textTheme.bodySmall),
                     ),
-                  ...sessionTimeline(context, store, chatId: cid, taskId: taskId),
+                  ...sessionTimeline(context, store, chatId: cid, taskId: taskId, onSay: _ask),
                 ]),
               ),
               SessionComposer(
                 store: store,
                 writing: writing,
+                held: store.pendingChat(cid).isNotEmpty,
                 buildWorking: working,
                 onAsk: _ask,
                 onBuild: _build,

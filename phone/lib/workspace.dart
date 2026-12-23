@@ -12,6 +12,8 @@ import 'ideas_screen.dart' show openStatuses, priorityIcons, projectLabel;
 import 'inbox_screen.dart' show kMemoConfig;
 import 'live_screen.dart' show LiveSessionScreen, liveActive, liveStatus;
 import 'needs_card.dart';
+import 'choices.dart' show askerTitle;
+import 'notices.dart' show openAsker;
 import 'note_screen.dart' show NoteScreen;
 import 'prompts_screen.dart' show ago;
 import 'screens.dart' show TaskScreen, ApprovalCard, ChangesScreen, taskStatusIcon, statusLabel;
@@ -313,8 +315,13 @@ class WorkspaceState extends State<Workspace> {
               key: ValueKey('ws-approval-${a['id']}'),
               store: store,
               approval: a,
-              header: _OpenLine('${store.tasks[a['task_id']]?['project'] ?? 'A task'} needs your permission',
-                  () => _select('task:${a['task_id']}', project: store.tasks[a['task_id']]?['project'] as String?)),
+              header: _OpenLine(
+                  askerTitle(store, a),
+                  () => a['idea_id'] != null
+                      ? _select('note:${a['idea_id']}', project: a['project'] as String?)
+                      : a['chat_id'] != null
+                          ? openAsker(Navigator.of(context), store, a)
+                          : _select('task:${a['task_id']}', project: (a['project'] ?? store.tasks[a['task_id']]?['project']) as String?)),
             ),
           for (final t in stuck)
             _Line(Icons.report, t['prompt'] as String, '${t['project']} · ${statusLabel(t)}', () => _select('task:${t['id']}', project: t['project'] as String?)),

@@ -6,7 +6,7 @@ import { listSources, upsertSource, pull, listActivities, getActivity, bulk, rea
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
-import { listProjects, startTask, startInFolder, answer, resume, stop, keepWaiting, continueSession, runStates, whyNotContinue, continuedFrom } from './agent.ts';
+import { listProjects, startTask, startInFolder, resume, stop, keepWaiting, continueSession, runStates, whyNotContinue, continuedFrom } from './agent.ts';
 import { status as macStatus, setAway, powerAction } from './power.ts';
 import { db, listTasks, pendingApprovals } from './db.ts';
 import { projectGit } from './git.ts';
@@ -26,6 +26,7 @@ import { addVoiceMemo, transcribe, geminiKey, speechToText } from './voice.ts';
 import { forgetFix, learn, learnFromEdit, learnFromMessage, listFixes, spokenNames } from './heard.ts';
 import { startLive, addPcm, endLive } from './voicelive.ts';
 import { usageStatus, poll as pollUsage, setNotifySettings } from './usage.ts';
+import { answer, approvalView } from './asks.ts';
 import { listNeeds, answerNeed } from './needs.ts';
 import { addThought, editThought, act, route, listInbox, routerStats, projectsWithDescriptions, projectsToPick, setProjectDescription, releaseHeld } from './inbox.ts';
 import { eventsSince, lastEventId, subscribe, taskEvents, emit } from './events.ts';
@@ -368,7 +369,7 @@ export function makeServer(token: string) {
         try { return send(res, 200, { activity: await markDoneThere(id) }); } catch (e) { return send(res, 502, { error: (e as Error).message }); }
       }
       if (req.method === 'GET' && url.pathname === '/api/notices') return send(res, 200, { notices: listNotices(Number(url.searchParams.get('limit') ?? 100)) });
-      if (req.method === 'GET' && url.pathname === '/api/tasks') return send(res, 200, { tasks: listTasks(Number(url.searchParams.get('limit') ?? 50)), approvals: pendingApprovals(), runs: runStates(), last_event_id: lastEventId() });
+      if (req.method === 'GET' && url.pathname === '/api/tasks') return send(res, 200, { tasks: listTasks(Number(url.searchParams.get('limit') ?? 50)), approvals: pendingApprovals().map(approvalView), runs: runStates(), last_event_id: lastEventId() });
       const te = url.pathname.match(/^\/api\/tasks\/([0-9a-f]+)\/events$/);   // one task's whole log, for opening an older task
       if (req.method === 'GET' && te) return send(res, 200, { events: taskEvents(te[1]) });
       if (req.method === 'POST' && url.pathname === '/api/tasks') {

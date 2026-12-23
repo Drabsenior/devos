@@ -85,11 +85,18 @@ export function startPush() {
   subscribe(e => {
     const d = e.data as any; const project = e.task_id ? getTask(e.task_id)?.project ?? 'DevOS' : 'DevOS';
     let text: string | null = null;
-    if (e.kind === 'approval' && d.status === 'pending') text = `${project}: a task is waiting for your approval`;
+    if (e.kind === 'approval' && d.status === 'pending') text = d.action ? `${project}: ${d.action}? Tap to look and confirm` : `${project}: a task is waiting for your approval`;
     else if (e.kind === 'task' && d.status === 'done') text = `${project}: a task finished`;
     else if (e.kind === 'task' && d.status === 'failed') text = `${project}: a task failed`;
     else if (e.kind === 'task' && d.status === 'needs_you') text = `${project}: a task couldn't resume after a network drop`;
     else if (e.kind === 'stuck') text = `${project}: a task may be stuck`;
+    // A chat holding a push or deploy (or a command Claude Code would ask about) until you tap: its page has the card.
+    if (e.kind === 'approval' && d.status === 'pending' && d.chat_id) {
+      notify('DevOS', `${d.project ?? 'A chat'}: ${d.action ? `${d.action}? Tap to look and confirm` : 'Claude needs your OK to go on'}`,
+        { chat_id: d.chat_id, ...(d.idea_id ? { idea_id: d.idea_id } : {}), ...(d.activity_id ? { screen: 'activity', activity_id: d.activity_id } : {}) },
+        `chat-${d.chat_id}`, 'loud').catch(err => console.error(`push: ${(err as Error).message}`));
+      return;
+    }
     if (!text || !e.task_id) return;
     // A finished or failed task rings with DevOS's own sound (asked 2026-12-16); questions use the loud channel.
     const sound: Sound = e.kind === 'approval' || d.status === 'needs_you' ? 'loud' : e.kind === 'task' && (d.status === 'done' || d.status === 'failed') ? 'done' : 'quiet';

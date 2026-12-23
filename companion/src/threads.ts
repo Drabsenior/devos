@@ -23,6 +23,7 @@ import { CLAUDE_BIN, PROJECTS_DIR, agentEnv } from './config.ts';
 import { db, now } from './db.ts';
 import { emit } from './events.ts';
 import { notify } from './push.ts';
+import { OPTIONS_RULE } from './options.ts';
 import { gitState, projectFor } from './sessions.ts';
 import { GENERAL, outOfQuiet, hasCode, allProjects, dueDate } from './ideas.ts';
 import { startTask } from './agent.ts';
@@ -611,6 +612,7 @@ You can act on their list with your tools, when they say so:
   on the Mac). Start it only when they ask for it; say in one line what it will do, then start it.
 After acting, say what you did in one line. Use the ids below; never invent one. If they want to continue the Claude Code
 session itself, tell them to open the thread (its card under the brief) and tap "Continue".
+- ${OPTIONS_RULE}
 
 Their list now:
 ${briefContext(since)}`;

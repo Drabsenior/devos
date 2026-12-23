@@ -4,8 +4,9 @@
 // not built, building, built but not deployed, deployed, or dropped. Notes about no project go under "general".
 // A project can be "notes only": a name and a line, no code on this Mac, so real projects can be tracked here
 // without DevOS touching their repositories.
+import { refsText, projectFolder, type Ref } from './context.ts';
 import { randomBytes } from 'node:crypto';
-import { db, now } from './db.ts';
+import { db, now, getTask } from './db.ts';
 import { emit, subscribe } from './events.ts';
 import { listProjects, startTask } from './agent.ts';
 import { setAutoRun } from './autorun.ts';
@@ -23,7 +24,8 @@ db.exec(`
 const pcols = new Set((db.prepare('pragma table_info(projects)').all() as { name: string }[]).map(c => c.name));
 if (!pcols.has('kind')) db.exec("alter table projects add column kind text not null default 'repo'");
 const icols = new Set((db.prepare('pragma table_info(ideas)').all() as { name: string }[]).map(c => c.name));
-for (const c of ['urgency_by', 'project_by', 'similar_to', 'chat_id', 'remind_by', 'kind']) if (!icols.has(c)) db.exec(`alter table ideas add column ${c} text`);
+// refs, refs_at: what the note refers to (refs.ts), and when that was found (null: look again).
+for (const c of ['urgency_by', 'project_by', 'similar_to', 'chat_id', 'remind_by', 'kind', 'refs', 'refs_at']) if (!icols.has(c)) db.exec(`alter table ideas add column ${c} text`);
 // The developer's own priority lists (asked 2026-12-22: "a priority list for my notes … things to do today and things in
 // the planning phase … I mark things manually"): today, next or planning, in an order they drag; null = not sorted.
 // merged_into: the plan this note was merged into (plans.ts); hidden, and back as it was on "unmerge".
@@ -55,7 +57,8 @@ export const projectName = (s: string) => s.toLowerCase().replace(/[^a-z0-9-]+/g
 export function addIdeaProject(name: string, description = ''): string {
   const n = projectName(name);
   if (n.length < 2) throw new Error('project names are lowercase letters, digits and dashes');
-  if (allProjects().includes(n)) return n;
+  // A row can exist without being listed (e.g. a repo whose folder DevOS no longer runs in): file the note there, don't add it twice.
+  if (allProjects().includes(n) || db.prepare('select 1 from projects where name = ?').get(n)) return n;
   db.prepare("insert into projects (name, description, updated_at, kind) values (?, ?, ?, 'ideas')").run(n, description.trim().slice(0, 300), now());
   emit(null, 'projects', { added: n });
   return n;
@@ -74,7 +77,8 @@ export type Idea = { id: string; project: string; title: string; text: string; t
   chat_id: string | null;        // the note's conversation with Claude (chat.ts), if any
   remind_by: 'you' | null;      // 'you': the next reminder is a date and time the developer picked
   priority: Priority | null; priority_rank: number | null; priority_at: string | null; merged_into: string | null;
-  due_at: string | null; due_text: string | null; due_by: string | null; due_ok: string | null; due_set_at: string | null; due_seen: string | null };
+  due_at: string | null; due_text: string | null; due_by: string | null; due_ok: string | null; due_set_at: string | null; due_seen: string | null;
+  refs?: string | null; refs_at?: string | null };
 
 // How soon an idea comes back, by urgency: the first reminder, then every so often until it's deployed or dropped.
 const H = 3_600_000, D = 24 * H;
@@ -93,10 +97,24 @@ export const nextReminder = (u: Urgency, from: number, first: boolean) => outOfQ
 
 const getRow = (id: string) => db.prepare('select * from ideas where id = ?').get(id) as Idea | undefined;
 /** What the phone gets: the row, plus whether it has come due since the developer last touched it. */
+/** Where a note's build really is, from its task: running, ready to review (finished in its own copy, not merged yet),
+ *  stopped (failed or interrupted: continue it or build again), or null (no build, or it's merged or set aside).
+ *  2026-12-23: notes said "Building" for days after their builds had ended. */
+export function buildState(i: Pick<Idea, 'status' | 'task_id'>): 'running' | 'review' | 'stopped' | null {
+  if (i.status !== 'building' || !i.task_id) return null;
+  const t = getTask(i.task_id);
+  if (!t) return null;
+  if (['queued', 'running', 'waiting_approval', 'waiting_you', 'paused_offline', 'needs_you'].includes(t.status)) return 'running';
+  if (t.status === 'done') return t.worktree ? 'review' : null;
+  if (t.status === 'failed' || t.status === 'interrupted') return 'stopped';
+  return null;
+}
+
 export function view(i: Idea) {
   const replies = i.chat_id ? (db.prepare("select count(*) n from chat_messages where chat_id = ? and role = 'claude'").get(i.chat_id) as { n: number } | undefined)?.n ?? 0 : 0;
   const from = db.prepare('select id, title, text, created_at from ideas where merged_into = ? order by created_at').all(i.id) as { id: string; title: string; text: string; created_at: string }[];
-  return { ...i, has_code: hasCode(i.project), can_read: hasCode(i.project) || !!linkedFolder(i.project), replies, merged_from: from.length ? from : null,
+  let refs: Ref[] | null = null; try { refs = i.refs ? JSON.parse(i.refs) : null; } catch {}
+  return { ...i, refs, build: buildState(i), has_code: hasCode(i.project), can_read: hasCode(i.project) || !!linkedFolder(i.project), replies, merged_from: from.length ? from : null,
     due_sure: !!i.due_at && (i.due_by === 'you' || i.due_ok === 'yes'),
     due: OPEN.includes(i.status) && !!i.reminded_at && (!i.touched_at || i.touched_at <= i.reminded_at) };
 }
@@ -138,7 +156,7 @@ export function addToIdea(id: string, text: string) {
   // Still writing it (the first hour): just the next paragraph. Later: dated, so you can see what came when.
   const fresh = Date.now() - Date.parse(i.created_at) < 3_600_000;
   const day = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-  return save(id, { text: `${i.text}\n\n${fresh ? '' : `(${day}) `}${text.trim()}`.slice(0, 8000), due_seen: null });
+  return save(id, { text: `${i.text}\n\n${fresh ? '' : `(${day}) `}${text.trim()}`.slice(0, 8000), due_seen: null, refs_at: null });
 }
 /** Link a note and its conversation. */
 export const linkChat = (id: string, chatId: string) => save(id, { chat_id: chatId }, false);
@@ -150,7 +168,7 @@ export function appendToIdea(id: string, text: string, urgency: unknown) {
   const u = checkUrgency(urgency);
   const keep = i.urgency && URGENCY.indexOf(i.urgency) <= URGENCY.indexOf(u) ? i.urgency : u;
   const day = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-  return save(id, { text: `${i.text}\n\n(${day}) ${text.trim()}`.slice(0, 8000), urgency: keep, due_seen: null,
+  return save(id, { text: `${i.text}\n\n(${day}) ${text.trim()}`.slice(0, 8000), urgency: keep, due_seen: null, refs_at: null,
     remind_at: OPEN.includes(i.status) ? at(nextReminder(keep, Date.now(), true)) : i.remind_at });
 }
 
@@ -168,9 +186,12 @@ export function updateIdea(id: string, b: { urgency?: unknown; status?: unknown;
   if (b.keep_separate) f.similar_to = null;
   if (b.urgency !== undefined) { f.urgency = checkUrgency(b.urgency); f.urgency_by = 'you'; }
   if (b.status !== undefined) { if (!STATUS.includes(b.status as Status)) throw new Error('unknown status'); f.status = b.status as Status; }
-  if (b.project !== undefined) { const p = String(b.project); f.project = allProjects().includes(p) ? p : addIdeaProject(p); f.project_by = 'you'; }
+  if (b.project !== undefined) {
+    const p = String(b.project); f.project = allProjects().includes(p) ? p : addIdeaProject(p); f.project_by = 'you';
+    if (f.project !== i.project) { f.refs = null; f.refs_at = null; }   // its links are found again, in the new project
+  }
   if (b.title !== undefined) { const t = String(b.title).trim(); if (!t) throw new Error('empty title'); f.title = t.slice(0, 120); }
-  if (b.text !== undefined) { const t = String(b.text).trim(); if (!t) throw new Error('empty note'); f.text = t.slice(0, 8000); f.due_seen = null; }
+  if (b.text !== undefined) { const t = String(b.text).trim(); if (!t) throw new Error('empty note'); f.text = t.slice(0, 8000); f.due_seen = null; f.refs_at = null; }
   if (b.due_at !== undefined) {   // their own date, or none ("no deadline"): it stands
     const d = b.due_at === null || b.due_at === '' ? null : dueDate(b.due_at);
     if (b.due_at && !d) throw new Error('a date as YYYY-MM-DD');
@@ -187,7 +208,25 @@ export function updateIdea(id: string, b: { urgency?: unknown; status?: unknown;
   }
   else if (b.snooze_days !== undefined) { f.remind_at = at(outOfQuiet(Date.now() + Math.max(1, Math.min(90, Number(b.snooze_days) || 1)) * D)); f.remind_by = null; }
   else if (urgency && (f.urgency || !OPEN.includes(i.status) || !i.remind_at)) { f.remind_at = at(nextReminder(urgency, Date.now(), true)); f.remind_by = null; }
-  return save(id, f);
+  const v = save(id, f);
+  if (f.project && f.project !== i.project) moved(i, f.project);
+  return v;
+}
+
+/** What follows a note to its new project: the notes merged into it, its chat (which then reads that project's
+ *  CLAUDE.md, memory and code), its links, the plan suggestions it was in, and the memo sorter's record. */
+function moved(i: Idea, to: string) {
+  db.prepare("update ideas set project = ?, project_by = 'you', refs = null, refs_at = null where merged_into = ?").run(to, i.id);
+  db.prepare('update chats set project = ? where idea_id = ? or id = ?').run(to, i.id, i.chat_id ?? '');
+  for (const m of db.prepare("select id, ids from plan_merges where status = 'suggested'").all() as { id: string; ids: string }[])
+    if ((JSON.parse(m.ids) as string[]).includes(i.id)) db.prepare('delete from plan_merges where id = ?').run(m.id);   // the next look regroups it
+  if (i.inbox_id) {   // the sorter's pick was wrong after all
+    const s = db.prepare('select suggestion from inbox where id = ?').get(i.inbox_id) as { suggestion: string | null } | undefined;
+    let guess: string | undefined; try { guess = s?.suggestion ? JSON.parse(s.suggestion).project : undefined; } catch { /* none */ }
+    if (guess && guess !== to) db.prepare('update inbox set agreed = 0 where id = ?').run(i.inbox_id);
+  }
+  db.prepare("insert into project_moves (at, kind, item, title, from_project, to_project) values (?, 'note', ?, ?, ?, ?)").run(now(), i.id, i.title, i.project, to);
+  void import('./refs.ts').then(m => m.refsSoon()).catch(() => {});
 }
 
 /** Their order within one list (the phone's drag): ids top to bottom. */
@@ -233,6 +272,9 @@ export function ideaToTask(id: string, queue = false, auto = false, when: 'lefto
     const talk = msgs.reverse().map(m => `${m.role === 'you' ? 'Developer' : 'Assistant'}: ${m.text.trim()}`).join('\n\n');
     prompt += `\n\nThe developer talked this through on their phone first. The conversation (the developer's latest word wins):\n\n${talk.slice(-8000)}`;
   }
+  let refs: Ref[] = []; try { refs = JSON.parse(i.refs ?? '[]'); } catch {}
+  const related = refsText(refs, projectFolder(i.project));
+  if (related) prompt += `\n\nWhat the note refers to (found by DevOS from its words; read these first):\n${related}`;
   if (extra.trim()) prompt += `\n\nThe developer's instruction for this build: ${extra.trim()}`;
   let t = startTask(i.project, prompt, queue || auto);
   if (auto) t = setAutoRun(t.id, true, when);
@@ -253,12 +295,15 @@ export async function checkReminders(nowMs = Date.now()) {
 }
 
 export function startIdeas() {
-  // An idea's task merged: it's built (not deployed yet), and keeps reminding until it's marked deployed.
+  // An idea's task merged, or finished in your own folder (nothing to merge): it's built (not deployed yet), and keeps
+  // reminding until it's marked deployed. Set aside (discarded): it's a to-do again.
   subscribe(e => {
     const d = e.data as any;
-    if (e.kind !== 'task' || d?.status !== 'merged') return;
+    if (e.kind !== 'task') return;
+    const done = d?.status === 'merged' || (d?.status === 'done' && !d?.worktree);
+    if (!done && d?.status !== 'discarded') return;
     const i = db.prepare("select * from ideas where task_id = ? and status = 'building'").get(d.id) as Idea | undefined;
-    if (i) save(i.id, { status: 'built' }, false);
+    if (i) save(i.id, done ? { status: 'built' } : { status: 'idea', task_id: null } as any, false);
   });
   setTimeout(() => void checkReminders(), 30_000).unref();
   setInterval(() => void checkReminders(), 5 * 60_000).unref();

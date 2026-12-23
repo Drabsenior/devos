@@ -8,16 +8,19 @@ import { promisify } from 'node:util';
 import { existsSync, readdirSync, statSync, mkdirSync, readFileSync, copyFileSync, chmodSync, rmSync, appendFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { CLAUDE_BIN, PROJECTS_DIR, WORKTREES_DIR, STUCK_MS, agentEnv } from './config.ts';
-import { claudeChoice, learnModel } from './claude.ts';
+import { claudeChoice, learnModel, modelLabel, AUTO, type Effort } from './claude.ts';
+import { buildPick } from './auto.ts';
 import { db, now, getTask, getApproval, updateTask, type Task, type Approval } from './db.ts';
 import { emit } from './events.ts';
 import { currentBranch, snapshot } from './review.ts';
 import { canReachApi, looksOffline } from './net.ts';
 import { setBusy, setOnline, asleepMsSince } from './power.ts';
-import { guardFor, remember, suggestedRules, label, danger, OUTWARD } from './memory.ts';
+import { guardFor, remember, suggestedRules, label, danger, withoutExclusions, OUTWARD, REMOTE_WHY } from './memory.ts';
 import { onRateLimitEvent, addTaskTokens } from './usage.ts';
-import { repoDir, isReal, workingProjects, SECRET, PROTECTED, bypassOn, envOn } from './folders.ts';
+import { repoDir, isReal, projectFolders, workingProjects, SECRET, PROTECTED, bypassOn, envOn } from './folders.ts';
 import { sessionActivity, liveSessions } from './live.ts';
+import { needTools, NEED_TOOLS, NEEDS_RULES, deliverHook, openNeeds, undelivered, undeliveredCount } from './needs.ts';
+import { notify } from './push.ts';
 import { homedir, tmpdir } from 'node:os';
 import { resolve, relative, isAbsolute, dirname } from 'node:path';
 
@@ -92,6 +95,25 @@ export function continuedFrom(sessionId: string): { id: string; status: string; 
       (select task_id from events where kind = 'continued' and json_extract(data, '$.session') = ?) order by t.updated_at desc limit 5`).all(sessionId) as any;
 }
 
+/** A new Claude Code session in the developer's own checkout, as when they type `claude` in it at the Mac (2026-12-22:
+ *  their choice for sessions started from the phone; "Build it" keeps its own copy). */
+export function startInFolder(project: string, prompt: string): Task {
+  if (!prompt.trim()) throw new Error('empty prompt');
+  const folder = repoDir(project);
+  if (!folder) throw new Error(`${project} has no folder on the Mac`);
+  const why = whyNotContinue(folder);
+  if (why) throw new Error(why.replace('this session works', 'it is'));
+  const open = db.prepare("select id from tasks where folder = ? and status in ('running', 'waiting_approval')").get(folder) as { id: string } | undefined;
+  if (open) throw new Error('A session from the phone is already working in this folder. Follow up there, or start this one as a build in its own copy.');
+  const tid = id(); const t = now();
+  db.prepare('insert into tasks (id, project, prompt, status, folder, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?)')
+    .run(tid, project, prompt, 'running', folder, t, t);
+  const task = getTask(tid)!;
+  emit(tid, 'task', task);
+  void run(task, prompt, undefined, true);
+  return task;
+}
+
 export async function continueSession(sessionId: string, message: string): Promise<Task> {
   if (!message.trim()) throw new Error('empty message');
   const a = await sessionActivity(sessionId, 1);
@@ -111,21 +133,49 @@ export async function continueSession(sessionId: string, message: string): Promi
   return task;
 }
 
-const RESUMABLE = ['paused_offline', 'needs_you', 'interrupted', 'failed', 'done'];
+const RESUMABLE = ['paused_offline', 'needs_you', 'interrupted', 'failed', 'done', 'waiting_you', 'merged'];
 
 /** Continue a task's own session in its worktree: "continue" after a pause, or a follow-up from the phone. */
 export function resume(taskId: string, message = 'continue', auto = false): Task {
-  const t = getTask(taskId);
+  let t = getTask(taskId);
   if (!t) throw new Error('unknown task');
   if (!RESUMABLE.includes(t.status)) throw new Error(`task is ${t.status}`);
-  if (!t.session_id) throw new Error('task has no session to resume');
+  const sessionId = t.session_id;
+  if (!sessionId) throw new Error('task has no session to resume');
+  if (t.status === 'merged') {
+    if (auto) throw new Error('a merged task only continues when you ask');
+    if (!message.trim() || message.trim() === 'continue') throw new Error("Say what's still wrong or what to do next.");
+    t = reopenCopy(t);
+  }
   const dir = t.worktree ?? t.folder;
   if (!dir || !existsSync(dir)) throw new Error(t.folder ? `the folder ${t.folder} is gone` : "the task's copy of the project is gone");
   if (!message.trim()) throw new Error('empty message');
   const task = updateTask(taskId, { status: 'running' });
   emit(taskId, 'resumed', { message, auto });
   emit(taskId, 'task', task);
-  void run(task, message, t.session_id, !auto);
+  void run(task, message, sessionId, !auto);
+  return task;
+}
+
+/** A merged build's copy was removed with its branch. A follow-up on it ("it's still not fixed", asked 2026-12-23) gets a
+ *  new copy at the same path, from the branch it was merged into (so it has the merged work, and anything since), and
+ *  the same conversation goes on there: Claude Code keeps a session under its folder's path, which is unchanged. What
+ *  it changes now goes to review and merge again, as a diff from the new starting point. */
+function reopenCopy(t: Task): Task {
+  if (!t.worktree || !t.branch) throw new Error('this task worked in your folder, not its own copy');
+  const repo = repoDir(t.project);
+  if (!repo) throw new Error(`${t.project} has no folder tasks can work in`);
+  if (existsSync(t.worktree)) throw new Error(`${t.worktree} is in the way: move it, then try again`);
+  const git = (...a: string[]) => execFileSync('git', ['-C', repo, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  git('worktree', 'prune');
+  let base = t.base_branch ?? '', commit = '';
+  try { commit = base ? git('rev-parse', '--verify', `refs/heads/${base}`) : ''; } catch {}
+  if (!commit) ({ branch: base, commit } = currentBranch(repo));
+  // -B: the branch was deleted at the merge, or (merged by hand) its commits are all in the base already.
+  git('worktree', 'add', '-q', '-B', t.branch, t.worktree, commit);
+  syncEnv(t.project, t.worktree);
+  const task = updateTask(t.id, { base_branch: base, base_commit: commit, merged_commit: null });
+  emit(t.id, 'reopened', { base, commit: commit.slice(0, 12) });
   return task;
 }
 
@@ -177,14 +227,23 @@ function refreshBusy() {
 const UNATTENDED = `This task was started automatically while the developer is away (DevOS runs queued work before their
 usage allowance resets). Rules for this run:
 - Do not push, deploy, release or publish anything, and don't run commands on other machines. DevOS refuses those.
-- Work only in this folder. Your changes stay on this branch for the developer to review and merge.
+- Change files only in this folder; you may read the developer's other projects. Your changes stay on this branch for
+  the developer to review and merge.
 - Finish the task properly, with tests where the project has them. If you can't finish all of it, stop and say plainly
   at the end what is done, what is not, and why. Never present unfinished work as finished.`;
 
-const FROM_PHONE = `The developer is continuing this session from their phone, through DevOS, while away from the Mac.
-You work in the same folder as before, on the developer's own checkout. Rules for this part:
-- Never push, deploy, release or publish, and don't run commands on other machines. DevOS refuses those.
-- Never read, copy or change .env files, keys or other secrets.
+// As at the Mac (2026-12-22, the developer's decision): a session from the phone may push, deploy and use their servers
+// when asked. DevOS asks the phone before each push or deploy; only unattended runs (UNATTENDED) never do them.
+const AS_AT_THE_MAC = `- Work as you would at the Mac, with the same tools and access. When the developer asks, you may push, deploy, read
+  server logs and run commands on their servers, the way the project's memory and instructions describe (its deploy path,
+  its servers). DevOS asks the developer on the phone before each push or deploy. Anything irreversible on production
+  data (deleting or bulk-changing real records, messaging or charging real customers, changing production settings)
+  needs their explicit go-ahead in this conversation first.`;
+
+const FROM_PHONE = `The developer is working with you from their phone, through DevOS, while away from the Mac. You work in
+their own checkout of the project, as at the Mac. Rules for this part:
+${AS_AT_THE_MAC}
+- Use the project's .env, keys and config files as at the Mac; show a secret's value only when the developer asks for it.
 - Don't commit, switch branches, stash, reset or discard changes unless the developer asks: leave the work in place for them.
 - Keep replies short: they read them on a phone.`;
 
@@ -283,7 +342,7 @@ function withoutHeredocs(cmd: string): string {
   return out.join('\n');
 }
 export function showsSecret(command: string): boolean {
-  const cmd = withoutHeredocs(command);
+  const cmd = withoutExclusions(withoutHeredocs(command));
   if (/\becho\s+["']?\$|\bprintenv\b|\bexport\s+-p\b|(^|[;&|]\s*)(env|set)\s*($|[;&|])/m.test(cmd)) return true;
   for (const seg of cmd.split(/\|\||&&|[|;\n]/)) {
     const files = seg.split(/[\s<>|;&()=,{}`]+/).map(t => t.replace(/^['"@]+|['"]+$/g, ''))
@@ -298,18 +357,21 @@ export function showsSecret(command: string): boolean {
 
 export const REAL = `This is the developer's real project. You work in your own git worktree on the branch shown by git; the
 developer reviews and merges it from their phone. Rules:
-- Never push, deploy, release or publish, and don't run commands on other machines. DevOS refuses those.
-- Never read, copy or change .env files, keys or other secrets. Untracked files such as .env and node_modules are not in
-  this copy: if a step needs secrets, skip it and say so; if dependencies are missing, install them.
-- Stay inside this folder. Don't touch the developer's own checkout of the project.
+${AS_AT_THE_MAC} Deploy what has been reviewed and merged, not this unmerged branch, unless the developer says so.
+- Use .env files, keys and config as at the Mac; show a secret's value only when the developer asks for it. Untracked
+  files such as .env are not in this copy: the developer's own checkout has them. If dependencies are missing, install them.
+- Look anywhere on this Mac that helps, as the developer's own sessions do: their other projects (their folders
+  are listed below), such as the backend this frontend calls. Never say you can't see another project: open it.
+  Your changes go in this folder, where they're reviewed and merged. Change another project, or the developer's own
+  checkout of this one, only when they ask for it, and say in your summary what you changed there. Don't search the whole
+  home folder: in ~/Desktop, ~/Documents and ~/Downloads macOS may ask on the Mac's screen first, and the command waits.
 - Commit nothing yourself unless asked: DevOS commits your changes on this branch when you finish.`;
 
 /** The same rules when the developer gave builds their .env ("Builds get your .env"). */
-export const REAL_WITH_ENV = REAL.replace(/- Never read, copy or change \.env files[\s\S]*?if dependencies are missing, install them\./,
+export const REAL_WITH_ENV = REAL.replace(/- Use \.env files, keys and config[\s\S]*?If dependencies are missing, install them\./,
 `- A copy of the project's .env and its untracked config (google-services.json, GoogleService-Info.plist,
   local.properties…) is in this folder, as in the developer's own checkout: build, run the app, scripts and tests
-  normally. Use those files freely (build with them, copy them where a tool expects them), but never print, search or
-  show their contents, and don't change them.
+  normally. Use those files and any keys as at the Mac; show a secret's value only when the developer asks for it.
 - Test the way the developer does on the Mac: run the tests, start the app or API, and use the test accounts,
   credentials and approach your memory and the project's instructions (CLAUDE.md, CLAUDE.local.md) describe. Creating
   test data with those accounts is fine. It is the developer's real data, so anything irreversible (deleting or
@@ -317,13 +379,14 @@ export const REAL_WITH_ENV = REAL.replace(/- Never read, copy or change \.env fi
   explicit go-ahead in this conversation first, as it would at the Mac.
 - If dependencies are missing, install them.`);
 
-/** Tasks never read or change secret files: refused before they run (the Bash guard asks about them instead). */
+/** With "Don't ask" off, opening or changing a secret file asks on the phone first. With it on, nothing here: Claude opens
+ *  them as at the Mac (2026-12-23, the developer: "give it all access the mac claude have", ADR 0018). */
 export const secretGuard = async (input: any) => {
   const i = input?.tool_input ?? {};
   const paths = [i.file_path, i.notebook_path, i.path, i.pattern, i.glob].filter(Boolean).map(String);
   if (!paths.some(p => SECRET.test(p))) return {};
-  return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const,
-    permissionDecisionReason: 'DevOS guard: secrets (.env, keys) stay unread. If the task needs them, say so in your summary.' } };
+  return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'ask' as const,
+    permissionDecisionReason: 'DevOS guard: this opens a secrets file (.env, keys), so it asks you.' } };
 };
 
 async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = false, fork = false) {
@@ -345,32 +408,53 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
       }
     }
   }
-  const withEnv = real && !!task.worktree && envOn(task.project);
+  // A build's copy gets the .env when the developer chose so; a session in their own checkout uses the one that's there.
+  const withEnv = (task.worktree ? real : !!task.folder) && envOn(task.project);
   // A build that ran without the .env and has it now: say so in this turn, or it trusts its earlier "there's no .env"
   // (2026-12-18: it did, and kept saying database access was blocked). And the reverse when it's been taken away.
   const hadEnv = (db.prepare('select env_noted from tasks where id = ?').get(task.id) as { env_noted: number | null } | undefined)?.env_noted ?? null;
-  if (resumeId && withEnv && hadEnv !== 1) prompt = `(Note from DevOS: the project's .env and untracked config files (google-services.json, local.properties and the like) are now in your folder, copied in by the developer's choice, so builds, the app, scripts and tests work and connect as on the developer's machine. Forget earlier conclusions that these files are missing or that you can't reach the database. Use them freely, but don't print their contents. Test as on the Mac, with the test accounts your memory and the project's instructions name; ask before anything irreversible to real data.)\n\n${prompt}`;
-  if (resumeId && !withEnv && hadEnv === 1) prompt = `(Note from DevOS: the project's .env is no longer in your folder: the code can't reach the database now.)\n\n${prompt}`;
+  if (task.worktree && resumeId && withEnv && hadEnv !== 1) prompt = `(Note from DevOS: the project's .env and untracked config files (google-services.json, local.properties and the like) are now in your folder, copied in by the developer's choice, so builds, the app, scripts and tests work and connect as on the developer's machine. Forget earlier conclusions that these files are missing or that you can't reach the database. Use them freely, but don't print their contents. Test as on the Mac, with the test accounts your memory and the project's instructions name; ask before anything irreversible to real data.)\n\n${prompt}`;
+  if (task.worktree && resumeId && !withEnv && hadEnv === 1) prompt = `(Note from DevOS: the project's .env is no longer in your folder: the code can't reach the database now.)\n\n${prompt}`;
   db.prepare('update tasks set env_noted = ? where id = ?').run(withEnv ? 1 : 0, task.id);
-  const append = [unattended ? UNATTENDED : '', real ? (withEnv ? REAL_WITH_ENV : REAL) : '', task.folder ? FROM_PHONE : ''].filter(Boolean).join('\n\n');
+  const append = [unattended ? UNATTENDED : '', real ? (withEnv ? REAL_WITH_ENV : REAL) : '', task.folder ? FROM_PHONE : '', NEEDS_RULES,
+    real || task.folder ? `The developer's projects on this Mac:\n${projectFolders()}` : ''].filter(Boolean).join('\n\n');
   // The same Claude Code as at the Mac (2026-12-18): its system prompt, the developer's settings and CLAUDE.md files
   // (user, project, local: permission rules, hooks, auto-mode rules), and the model and effort the Mac uses unless the
   // phone picked others. "Don't ask" is Claude Code's auto mode, as at the Mac: its classifier approves or refuses each
   // action and asks the phone only when it can't decide. DevOS's own hooks still run first and win: pushing, deploying
-  // and publishing are refused (real projects, unattended runs), secrets stay unread and unshown.
-  const choice = claudeChoice(); const strict = unattended || real || !!task.folder; const dontAskOn = bypassOn(task.project);
-  const bashGuard = dontAskOn ? hardGuard(strict, withEnv) : withEnv ? envGuard(guardFor(strict)) : guardFor(strict);
+  // and publishing ask the phone (and are refused in unattended runs). Everything else is as at the Mac, secrets included.
+  let choice = claudeChoice(); const strict = unattended; const dontAskOn = bypassOn(task.project);
+  if (choice.model === AUTO) {
+    const before = getTask(task.id)!;
+    if (resumeId && !byDeveloper && before.run_model) choice = { ...choice, model: before.run_model, effort: (before.run_effort as Effort | null) ?? null };   // resumed by itself
+    else {
+      const last = db.prepare("select data from events where task_id = ? and kind = 'result' order by id desc limit 1").get(task.id) as { data: string } | undefined;
+      const lastOk = last ? JSON.parse(last.data)?.ok : null;
+      const p = await buildPick({ prompt, project: task.project,
+        previous: resumeId && before.run_model ? { model: modelLabel(before.run_model), effort: before.run_effort ?? null, status: lastOk === true ? 'finished' : lastOk === false ? 'without finishing' : 'stopped' } : undefined });
+      choice = { ...choice, model: p.model, effort: p.effort };
+      emit(task.id, 'note', { text: `Auto picked ${modelLabel(p.model)} · ${p.effort}: ${p.why}` });
+    }
+  }
+  const bashGuard = dontAskOn ? hardGuard(strict) : withEnv ? envGuard(guardFor(strict)) : guardFor(strict);
   const q = query({ prompt, options: {
     systemPrompt: { type: 'preset' as const, preset: 'claude_code' as const, ...(append ? { append } : {}) },
     cwd: dir, pathToClaudeCodeExecutable: CLAUDE_BIN, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}), env: agentEnv(),
     settingSources: ['user', 'project', 'local'], permissionMode: dontAskOn ? 'auto' : 'default',
     ...(resumeId ? { resume: resumeId } : {}), ...(fork ? { forkSession: true } : {}),
     // This task's pre-approvals, plus edits inside its own worktree (it's on its own branch; nothing merges unreviewed).
-    allowedTools: [...JSON.parse(getTask(task.id)!.allowed_rules ?? '[]'), `Edit(/${dir}/**)`],
+    allowedTools: [...JSON.parse(getTask(task.id)!.allowed_rules ?? '[]'), `Edit(/${dir}/**)`, ...NEED_TOOLS],
+    // Asking the developer for what only they can do, while it keeps working (needs.ts); their answers reach it at its
+    // next step, or before it stops.
+    mcpServers: { devos: needTools(task.id) },
     hooks: { PreToolUse: [
       { matcher: 'Bash', hooks: [bashGuard] },
-      { matcher: 'Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Glob', hooks: [secretGuard] }] },
-    canUseTool: (tool, input, o) => askPhone(task.id, tool, input, o) } });
+      ...(dontAskOn ? [] : [{ matcher: 'Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Glob', hooks: [secretGuard] }])],
+      PostToolUse: [{ hooks: [deliverHook(task.id, 'PostToolUse')] }],
+      Stop: [{ hooks: [deliverHook(task.id, 'Stop')] }] },
+    canUseTool: (tool, input, o) => tool === 'AskUserQuestion' && unattended
+      ? Promise.resolve({ behavior: 'deny' as const, message: "Nobody is watching this automatic run, so questions can't be answered. Make a reasonable choice, say which, and go on." })
+      : askPhone(task.id, tool, input, o) } });
   const l: Live = { q, lastEventAt: Date.now(), stuck: false, stopRequested: false, turnOpen: true, bg: [] };
   live.set(task.id, l); refreshBusy();
   try {
@@ -439,13 +523,22 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   const failures = outcome.status === 'paused_offline' && !progressed ? (before.resume_failures ?? 0) + 1 : 0;
   let status = outcome.status;
   if (status === 'paused_offline' && failures >= MAX_RESUME_FAILURES) status = 'needs_you';
+  // Finished its part with requests to the developer still open: it waits, and carries on when they're answered (needs.ts).
+  const waitingFor = status === 'done' ? openNeeds(task.id) : [];
+  if (waitingFor.length) status = 'waiting_you';
   const cost = outcome.cost === null ? before.cost_usd : (before.cost_usd ?? 0) + outcome.cost;
   if (status === 'paused_offline') emit(task.id, 'paused', { reason: 'offline', since: now() });
   if (status === 'needs_you') emit(task.id, 'paused', { reason: 'resume_failed', failures });
   emit(task.id, 'task', updateTask(task.id, { status, result: outcome.result, cost_usd: cost, resume_failures: failures }));
   if (limited && status === 'failed') emit(task.id, 'limit_hit', limited);   // stopped by the plan's limit, not by the task
+  if (waitingFor.length) {
+    void notify(`Claude is waiting for you · ${task.project}`, waitingFor.length === 1 ? waitingFor[0].title : `${waitingFor.length} things: ${waitingFor.map(n => n.title).join('; ')}`,
+      { task_id: task.id }, `waiting-${task.id}`, true).catch(() => {});
+  } else if (status === 'done' && undeliveredCount(task.id)) {   // answered just as it finished: tell it, and let it finish with that
+    setTimeout(() => { try { resume(task.id, `${undelivered(task.id)}\n\nCarry on with that, then finish.`); } catch {} }, 500);
+  }
   refreshBusy();
-  if (!task.folder && ['done', 'failed', 'interrupted'].includes(status)) {   // never commits in the developer's own checkout
+  if (!task.folder && ['done', 'failed', 'interrupted', 'waiting_you'].includes(status)) {   // never commits in the developer's own checkout
     try { if (snapshot(getTask(task.id)!)) emit(task.id, 'snapshot', { branch: task.branch }); }
     catch (e) { emit(task.id, 'error', { message: `couldn't commit the task's changes: ${(e as Error).message.slice(0, 300)}` }); }
   }
@@ -492,18 +585,18 @@ const envGuard = (guard: (input: any) => Promise<any>) => async (input: any) => 
   return guard(input);
 };
 
-/** The Bash guard when "Don't ask" is on: auto mode decides like at the Mac; DevOS only refuses reaching beyond the Mac
- *  (push, deploy, publish) where it must, and asks before showing or (without the .env given to builds) touching secrets. */
-export const hardGuard = (strict: boolean, withEnv: boolean) => async (input: any) => {
+/** The Bash guard when "Don't ask" is on: auto mode decides like at the Mac, secrets included. DevOS only asks before a
+ *  push, deploy or publish, and refuses them (and commands on other machines) when nobody is watching (`strict`). */
+export const hardGuard = (strict: boolean) => async (input: any) => {
   const cmd = String(input?.tool_input?.command ?? ''); const why = danger(cmd);
   if (!why) return {};
-  if (why === SECRET_WHY) return withEnv && !showsSecret(cmd) ? {} : guardFor(strict)(input);
-  return OUTWARD.has(why) ? guardFor(strict)(input) : {};
+  return OUTWARD.has(why) || why === REMOTE_WHY ? guardFor(strict)(input) : {};
 };
 
 function askPhone(taskId: string, tool: string, input: Record<string, unknown>,
   { signal, suggestions, decisionReason }: { signal: AbortSignal; suggestions?: unknown; decisionReason?: string }): Promise<PermissionResult> {
-  if (tool === 'AskUserQuestion') return Promise.resolve({ behavior: 'deny', message: "Questions can't be answered from the phone yet. Make a reasonable choice and say which." });
+  // Claude's questions (AskUserQuestion) wait on the phone like an approval; the answer goes back as the tool's input,
+  // as at the Mac's terminal (2026-12-22: they used to be refused with "make a reasonable choice").
   const aid = id(); const t = now();
   const reason = decisionReason?.startsWith('DevOS guard') ? decisionReason : null;   // the guard's reason is for the card
   db.prepare('insert into approvals (id, task_id, tool, input, title, status, created_at, suggested, reason) values (?, ?, ?, ?, ?, ?, ?, ?, ?)')
@@ -516,11 +609,23 @@ function askPhone(taskId: string, tool: string, input: Record<string, unknown>,
   });
 }
 
-export function answer(approvalId: string, decision: 'allow' | 'deny', message?: string): Approval {
+export function answer(approvalId: string, decision: 'allow' | 'deny', message?: string, answers?: Record<string, string>): Approval {
   const a = getApproval(approvalId);
   if (!a) throw new Error('unknown approval');
   const resolve = waiting.get(approvalId);
   if (a.status !== 'pending' || !resolve) throw new Error(`approval is ${a.status === 'pending' ? 'no longer waited for' : a.status}`);
+  if (a.tool === 'AskUserQuestion') {   // an answer, not a permission: nothing to remember
+    const input = JSON.parse(a.input);
+    const given = Object.fromEntries(Object.entries(answers ?? {}).filter(([q, v]) => typeof v === 'string' && v.trim()).map(([q, v]) => [q, v.trim()]));
+    if (decision === 'allow' && !Object.keys(given).length) throw new Error('no answer given');
+    waiting.delete(approvalId);
+    const updated = settle(approvalId, decision === 'allow' ? 'answered' : 'denied', decision === 'allow' ? JSON.stringify(given) : (message ?? null));
+    emit(a.task_id, 'task', updateTask(a.task_id, { status: 'running' }));
+    const l = live.get(a.task_id); if (l) l.lastEventAt = Date.now();
+    resolve(decision === 'allow' ? { behavior: 'allow', updatedInput: { ...input, answers: given } }
+      : { behavior: 'deny', message: message || "The developer skipped this question. Make a reasonable choice, say which, and go on." });
+    return updated;
+  }
   waiting.delete(approvalId);
   const updated = settle(approvalId, decision === 'allow' ? 'allowed' : 'denied', message ?? null);
   // Remember the answer for the whole user (ADR 0008). Guard prompts are remembered too, but their rules are never proposed.
@@ -546,6 +651,7 @@ function describe(tool: string, input: any, cwd?: string | null): string {
   if (['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(tool)) return `${tool}: ${s(input.file_path ?? input.notebook_path)}`;
   if (tool === 'Read') return `Read: ${s(input.file_path)}`;
   if (tool === 'WebFetch') return `Fetch: ${s(input.url)}`;
+  if (tool === 'AskUserQuestion') return `Claude asks: ${s(input.questions?.[0]?.question)}`;
   return `${tool}: ${s(JSON.stringify(input))}`;
 }
 

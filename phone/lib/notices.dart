@@ -151,6 +151,40 @@ class _NoticesScreenState extends State<NoticesScreen> {
       );
 }
 
+/// A page that shows a task with its questions: while it's on top, the task's "needs you" popup stays away (2026-12-23:
+/// it covered the question you were answering, and stayed there while you typed).
+mixin ShowsTask<T extends StatefulWidget> on State<T> {
+  Store get store;
+  String? get shownTask;
+  bool _onTop = false;
+  late final Store _registered;
+
+  String? _page() => _onTop ? shownTask : null;
+
+  @override
+  void initState() {
+    super.initState();
+    _registered = store..taskPages.add(_page);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _onTop = ModalRoute.isCurrentOf(context) ?? true;   // runs again when another page covers this one, or goes away
+    WidgetsBinding.instance.addPostFrameCallback((_) => _registered.taskPagesChanged.value++);
+  }
+
+  @override
+  void dispose() {
+    _registered.taskPages.remove(_page);
+    super.dispose();
+  }
+}
+
+/// For a conversation's page: it shows the build's questions, but not what Claude asked you to do (that's on the build's
+/// own page), so those must still pop up over it.
+String? askingTask(Store store, String? taskId) => taskId != null && store.pending(taskId).isNotEmpty ? taskId : null;
+
 /// The newest notification, popping up at the top over whatever page is open for a few seconds. Tap to open it,
 /// swipe it up to hide it.
 class NoticePopup extends StatefulWidget {
@@ -172,11 +206,13 @@ class _NoticePopupState extends State<NoticePopup> {
   void initState() {
     super.initState();
     widget.store.popup.addListener(_arrived);
+    widget.store.taskPagesChanged.addListener(_pageOpened);
   }
 
   @override
   void dispose() {
     widget.store.popup.removeListener(_arrived);
+    widget.store.taskPagesChanged.removeListener(_pageOpened);
     _hide?.cancel();
     super.dispose();
   }
@@ -184,6 +220,10 @@ class _NoticePopupState extends State<NoticePopup> {
   void _arrived() {
     final n = widget.store.popup.value;
     if (n == null) return;
+    if (_inFront(n)) {   // you're looking at it: a buzz is enough
+      HapticFeedback.heavyImpact();
+      return;
+    }
     setState(() {
       _shown = n;
       _visible = true;
@@ -195,6 +235,13 @@ class _NoticePopupState extends State<NoticePopup> {
     } else {
       _hide = Timer(const Duration(seconds: 7), _close);
     }
+  }
+
+  /// Something that needs you, on the page you're already on.
+  bool _inFront(Json? n) => n?['sound'] == 'loud' && widget.store.isOnScreen((n?['data'] as Json?)?['task_id']);
+
+  void _pageOpened() {
+    if (_visible && _inFront(_shown)) _close();
   }
 
   void _close() {

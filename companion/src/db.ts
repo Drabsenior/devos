@@ -5,6 +5,8 @@ import { chmodSync, readdirSync } from 'node:fs';
 import { DATA } from './config.ts';
 
 export const db = new DatabaseSync(`${DATA}devos.sqlite`);
+// Notes and threads you moved to another project: what was guessed and where it belongs. The memo sorter sees the latest.
+db.exec('create table if not exists project_moves (at text not null, kind text not null, item text not null, title text, from_project text, to_project text not null)');
 db.exec(`
   pragma journal_mode = wal;
   create table if not exists tasks (

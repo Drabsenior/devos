@@ -15,7 +15,7 @@ import 'busy.dart';
 import 'store.dart';
 
 /// How every memo is recorded: AAC at 32 kbit/s, 16 kHz mono. Clear speech at about 240 KB a minute (WAV was 2 MB),
-/// so a long memo uploads in seconds over mobile data. The Mac converts it for Gemini.
+/// so a long memo uploads in seconds over mobile data. The Mac converts it for Whisper.
 const kMemoConfig = RecordConfig(encoder: AudioEncoder.aacLc, sampleRate: 16000, numChannels: 1, bitRate: 32000, autoGain: true, noiseSuppress: true,
     androidConfig: kRecordService);
 
@@ -456,7 +456,7 @@ class _ThoughtCardState extends State<ThoughtCard> {
         ];
       case 'new_task':
         return [
-          BusyButton(onPressed: () => _act({'action': 'start', 'project': project}, open: true), label: const Text('Start')),
+          BusyButton(onPressed: () => _act({'action': 'start', 'project': project}, open: true), label: Text(lastInFolder ? 'Start in your folder' : 'Start in a copy')),
           BusyButton.outlined(onPressed: () => _act({'action': 'queue', 'project': project}), label: const Text('Queue')),
         ];
       case 'follow_up':
@@ -630,7 +630,7 @@ class _ChooseSheetState extends State<_ChooseSheet> {
                 const SizedBox(width: 8),
                 BusyButton(
                   onPressed: _project == null ? null : () => widget.onChoice({'action': 'start', 'project': _project}, true),
-                  label: const Text('Start'),
+                  label: Text(lastInFolder ? 'Start in your folder' : 'Start in a copy'),
                 ),
                 const SizedBox(width: 6),
                 BusyButton.outlined(

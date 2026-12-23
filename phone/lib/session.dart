@@ -102,7 +102,9 @@ class _YouToBuild extends StatelessWidget {
   }
 }
 
-/// A run of the build's work: open while it runs, folded to one line once done (tap to open).
+/// A run of the build's work. What Claude says (its messages and its summary) always shows in full; the steps between
+/// them (commands, edits, code) fold to one line each (asked 2026-12-23: "don't collapse the text part, only the build
+/// codes and things like that"). While it works, its latest steps stay open.
 class _BuildBlock extends StatefulWidget {
   const _BuildBlock({super.key, required this.store, required this.task, required this.entries, required this.live});
   final Store store;
@@ -114,7 +116,11 @@ class _BuildBlock extends StatefulWidget {
 }
 
 class _BuildBlockState extends State<_BuildBlock> {
-  bool? _open;
+  static const _words = {'text', 'result', 'error', 'merged', 'discarded'};
+  // Auto's pick and why stays in sight too.
+  static bool _isWords(Json e) => _words.contains(e['kind']) || (e['kind'] == 'note' && '${(e['data'] as Json?)?['text']}'.startsWith('Auto picked'));
+  bool? _all;   // the header: every step open or folded; null until tapped
+  final _runs = <int, bool>{};   // one run of steps opened or folded by hand
 
   @override
   Widget build(BuildContext context) {
@@ -122,7 +128,6 @@ class _BuildBlockState extends State<_BuildBlock> {
     final steps = widget.entries.where((e) => e['kind'] == 'tool').length;
     final result = widget.entries.lastWhere((e) => e['kind'] == 'result', orElse: () => const {});
     final ok = result.isNotEmpty && (result['data'] as Json)['ok'] == true;
-    final open = _open ?? widget.live;
     final taskId = widget.task?['id'] as String?;
     final bg = taskId != null && widget.store.background[taskId]?.isNotEmpty == true;
     final status = widget.live
@@ -132,14 +137,55 @@ class _BuildBlockState extends State<_BuildBlock> {
         : ok
         ? 'finished'
         : 'didn\'t finish';
-    // Folded, the summary still shows: the build's last words are what you read.
-    final summary = result.isEmpty ? null : '${(result['data'] as Json)['text'] ?? ''}';
+
+    // Words as they are; the steps between them, run by run.
+    final parts = <(bool, List<Json>)>[];
+    for (final e in widget.entries) {
+      final words = _isWords(e);
+      if (!words && parts.isNotEmpty && !parts.last.$1) {
+        parts.last.$2.add(e);
+      } else {
+        parts.add((words, [e]));
+      }
+    }
+    final lastRun = parts.lastIndexWhere((p) => !p.$1);
+    final body = <Widget>[];
+    for (final (i, (words, list)) in parts.indexed) {
+      if (words) {
+        body.addAll(list.map((e) => TaskEntry(e: e)));
+        continue;
+      }
+      final open = _runs[i] ?? _all ?? (widget.live && i == lastRun);
+      final tools = list.where((e) => e['kind'] == 'tool').length;
+      body.add(InkWell(
+        onTap: () => setState(() => _runs[i] = !open),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Row(children: [
+            Icon(open ? Icons.expand_less : Icons.chevron_right, size: 18, color: theme.colorScheme.outline),
+            const SizedBox(width: 4),
+            Text(tools == 0 ? 'Details' : '$tools step${tools == 1 ? '' : 's'}',
+                style: theme.textTheme.labelMedium?.copyWith(color: theme.colorScheme.outline)),
+          ]),
+        ),
+      ));
+      if (open) {
+        body.add(Padding(
+          padding: const EdgeInsets.only(left: 10),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [for (final e in list) TaskEntry(e: e)]),
+        ));
+      }
+    }
+    final allOpen = _all ?? false;
     return Card(
       margin: const EdgeInsets.symmetric(vertical: 6),
       color: theme.colorScheme.surfaceContainerHigh,
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         InkWell(
-          onTap: () => setState(() => _open = !open),
+          onTap: () => setState(() {
+            _all = !allOpen;
+            _runs.clear();
+          }),
           child: Padding(
             padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
             child: Row(children: [
@@ -148,35 +194,35 @@ class _BuildBlockState extends State<_BuildBlock> {
               else
                 Icon(ok ? Icons.check_circle : Icons.build_outlined, size: 18, color: ok ? Colors.green : theme.colorScheme.outline),
               const SizedBox(width: 10),
-              Expanded(child: Text('Build · $steps step${steps == 1 ? '' : 's'} · $status', style: theme.textTheme.titleSmall)),
-              Icon(open ? Icons.expand_less : Icons.expand_more),
+              Expanded(
+                  child: Text(
+                      ['Build', if (widget.task?['run_model'] != null) '${modelLabel(widget.task!['run_model'] as String)}${widget.task?['run_effort'] != null ? ' ${widget.task!['run_effort']}' : ''}',
+                        '$steps step${steps == 1 ? '' : 's'}', status].join(' · '),
+                      style: theme.textTheme.titleSmall)),
+              Tooltip(message: allOpen ? 'Fold every step' : 'Open every step', child: Icon(allOpen ? Icons.unfold_less : Icons.unfold_more)),
             ]),
           ),
         ),
-        if (open)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              for (final e in widget.entries) TaskEntry(e: e),
-              if (widget.live && widget.task?['status'] == 'running') bg ? BackgroundNote(store: widget.store, taskId: taskId) : workingLine(widget.entries),
-              if (widget.live && taskId != null && const ['running', 'waiting_approval'].contains(widget.task?['status']))
-                Align(alignment: Alignment.centerLeft, child: StopControl(store: widget.store, taskId: taskId, compact: true)),
-            ]),
-          )
-        else if (summary != null && summary.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
-            child: Text(summary.replaceAll(RegExp(r'[*`#]'), ''), maxLines: 4, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodyMedium),
-          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            ...body,
+            if (widget.live && widget.task?['status'] == 'running') bg ? BackgroundNote(store: widget.store, taskId: taskId) : workingLine(widget.entries),
+            if (widget.live && taskId != null && const ['running', 'waiting_approval'].contains(widget.task?['status']))
+              Align(alignment: Alignment.centerLeft, child: StopControl(store: widget.store, taskId: taskId, compact: true)),
+          ]),
+        ),
       ]),
     );
   }
 }
 
-/// The one box: Ask (talk; Claude reads the code, changes nothing) or Build (the build does it).
+/// The one box, with no Ask/Build switch (asked 2026-12-23: "if I tell it to build it should build, if I ask a question it
+/// should answer"): everything goes to Claude, which answers a question and starts (or tells) the build when told to build.
 class SessionComposer extends StatefulWidget {
-  const SessionComposer({super.key, required this.store, required this.onAsk, required this.onBuild, required this.writing, required this.buildWorking});
+  const SessionComposer({super.key, required this.store, required this.onAsk, required this.onBuild, required this.writing, required this.buildWorking, this.full = true});
   final Store store;
+  final bool full;   // Ask has full access (activities always do; a note has a switch)
   final Future<void> Function(String text) onAsk;
   final Future<void> Function(String text) onBuild;
   final bool writing, buildWorking;
@@ -185,9 +231,8 @@ class SessionComposer extends StatefulWidget {
 }
 
 class _SessionComposerState extends State<SessionComposer> {
-  bool _build = false;
 
-  Future<void> _send(String text) => _build ? widget.onBuild(text) : widget.onAsk(text);
+  Future<void> _send(String text) => widget.onAsk(text);
 
   @override
   Widget build(BuildContext context) {
@@ -196,22 +241,13 @@ class _SessionComposerState extends State<SessionComposer> {
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
         child: Row(children: [
-          SegmentedButton<bool>(
-            showSelectedIcon: false,
-            style: const ButtonStyle(visualDensity: VisualDensity.compact, tapTargetSize: MaterialTapTargetSize.shrinkWrap),
-            segments: const [
-              ButtonSegment(value: false, icon: Icon(Icons.forum_outlined, size: 16), label: Text('Ask')),
-              ButtonSegment(value: true, icon: Icon(Icons.build_outlined, size: 16), label: Text('Build')),
-            ],
-            selected: {_build},
-            onSelectionChanged: (v) => setState(() => _build = v.first),
-          ),
-          const SizedBox(width: 10),
+          Icon(Icons.auto_awesome_outlined, size: 14, color: theme.colorScheme.outline),
+          const SizedBox(width: 6),
           Expanded(
             child: Text(
-              _build
-                  ? (widget.buildWorking ? 'It gets this when it finishes' : 'Changes code, on its own branch')
-                  : 'Reads the code, changes nothing',
+              widget.buildWorking
+                  ? 'Ask anything. Tell it to change something and the build gets it when it finishes'
+                  : 'Ask anything, or tell it to build or fix: Claude starts the build',
               style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.outline),
               overflow: TextOverflow.ellipsis,
             ),
@@ -220,7 +256,7 @@ class _SessionComposerState extends State<SessionComposer> {
       ),
       CaptureBar(
         store: widget.store,
-        hint: widget.writing && !_build ? 'Claude is writing…' : _build ? 'Tell the build what to do…' : 'Ask, add detail, or push back…',
+        hint: widget.writing ? 'Claude is writing…' : 'Ask, or say what to build…',
         onText: _send,
         onVoice: (path) async {
           await _send(await widget.store.transcribe(path));

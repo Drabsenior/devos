@@ -12,12 +12,13 @@ import 'prompts_screen.dart';
 import 'run_status.dart';
 import 'screens.dart';
 import 'store.dart';
+import 'needs_card.dart';
 import 'terminal_screen.dart';
 import 'usage_screen.dart';
 import 'threads_screen.dart';
 import 'live_screen.dart';
 import 'activities_screen.dart';
-import 'due_screen.dart' show DueCard;
+import 'due_screen.dart' show DueCard, DueScreen;
 
 /// The dashboard: status tiles (connection, Mac, session, week, tasks, automatic runs), then only what's due.
 /// The "+" adds a note or a task; everything else is in the menu.
@@ -38,13 +39,14 @@ class HomeScreen extends StatelessWidget {
       final tasks = store.sortedTasks;
       int count(bool Function(String) f) =>
           tasks.where((t) => f(t['status'] as String)).length;
-      final running = count((s) => s == 'running' || s == 'paused_offline' || s == 'waiting_approval');
+      final running = count((s) => s == 'running' || s == 'paused_offline' || s == 'waiting_approval' || s == 'waiting_you');
       final review = count(
         (s) => const {'done', 'failed', 'interrupted'}.contains(s),
       );
       final queued = count((s) => s == 'queued');
       final approvals = store.pending();
       final stuck = tasks.where((t) => t['status'] == 'needs_you').toList();
+      final asked = store.openNeeds;   // what Claude asked you for while it works
       final dueNotes =
           store.ideas.values.where((i) => i['due'] == true).toList()
             ..sort((a, b) => noteRank(a).compareTo(noteRank(b)));
@@ -53,6 +55,7 @@ class HomeScreen extends StatelessWidget {
           .length;
       final dueCount =
           approvals.length +
+          asked.length +
           stuck.length +
           dueNotes.length +
           (decide > 0 ? 1 : 0) +
@@ -139,134 +142,114 @@ class HomeScreen extends StatelessWidget {
         ),
       ];
 
-      return Scaffold(
-        appBar: AppBar(
-          title: const Text('DevOS'),
-          actions: [ConnectionChip(store: store)],
-        ),
-        drawer: AppMenu(store: store),
-        floatingActionButton: AddFab(store: store),
-        // Until the first sync after opening, one steady "Syncing" (not empty tiles that fill in one by one).
-        body: !store.synced
-            ? Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(32),
-                  child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    const SizedBox(width: 28, height: 28, child: CircularProgressIndicator(strokeWidth: 3)),
-                    const SizedBox(height: 16),
-                    Text(store.live ? 'Syncing with your Mac…' : 'Waiting for your Mac…', style: Theme.of(context).textTheme.titleMedium),
-                    if (!store.live) ...[
-                      const SizedBox(height: 6),
-                      Text('You can still record a note with +. It waits on this phone until the Mac answers.',
-                          textAlign: TextAlign.center, style: Theme.of(context).textTheme.bodySmall),
-                      const SizedBox(height: 8),
-                      TextButton(
-                        onPressed: () => go(PhoneNotesScreen(store: store)),
-                        child: Text(store.voicePending > 0 ? 'Notes on this phone (${store.voicePending})' : 'Notes on this phone'),
-                      ),
-                    ],
-                  ]),
-                ),
-              )
-            : ListView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
-          children: [
-            // Four tiles at full size (asked 2026-12-16): the Mac (with the connection), this session's and this week's
-            // usage, and tasks. The connection's details and automatic runs are a tap away (the chip, the menu).
-            GridView.count(
-              crossAxisCount: 2,
-              padding: EdgeInsets.zero,   // not the system bars' padding: it left a gap under the tiles
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              mainAxisSpacing: 12,
-              crossAxisSpacing: 12,
-              childAspectRatio: 1.45,
-              children: tiles,
-            ),
-            const SizedBox(height: 24),
-            Row(
-              children: [
-                Text('Due', style: theme.textTheme.titleLarge),
-                const SizedBox(width: 8),
-                if (dueCount > 0)
-                  Badge(label: ExcludeSemantics(child: Text('$dueCount'))),
-              ],
-            ),
-            const SizedBox(height: 8),
-            if (dueCount == 0)
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(20),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.check_circle_outline,
-                        color: theme.colorScheme.primary,
-                      ),
-                      const SizedBox(width: 12),
-                      const Expanded(child: Text('Nothing due right now.')),
-                    ],
-                  ),
-                ),
-              ),
-            if (store.voicePending > 0)
-              _DueCard(
-                icon: Icons.cloud_upload_outlined,
-                title:
-                    '${store.voicePending} voice note${store.voicePending == 1 ? '' : 's'} not sent yet · tap to send now',
-                sub: 'Kept on your phone until the Mac has it${store.voiceError == null ? '' : ' · last try: ${store.voiceError}'}',
-                onTap: () => go(PhoneNotesScreen(store: store)),
-              ),
-            // A task waiting for your permission needs you now: answer it right here (or open the task).
-            for (final ap in approvals)
-              ApprovalCard(
-                key: ValueKey('home-approval-${ap['id']}'),
-                store: store,
-                approval: ap,
-                header: InkWell(
-                  onTap: () => go(TaskScreen(store: store, taskId: ap['task_id'] as String)),
-                  child: Row(children: [
-                    const Icon(Icons.front_hand, size: 18),
+      // The parts of Home: on the phone one list under the tiles; on the desktop, columns side by side.
+      final needs = FoldedSection(
+              total: dueNotes.length,
+              builder: (open) => [
+                const SizedBox(height: 24),
+                Semantics(container: true, child: Row(
+                  children: [
+                    // What needs you now (approvals, stuck tasks, reminders that went off). Dates are in the Due card below.
+                    Text('Needs you', style: theme.textTheme.titleLarge),
                     const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        '${store.tasks[ap['task_id']]?['project'] ?? 'A task'} needs your permission',
-                        style: theme.textTheme.titleSmall,
+                    if (dueCount > 0)
+                      Badge(label: ExcludeSemantics(child: Text('$dueCount'))),
+                  ],
+                )),
+                const SizedBox(height: 8),
+                if (dueCount == 0)
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.check_circle_outline,
+                            color: theme.colorScheme.primary,
+                          ),
+                          const SizedBox(width: 12),
+                          const Expanded(child: Text('Nothing needs you right now.')),
+                        ],
                       ),
                     ),
-                    const Text('Open'),
-                    const Icon(Icons.chevron_right, size: 18),
-                  ]),
-                ),
-              ),
-            for (final t in stuck)
-              _DueCard(
-                icon: Icons.report,
-                title: t['prompt'] as String,
-                sub: '${t['project']} · ${statusLabel(t)}',
-                onTap: () =>
-                    go(TaskScreen(store: store, taskId: t['id'] as String)),
-              ),
-            if (decide > 0)
-              _DueCard(
-                icon: Icons.help_outline,
-                title:
-                    '$decide note${decide == 1 ? '' : 's'} waiting for your decision',
-                sub: 'Notes',
-                onTap: () => go(NotesScreen(store: store)),
-              ),
-            for (final i in dueNotes)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: swipeNote(context, store, i, radius: 20, Card(
-                  margin: EdgeInsets.zero,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    child: NoteTile(store: store, idea: i, showProject: true, swipe: false),
                   ),
-                )),
-              ),
-            ..._active(context, store),
+                if (store.voicePending > 0)
+                  _DueCard(
+                    icon: Icons.cloud_upload_outlined,
+                    title:
+                        '${store.voicePending} voice note${store.voicePending == 1 ? '' : 's'} not sent yet · tap to send now',
+                    sub: 'Kept on your phone until the Mac has it${store.voiceError == null ? '' : ' · last try: ${store.voiceError}'}',
+                    onTap: () => go(PhoneNotesScreen(store: store)),
+                  ),
+                // What Claude asked you for while it works: do it now, answer here (never folded away).
+                for (final n in asked)
+                  NeedCard(
+                    key: ValueKey('home-need-${n['id']}'),
+                    store: store,
+                    need: n,
+                    header: InkWell(
+                      onTap: () => go(TaskScreen(store: store, taskId: n['task_id'] as String)),
+                      child: Row(children: [
+                        Icon(n['kind'] == 'env' ? Icons.key : n['kind'] == 'info' ? Icons.help_outline : Icons.handyman, size: 18),
+                        const SizedBox(width: 8),
+                        Expanded(child: Text('Claude needs you · ${n['project'] ?? store.tasks[n['task_id']]?['project'] ?? 'a task'}', style: theme.textTheme.labelLarge)),
+                        const Icon(Icons.chevron_right, size: 18),
+                      ]),
+                    ),
+                  ),
+                // A task waiting for your permission needs you now: answer it right here (or open the task).
+                for (final ap in approvals)
+                  ApprovalCard(
+                    key: ValueKey('home-approval-${ap['id']}'),
+                    store: store,
+                    approval: ap,
+                    header: InkWell(
+                      onTap: () => go(TaskScreen(store: store, taskId: ap['task_id'] as String)),
+                      child: Row(children: [
+                        const Icon(Icons.front_hand, size: 18),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            '${store.tasks[ap['task_id']]?['project'] ?? 'A task'} needs your permission',
+                            style: theme.textTheme.titleSmall,
+                          ),
+                        ),
+                        const Text('Open'),
+                        const Icon(Icons.chevron_right, size: 18),
+                      ]),
+                    ),
+                  ),
+                for (final t in stuck)
+                  _DueCard(
+                    icon: Icons.report,
+                    title: t['prompt'] as String,
+                    sub: '${t['project']} · ${statusLabel(t)}',
+                    onTap: () =>
+                        go(TaskScreen(store: store, taskId: t['id'] as String)),
+                  ),
+                if (decide > 0)
+                  _DueCard(
+                    icon: Icons.help_outline,
+                    title:
+                        '$decide note${decide == 1 ? '' : 's'} waiting for your decision',
+                    sub: 'Notes',
+                    onTap: () => go(NotesScreen(store: store)),
+                  ),
+                // Reminders that went off: the first few, the rest behind Show more. What waits for an answer is never folded.
+                for (final i in open ? dueNotes : dueNotes.take(FoldedSection.first))
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: swipeNote(context, store, i, radius: 20, Card(
+                      margin: EdgeInsets.zero,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: NoteTile(store: store, idea: i, showProject: true, swipe: false),
+                      ),
+                    )),
+                  ),
+              ],
+            );
+      final today = <Widget>[
             // Today: your own list for today (notes you marked), this morning's brief and its picks, then every thread.
             if (store.threads.isNotEmpty || store.brief != null || todayNotes.isNotEmpty || (store.due?['items'] as List? ?? const []).isNotEmpty) ...[
               const SizedBox(height: 24),
@@ -301,6 +284,66 @@ class HomeScreen extends StatelessWidget {
                 ),
               BriefCard(store: store),
             ],
+      ];
+      return Scaffold(
+        appBar: AppBar(
+          title: Text(onMac ? 'Overview' : 'DevOS'),
+          actions: [
+            // On the desktop: Claude usage up here (no tiles), and the companion's state only when it isn't answering.
+            if (onMac) ...[
+              _usageChip(context, 'Session', w('five_hour'), () => go(UsageScreen(store: store))),
+              const SizedBox(width: 8),
+              _usageChip(context, 'Week', w('seven_day'), () => go(UsageScreen(store: store))),
+              const SizedBox(width: 12),
+            ],
+            ConnectionChip(store: store),
+          ],
+        ),
+        drawer: onMac ? null : AppMenu(store: store),
+        floatingActionButton: onMac ? null : AddFab(store: store),
+        // Until the first sync after opening, one steady "Syncing" (not empty tiles that fill in one by one).
+        body: !store.synced
+            ? Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(32),
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    const SizedBox(width: 28, height: 28, child: CircularProgressIndicator(strokeWidth: 3)),
+                    const SizedBox(height: 16),
+                    Text(store.live ? 'Syncing with your Mac…' : 'Waiting for your Mac…', style: Theme.of(context).textTheme.titleMedium),
+                    if (!store.live && !onMac) ...[
+                      const SizedBox(height: 6),
+                      Text('You can still record a note with +. It waits on this phone until the Mac answers.',
+                          textAlign: TextAlign.center, style: Theme.of(context).textTheme.bodySmall),
+                      const SizedBox(height: 8),
+                      TextButton(
+                        onPressed: () => go(PhoneNotesScreen(store: store)),
+                        child: Text(store.voicePending > 0 ? 'Notes on this phone (${store.voicePending})' : 'Notes on this phone'),
+                      ),
+                    ],
+                  ]),
+                ),
+              )
+            : onMac
+            ? _columns([needs], [..._active(context, store), ..._recent(context, store)], today)
+            : ListView(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
+          children: [
+            // Four tiles at full size (asked 2026-12-16): the Mac (with the connection), this session's and this week's
+            // usage, and tasks. The connection's details and automatic runs are a tap away (the chip, the menu).
+            GridView.count(
+              crossAxisCount: 2,
+              padding: EdgeInsets.zero,   // not the system bars' padding: it left a gap under the tiles
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              mainAxisSpacing: 12,
+              crossAxisSpacing: 12,
+              childAspectRatio: 1.45,
+              children: tiles,
+            ),
+            needs,
+            ..._active(context, store),
+            ..._recent(context, store),
+            ...today,
           ],
         ),
       );
@@ -320,16 +363,16 @@ class HomeScreen extends StatelessWidget {
 
     // Only the most recent few of each kind (asked 2026-12-16): the rest are on their own pages.
     // Waiting for you first, then working, then queued.
-    final allRunning = store.sortedTasks.where((t) => const {'waiting_approval', 'running', 'paused_offline', 'queued'}.contains(t['status'])).toList()
-      ..sort((a, b) => const ['waiting_approval', 'running', 'paused_offline', 'queued'].indexOf(a['status'] as String)
-          .compareTo(const ['waiting_approval', 'running', 'paused_offline', 'queued'].indexOf(b['status'] as String)));
+    const order = ['waiting_approval', 'waiting_you', 'running', 'paused_offline', 'queued'];   // waiting_you: done its part, waits for what it asked you
+    final allRunning = store.sortedTasks.where((t) => order.contains(t['status'])).toList()
+      ..sort((a, b) => order.indexOf(a['status'] as String).compareTo(order.indexOf(b['status'] as String)));
     final running = allRunning.take(3).toList();
     final allTalks = store.ideas.values.where((i) => i['chat_id'] != null && within(i['touched_at'], const Duration(days: 1))).toList()
       ..sort((a, b) => '${b['touched_at']}'.compareTo('${a['touched_at']}'));
     final talks = allTalks.take(2).toList();
     // Claude Code sessions open on the Mac right now; a project already shown by one isn't repeated as "used recently".
     // Idle ones (an editor tab left open, quiet for half an hour) aren't shown here: they're under Unfinished work.
-    final live = store.liveSessions.where((l) => l['status'] != 'idle').take(3).toList();
+    final live = store.liveSessions.where(liveActive).take(3).toList();
     final liveFolders = store.liveSessions.map((l) => '${l['folder']}'.split('/').last).toSet();
     final mac = (store.promptProjects ?? const <Json>[])
         .where((p) => within(p['last_at'], const Duration(hours: 12)) && !liveFolders.contains(p['name'])).take(2).toList();
@@ -351,37 +394,125 @@ class HomeScreen extends StatelessWidget {
           ),
         );
     return [
-      const SizedBox(height: 24),
-      Row(children: [
-        Text('Active', style: theme.textTheme.titleLarge),
-        const Spacer(),
-        if (shown < total) TextButton(onPressed: () => go(TasksScreen(store: store)), child: const Text('All tasks')),
-      ]),
-      const SizedBox(height: 8),
-      // DevOS's own tasks first (waiting for you, then working), then Claude Code sessions open on the Mac.
-      for (final t in running)
-        row(Icons.play_circle_outline, t['prompt'] as String, '${t['project']} · ${statusLabel(t)}',
-            () => go(TaskScreen(store: store, taskId: t['id'] as String)), trailing: taskStatusIcon(t['status'] as String)),
-      for (final l in live) LiveRow(store: store, session: l),
-      for (final i in talks)
-        row(Icons.forum_outlined, i['title'] as String, '${projectLabel(i['project'])} · conversation · ${ago(i['touched_at'] as String?)}',
-            () => showNote(context, store, i['id'] as String)),
-      for (final p in mac)
-        row(Icons.terminal, '${p['last_text']}', 'Claude Code on the Mac · ${p['name']} · ${ago(p['last_at'] as String?)}',
-            () => go(ProjectPromptsScreen(store: store, project: p['name'] as String))),
-      if (ready.isNotEmpty) ...[
-        const SizedBox(height: 16),
-        Row(children: [
-          Text('Ready to start', style: theme.textTheme.titleMedium),
-          const Spacer(),
-          if (ready.length > 2) TextButton(onPressed: () => go(NotesScreen(store: store)), child: Text('See all ${ready.length}')),
-        ]),
-        const SizedBox(height: 8),
-        for (final i in ready.take(2))
-          row(i['kind'] == 'fix' ? Icons.build_outlined : Icons.task_alt, i['title'] as String,
-              '${projectLabel(i['project'])} · ${i['kind']} · open to start it', () => showNote(context, store, i['id'] as String)),
-      ],
+      ActiveSection(
+        // DevOS's own tasks first (waiting for you, then working), then Claude Code sessions open on the Mac.
+        rows: [
+          for (final t in running)
+            row(Icons.play_circle_outline, t['prompt'] as String, '${t['project']} · ${statusLabel(t)}',
+                () => go(TaskScreen(store: store, taskId: t['id'] as String)), trailing: taskStatusIcon(t['status'] as String)),
+          for (final l in live) LiveRow(store: store, session: l),
+          for (final i in talks)
+            row(Icons.forum_outlined, i['title'] as String, '${projectLabel(i['project'])} · conversation · ${ago(i['touched_at'] as String?)}',
+                () => showNote(context, store, i['id'] as String)),
+          for (final p in mac)
+            row(Icons.terminal, '${p['last_text']}', 'Claude Code on the Mac · ${p['name']} · ${ago(p['last_at'] as String?)}',
+                () => go(ProjectPromptsScreen(store: store, project: p['name'] as String))),
+        ],
+        ready: [
+          for (final i in ready.take(2))
+            row(i['kind'] == 'fix' ? Icons.build_outlined : Icons.task_alt, i['title'] as String,
+                '${projectLabel(i['project'])} · ${i['kind']} · open to start it', () => showNote(context, store, i['id'] as String)),
+        ],
+        readyTotal: ready.length,
+        onAllTasks: shown < total ? () => go(TasksScreen(store: store)) : null,
+        onAllReady: () => go(NotesScreen(store: store)),
+      ),
     ];
+  }
+
+  /// Recent (asked 2026-12-23: "after I build something, when I go back to say the issue is not resolved or do more fix,
+  /// I couldn't find it"): what you last worked on, whatever state it's in (finished and merged builds, Claude Code
+  /// sessions that answered, conversations), newest first, each opening where you carry on. What Active shows isn't repeated.
+  List<Widget> _recent(BuildContext context, Store store) {
+    final theme = Theme.of(context);
+    void go(Widget w) => Navigator.push(context, MaterialPageRoute(builder: (_) => w));
+    const inActive = {'waiting_approval', 'waiting_you', 'running', 'paused_offline', 'queued', 'discarded'};
+    final now = DateTime.now();
+    bool today(Object? iso) {
+      final t = iso is String ? DateTime.tryParse(iso)?.toLocal() : null;
+      return t != null && now.difference(t) < const Duration(days: 1);
+    }
+
+    // Active shows the two conversations touched most recently in the last day.
+    final talksInActive = (store.ideas.values.where((i) => i['chat_id'] != null && today(i['touched_at'])).toList()
+          ..sort((a, b) => '${b['touched_at']}'.compareTo('${a['touched_at']}')))
+        .take(2)
+        .map((i) => i['id'])
+        .toSet();
+    Widget row(IconData icon, String title, String sub, VoidCallback onTap, {Widget? trailing}) => Card(
+          margin: const EdgeInsets.only(bottom: 8),
+          child: ListTile(
+            leading: Icon(icon, color: theme.colorScheme.primary),
+            title: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis),
+            subtitle: Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis),
+            trailing: trailing ?? const Icon(Icons.chevron_right),
+            onTap: onTap,
+          ),
+        );
+    final items = <(String, Widget)>[
+      for (final t in store.tasks.values.where((t) => !inActive.contains(t['status'])))
+        (
+          '${t['updated_at'] ?? t['created_at']}',
+          row(Icons.play_circle_outline, '${t['prompt']}',
+              '${projectLabel(t['project'])} · ${statusLabel(t)} · ${ago(t['updated_at'] as String?)}${t['status'] == 'merged' ? ' · open to follow up' : ''}',
+              () => go(TaskScreen(store: store, taskId: t['id'] as String)), trailing: taskStatusIcon(t['status'] as String))
+        ),
+      for (final l in store.liveSessions.where((l) => !liveActive(l))) ('${l['last_at']}', LiveRow(store: store, session: l)),
+      for (final i in store.ideas.values.where((i) => i['chat_id'] != null && !talksInActive.contains(i['id'])))
+        (
+          '${i['touched_at']}',
+          row(Icons.forum_outlined, '${i['title']}', '${projectLabel(i['project'])} · conversation · ${ago(i['touched_at'] as String?)}',
+              () => showNote(context, store, i['id'] as String))
+        ),
+    ]..sort((a, b) => b.$1.compareTo(a.$1));
+    final rows = items.take(20).map((e) => e.$2).toList();
+    if (rows.isEmpty) return const [];
+    return [
+      FoldedSection(
+        total: rows.length,
+        builder: (open) => [
+          const SizedBox(height: 24),
+          Semantics(container: true, child: Row(children: [
+            Text('Recent', style: theme.textTheme.titleLarge),
+            const Spacer(),
+            TextButton(onPressed: () => go(TasksScreen(store: store)), child: const Text('All tasks')),
+          ])),
+          const SizedBox(height: 8),
+          ...(open ? rows : rows.take(FoldedSection.first)),
+        ],
+      ),
+    ];
+  }
+
+  /// The desktop's Overview: what needs you, what's working, and today, side by side when the window is wide.
+  Widget _columns(List<Widget> a, List<Widget> b, List<Widget> c) => LayoutBuilder(builder: (context, box) {
+        Widget col(List<Widget> kids) => ListView(padding: const EdgeInsets.fromLTRB(20, 0, 20, 40), children: kids);
+        if (box.maxWidth >= 1100) {
+          return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Expanded(child: col(a)),
+            Expanded(child: col(b)),
+            Expanded(child: col(c)),
+          ]);
+        }
+        if (box.maxWidth >= 720) {
+          return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [Expanded(child: col([...a, ...b])), Expanded(child: col(c))]);
+        }
+        return col([...a, ...b, ...c]);
+      });
+
+  Widget _usageChip(BuildContext context, String label, Json? w, VoidCallback onTap) {
+    final pct = w?['utilization'] as num?;
+    final at = DateTime.tryParse(w?['resets_at'] as String? ?? '')?.toLocal();
+    final when = at == null
+        ? ''
+        : at.difference(DateTime.now()).inHours >= 20
+        ? ' · resets ${const ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][at.weekday - 1]} ${_hm(at)}'
+        : ' · resets ${_hm(at)}';
+    return ActionChip(
+      avatar: Icon(Icons.speed, size: 18, color: usageColor(pct, context)),
+      label: Text('$label ${pct == null ? '–' : '${pct.round()}%'}$when'),
+      onPressed: onTap,
+    );
   }
 
   Widget _usageTile(
@@ -536,6 +667,100 @@ class _DueCard extends StatelessWidget {
   );
 }
 
+/// A long list on Home (asked 2026-12-22): only its first few items, so it doesn't push the rest of the page down.
+/// "Show more" opens all of it, "Show less" folds it again. Folded each time the app opens.
+class FoldedSection extends StatefulWidget {
+  const FoldedSection({super.key, required this.total, required this.builder});
+  /// How many items the whole list has; the button shows when that's more than [first].
+  final int total;
+  /// The section's widgets, header included: everything when open, else the first [first] items.
+  final List<Widget> Function(bool open) builder;
+
+  static const first = 3;
+
+  @override
+  State<FoldedSection> createState() => _FoldedSectionState();
+}
+
+class _FoldedSectionState extends State<FoldedSection> with AutomaticKeepAliveClientMixin {
+  bool _open = false;
+
+  @override
+  bool get wantKeepAlive => _open;   // scrolling away from an open list doesn't fold it
+
+  void _toggle() {
+    setState(() => _open = !_open);
+    updateKeepAlive();
+    // Folding a long list: back to its top, not somewhere further down the page.
+    if (!_open) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          Scrollable.ensureVisible(context,
+              duration: const Duration(milliseconds: 200), alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart);
+        }
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    final hidden = widget.total - FoldedSection.first;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      ...widget.builder(_open),
+      if (hidden > 0)
+        Center(
+          child: TextButton.icon(
+            onPressed: _toggle,
+            icon: Icon(_open ? Icons.expand_less : Icons.expand_more),
+            label: Text(_open ? 'Show less' : 'Show more ($hidden)'),
+          ),
+        ),
+    ]);
+  }
+}
+
+/// Active on Home: work in progress, then "Ready to start" in what's left of the first few.
+class ActiveSection extends StatelessWidget {
+  const ActiveSection({super.key, required this.rows, required this.ready, required this.readyTotal, this.onAllTasks, required this.onAllReady});
+  final List<Widget> rows, ready;
+  final int readyTotal;
+  final VoidCallback? onAllTasks;
+  final VoidCallback onAllReady;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return FoldedSection(
+      total: rows.length + ready.length,
+      builder: (open) {
+        final a = open ? rows : rows.take(FoldedSection.first).toList();
+        final r = open ? ready : ready.take(FoldedSection.first - a.length).toList();
+        return [
+          const SizedBox(height: 24),
+          Semantics(container: true, child: Row(children: [
+            Text('Active', style: theme.textTheme.titleLarge),
+            const Spacer(),
+            if (onAllTasks != null) TextButton(onPressed: onAllTasks, child: const Text('All tasks')),
+          ])),
+          const SizedBox(height: 8),
+          ...a,
+          if (r.isNotEmpty) ...[
+            if (a.isNotEmpty) const SizedBox(height: 16),
+            Row(children: [
+              Text('Ready to start', style: theme.textTheme.titleMedium),
+              const Spacer(),
+              if (readyTotal > ready.length) TextButton(onPressed: onAllReady, child: Text('See all $readyTotal')),
+            ]),
+            const SizedBox(height: 8),
+            ...r,
+          ],
+        ];
+      },
+    );
+  }
+}
+
 /// The menu (☰): every place in the app, with a short line about each.
 class AppMenu extends StatelessWidget {
   const AppMenu({super.key, required this.store});
@@ -614,17 +839,26 @@ class AppMenu extends StatelessWidget {
           () => go(PromptsScreen(store: store)),
         ),
         item(
+          Icons.alarm,
+          'Due',
+          'Dates for threads, notes and CRM activities',
+          () => go(DueScreen(store: store)),
+          // Late or due today.
+          badge: (((store.due?['counts'] as Json?)?['late'] as num?) ?? 0).toInt() + (((store.due?['counts'] as Json?)?['today'] as num?) ?? 0).toInt(),
+        ),
+        item(
           Icons.web,
           'Preview',
           "Your Mac's web apps in the phone's browser",
           () => go(PreviewScreen(store: store)),
         ),
-        item(
-          Icons.phone_android,
-          'Run on phone',
-          'Your Flutter apps on this phone, with hot reload',
-          () => go(RunOnPhoneScreen(store: store)),
-        ),
+        if (!onMac)
+          item(
+            Icons.phone_android,
+            'Run on phone',
+            'Your Flutter apps on this phone, with hot reload',
+            () => go(RunOnPhoneScreen(store: store)),
+          ),
         item(
           Icons.tune,
           'Claude for builds',

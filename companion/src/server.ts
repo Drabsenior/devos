@@ -6,14 +6,16 @@ import { listSources, upsertSource, pull, listActivities, getActivity, bulk, rea
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
-import { listProjects, startTask, answer, resume, stop, keepWaiting, continueSession, runStates, whyNotContinue, continuedFrom } from './agent.ts';
+import { listProjects, startTask, startInFolder, answer, resume, stop, keepWaiting, continueSession, runStates, whyNotContinue, continuedFrom } from './agent.ts';
 import { status as macStatus, setAway, powerAction } from './power.ts';
 import { db, listTasks, pendingApprovals } from './db.ts';
+import { projectGit } from './git.ts';
 import { findRepos, linkFolder, linkAll, setBypass, setEnvOn, setEnvAll, setBypassAll } from './folders.ts';
 import { listWork, scan, actOnWork } from './sessions.ts';
-import { listThreads, threadDetail, setThread, setThreads, buildThread, answerThread, makeBrief, scan as readThreads } from './threads.ts';
+import { listThreads, threadDetail, setThread, moveThread, setThreads, buildThread, answerThread, makeBrief, scan as readThreads } from './threads.ts';
 import { liveSessions, sessionActivity, recentSessions } from './live.ts';
-import { changes, merge, discard } from './review.ts';
+import { changes, merge, discard, folderChanges } from './review.ts';
+import { projectFolder } from './context.ts';
 import { leaveCheck, approveLeave } from './leave.ts';
 import { addToken, notify, pushConfigured, listNotices, removeNotice, clearNotices } from './push.ts';
 import { startQueued } from './agent.ts';
@@ -21,9 +23,11 @@ import { autoStatus, setAutoSettings, setAutoRun } from './autorun.ts';
 import { recentPrompts, promptProjects, promptsOf } from './prompts.ts';
 import { chatPrefs, setChatPrefs, chatView, deleteChat, keepAsNote, listChats, say, setChatProject, noteSay, askNote } from './chat.ts';
 import { addVoiceMemo, transcribe, geminiKey, speechToText } from './voice.ts';
+import { forgetFix, learn, learnFromEdit, learnFromMessage, listFixes, spokenNames } from './heard.ts';
 import { startLive, addPcm, endLive } from './voicelive.ts';
 import { usageStatus, poll as pollUsage, setNotifySettings } from './usage.ts';
-import { addThought, editThought, act, route, listInbox, routerStats, projectsWithDescriptions, setProjectDescription, releaseHeld } from './inbox.ts';
+import { listNeeds, answerNeed } from './needs.ts';
+import { addThought, editThought, act, route, listInbox, routerStats, projectsWithDescriptions, projectsToPick, setProjectDescription, releaseHeld } from './inbox.ts';
 import { eventsSince, lastEventId, subscribe, taskEvents, emit } from './events.ts';
 import { phoneModel } from './phonemodel.ts';
 import { devServers, startable, startDev, stopDev, devLog, openPreview, PREVIEW_PORTS } from './preview.ts';
@@ -97,7 +101,7 @@ export function makeServer(token: string) {
       const pl = url.pathname.match(/^\/api\/previews\/([0-9a-f]{8})\/log$/);
       if (req.method === 'GET' && pl) return send(res, 200, { lines: devLog(pl[1]) });
       if (req.method === 'POST' && url.pathname === '/api/claude') { const b = await body(req);
-        return send(res, 200, setClaudeChoice(String(b.model ?? ''), String(b.effort ?? ''))); }
+        return send(res, 200, setClaudeChoice(String(b.model ?? ''), String(b.effort ?? ''), b.kind === 'chat' ? 'chat' : 'agent')); }
       if (req.method === 'POST' && url.pathname === '/api/away') {
         const b = await body(req); setAway(b.on === true, b.on === true ? 'turned on from the phone' : 'turned off from the phone');
         return send(res, 200, macStatus());
@@ -116,6 +120,11 @@ export function makeServer(token: string) {
           /^[0-9a-f]{8}$/.test(tid) ? { task_id: tid } : {}, 'test', sound) });
       }
       if (req.method === 'GET' && url.pathname === '/api/projects') return send(res, 200, { projects: listProjects(), details: projectsWithDescriptions() });
+      if (req.method === 'GET' && url.pathname === '/api/projects/pick') return send(res, 200, { projects: projectsToPick() });
+      // What Claude asked the developer for while it works (needs.ts). An env value in the body is written to .env, never kept.
+      if (req.method === 'GET' && url.pathname === '/api/needs') return send(res, 200, { needs: listNeeds() });
+      const need = url.pathname.match(/^\/api\/needs\/([0-9a-f]{8})$/);
+      if (need && req.method === 'POST') { try { return send(res, 200, answerNeed(need[1], await body(req))); } catch (e) { return send(res, 422, { error: (e as Error).message }); } }
       const pm = url.pathname.match(/^\/api\/projects\/([\w.-]+)$/);
       if (req.method === 'POST' && pm) { setProjectDescription(pm[1], String((await body(req)).description ?? '')); return send(res, 200, { details: projectsWithDescriptions() }); }
       if (req.method === 'GET' && url.pathname === '/api/usage') return send(res, 200, usageStatus());
@@ -138,7 +147,7 @@ export function makeServer(token: string) {
       // A note's conversation: talk (typed or spoken), or have Claude answer the note itself.
       const nm = url.pathname.match(/^\/api\/ideas\/([0-9a-f]{8})\/(say|voice|ask|add)$/);
       if (nm && req.method === 'POST' && nm[2] === 'add') return send(res, 200, { idea: addToIdea(nm[1], String((await body(req)).text ?? '')) });
-      if (nm && req.method === 'POST' && nm[2] === 'say') { const b = await body(req); return send(res, 200, noteSay(nm[1], String(b.text ?? ''), b.code === true)); }
+      if (nm && req.method === 'POST' && nm[2] === 'say') { const b = await body(req); learnFromMessage(String(b.text ?? '')); return send(res, 200, noteSay(nm[1], String(b.text ?? ''), b.code === true)); }
       if (nm && req.method === 'POST' && nm[2] === 'ask') return send(res, 200, askNote(nm[1], (await body(req)).code === true));
       if (nm && req.method === 'POST' && nm[2] === 'voice') {
         // The phone keeps a recording until it gets a 200 (or a 422/404: this recording can never work), and retries:
@@ -162,6 +171,10 @@ export function makeServer(token: string) {
         const r = await speechToText(await raw(req, 12 << 20), String(url.searchParams.get('ext') ?? 'wav'));
         return 'error' in r ? send(res, 422, { error: r.error }) : send(res, 200, { text: r.text });
       }
+      if (url.pathname === '/api/voice-words') {   // their names as spoken, and the mishearings learned from corrections
+        if (req.method === 'POST') { const b = await body(req); if (b.forget) forgetFix(String(b.forget)); else if (!learn(String(b.heard ?? ''), String(b.meant ?? ''), 'added')) return send(res, 400, { error: 'both what was heard and what you meant' }); }
+        if (req.method === 'GET' || req.method === 'POST') return send(res, 200, { names: spokenNames(), fixes: listFixes() });
+      }
       if (url.pathname === '/api/chat-prefs') {   // how answers are written, and by Claude or Gemini
         if (req.method === 'GET') return send(res, 200, chatPrefs(url.searchParams.get('project')));
         if (req.method === 'POST') return send(res, 200, setChatPrefs(await body(req)));
@@ -172,7 +185,7 @@ export function makeServer(token: string) {
         if (req.method === 'GET' && !cid) return send(res, 200, { chats: listChats() });
         if (req.method === 'GET' && cid && !op) return send(res, 200, chatView(cid));
         if (req.method === 'POST' && (op === 'say' || (!cid && !op))) {
-          const b = await body(req); return send(res, 200, say(cid ?? null, String(b.text ?? ''), b.project ? String(b.project) : null));
+          const b = await body(req); learnFromMessage(String(b.text ?? '')); return send(res, 200, say(cid ?? null, String(b.text ?? ''), b.project ? String(b.project) : null));
         }
         if (req.method === 'POST' && op === 'voice') {   // talk instead of typing: the words become your message
           const r = await speechToText(await raw(req, 12 << 20), String(url.searchParams.get('ext') ?? 'wav'));
@@ -210,6 +223,7 @@ export function makeServer(token: string) {
         try {
           if (th[2] === '/answer') return send(res, 200, await answerThread(th[1], String(b.answer ?? ''), String(b.text ?? '')));
           if (th[2]) return send(res, 200, buildThread(th[1], String(b.instructions ?? '')));
+          if (typeof b.project === 'string') return send(res, 200, moveThread(th[1], b.project));
           return send(res, 200, setThread(th[1], String(b.action ?? ''), String(b.note ?? '')));
         } catch (e) { return send(res, 422, { error: (e as Error).message }); }
       }
@@ -226,7 +240,12 @@ export function makeServer(token: string) {
         if (req.method === 'GET') return send(res, 200, autoStatus());
         if (req.method === 'POST') return send(res, 200, setAutoSettings(await body(req)));
       }
-      if (dm && req.method === 'POST') return send(res, 200, { idea: updateIdea(dm[1], await body(req)) });
+      if (dm && req.method === 'POST') {
+        const b = await body(req);
+        const was = b.text === undefined ? undefined : db.prepare("select i.text from ideas i join inbox b on b.id = i.inbox_id where i.id = ? and b.source = 'voice'").get(dm[1]) as { text: string } | undefined;
+        const idea = updateIdea(dm[1], b); if (was) learnFromEdit(was.text, String(b.text));   // a memo's words, corrected in its note
+        return send(res, 200, { idea });
+      }
       // Real project folders for "Look in the code" (read-only): the git repositories found, and linking one.
       if (req.method === 'GET' && url.pathname === '/api/folders') return send(res, 200, { folders: await findRepos(url.searchParams.get('fresh') === '1') });
       if (req.method === 'POST' && url.pathname === '/api/folders/link-all') return send(res, 200, { linked: await linkAll(), projects: listProjects(), details: projectsWithDescriptions() });
@@ -236,12 +255,22 @@ export function makeServer(token: string) {
       if (ev && req.method === 'POST') { setEnvOn(ev[1], (await body(req)).on === true); emit(null, 'projects', {}); return send(res, 200, { projects: listProjects(), details: projectsWithDescriptions() }); }
       const bp = url.pathname.match(/^\/api\/projects\/([a-z0-9-]{1,40})\/bypass$/);   // "Don't ask" for this project's tasks
       if (bp && req.method === 'POST') { setBypass(bp[1], (await body(req)).on === true); emit(null, 'projects', {}); return send(res, 200, { projects: listProjects(), details: projectsWithDescriptions() }); }
+      // Git on the project's page: where its code is, what's uncommitted and not pushed, or what's in the way.
+      const gm = url.pathname.match(/^\/api\/projects\/([a-z0-9-]{1,40})\/git$/);
+      if (gm && req.method === 'GET') return send(res, 200, await projectGit(gm[1]));
       const fm = url.pathname.match(/^\/api\/projects\/([a-z0-9-]{1,40})\/folder$/);
       if (fm && req.method === 'POST') { const b = await body(req);
         return send(res, 200, { folder: linkFolder(fm[1], b.path ? String(b.path) : null, b.work === true), projects: listProjects(), details: projectsWithDescriptions() }); }
       if (req.method === 'POST' && url.pathname === '/api/projects') { const b = await body(req);
         addIdeaProject(String(b.name ?? ''), String(b.description ?? '')); return send(res, 200, { projects: listProjects(), details: projectsWithDescriptions() }); }
       if (req.method === 'GET' && url.pathname === '/api/terminals') return send(res, 200, { terminals: listTerminals() });
+      // What's uncommitted in a project's folder (the desktop's Changes panel for a session in your folder).
+      const fc = url.pathname.match(/^\/api\/projects\/([^/]+)\/changes$/);
+      if (fc && req.method === 'GET') {
+        const dir = projectFolder(decodeURIComponent(fc[1]));
+        if (!dir) return send(res, 404, { error: 'this project has no folder on this Mac' });
+        try { return send(res, 200, folderChanges(dir)); } catch (e) { return send(res, 422, { error: (e as Error).message }); }
+      }
       if (req.method === 'POST' && url.pathname === '/api/terminals') {
         const b = await body(req);
         return send(res, 200, { terminal: openTerminal({ project: b.project ? String(b.project) : undefined, task_id: b.task_id ? String(b.task_id) : undefined }) });
@@ -263,9 +292,10 @@ export function makeServer(token: string) {
       if (req.method === 'POST' && url.pathname === '/api/inbox') { const b = await body(req); return send(res, 200, { item: addThought(String(b.text ?? ''), 'typed', b.ask === true, b.hold === true) }); }
       if (req.method === 'POST' && url.pathname === '/api/inbox/voice') {
         const audio = await raw(req, 12 << 20);
-        // x-devos-text: the words the phone made of it offline, as corrected there (base64 of UTF-8).
+        // x-devos-text: the words the phone made of it offline (base64 of UTF-8); x-devos-text-edited: 1 when you corrected them there.
         const pt = req.headers['x-devos-text']; const phoneText = typeof pt === 'string' && pt ? Buffer.from(pt, 'base64').toString('utf8') : null;
-        try { return send(res, 200, { item: addVoiceMemo(audio, String(url.searchParams.get('ext') ?? 'wav'), url.searchParams.get('ask') === '1', url.searchParams.get('cid'), url.searchParams.get('hold') === '1', phoneText) }); }
+        const edited = req.headers['x-devos-text-edited'] === '1';
+        try { return send(res, 200, { item: addVoiceMemo(audio, String(url.searchParams.get('ext') ?? 'wav'), url.searchParams.get('ask') === '1', url.searchParams.get('cid'), url.searchParams.get('hold') === '1', phoneText, edited) }); }
         catch (e) { return send(res, 422, { error: (e as Error).message }); }   // empty, too long, wrong type: retrying won't help
       }
       // A memo streamed while you talk (voicelive.ts): start, pieces of raw PCM in order, end.
@@ -342,7 +372,11 @@ export function makeServer(token: string) {
       const te = url.pathname.match(/^\/api\/tasks\/([0-9a-f]+)\/events$/);   // one task's whole log, for opening an older task
       if (req.method === 'GET' && te) return send(res, 200, { events: taskEvents(te[1]) });
       if (req.method === 'POST' && url.pathname === '/api/tasks') {
-        const b = await body(req); return send(res, 201, { task: startTask(String(b.project ?? ''), String(b.prompt ?? ''), b.queue === true) });
+        const b = await body(req);
+        // "Your folder": a session in the developer's own checkout, like the Mac; otherwise a build in its own copy.
+        learnFromMessage(String(b.prompt ?? ''));   // spoken, then corrected before it started
+        if (b.where === 'folder' && b.queue !== true) return send(res, 201, { task: startInFolder(String(b.project ?? ''), String(b.prompt ?? '')) });
+        return send(res, 201, { task: startTask(String(b.project ?? ''), String(b.prompt ?? ''), b.queue === true) });
       }
       if (url.pathname === '/api/leave-check') {
         if (req.method === 'GET') return send(res, 200, await leaveCheck());
@@ -352,7 +386,7 @@ export function makeServer(token: string) {
       if (tm && req.method === 'GET' && tm[2] === 'changes') return send(res, 200, changes(tm[1]));
       if (tm && req.method === 'POST' && tm[2] === 'merge') return send(res, 200, { task: await merge(tm[1]) });
       if (tm && req.method === 'POST' && tm[2] === 'discard') return send(res, 200, { task: await discard(tm[1]) });
-      if (tm && req.method === 'POST' && tm[2] === 'resume') { const b = await body(req); return send(res, 200, { task: resume(tm[1], b.message ? String(b.message) : 'continue') }); }
+      if (tm && req.method === 'POST' && tm[2] === 'resume') { const b = await body(req); learnFromMessage(String(b.message ?? '')); return send(res, 200, { task: resume(tm[1], b.message ? String(b.message) : 'continue') }); }
       if (tm && req.method === 'POST' && tm[2] === 'start') return send(res, 200, { task: startQueued(tm[1], []) });
       if (tm && req.method === 'POST' && tm[2] === 'autorun') { const b = await body(req); return send(res, 200, { task: setAutoRun(tm[1], !!b.on, b.when === 'reset' ? 'reset' : 'leftover') }); }
       if (tm && req.method === 'POST' && tm[2] === 'stop') return send(res, 200, { ok: true, ...stop(tm[1]) });
@@ -361,7 +395,7 @@ export function makeServer(token: string) {
       if (req.method === 'POST' && m) {
         const b = await body(req);
         if (b.decision !== 'allow' && b.decision !== 'deny') return send(res, 400, { error: 'decision must be allow or deny' });
-        return send(res, 200, { approval: answer(m[1], b.decision, b.message ? String(b.message) : undefined) });
+        return send(res, 200, { approval: answer(m[1], b.decision, b.message ? String(b.message) : undefined, b.answers && typeof b.answers === 'object' ? b.answers : undefined) });
       }
       return send(res, 404, { error: 'not found' });
     } catch (e) { return send(res, 400, { error: (e as Error).message }); }

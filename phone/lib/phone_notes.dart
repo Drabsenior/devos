@@ -62,7 +62,7 @@ class _PhoneNotesScreenState extends State<PhoneNotesScreen> {
         ],
       ),
     );
-    if (ok == true && c.text.trim().isNotEmpty) await store.setPhoneText(cid, c.text);
+    if (ok == true && c.text.trim().isNotEmpty) await store.setPhoneText(cid, c.text, edited: c.text.trim() != text.trim());
     c.dispose();
   }
 

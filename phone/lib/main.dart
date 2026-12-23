@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 
+import 'desktop_shell.dart';
 import 'home.dart';
 import 'notices.dart';
 import 'push.dart';
@@ -11,10 +12,11 @@ final navigatorKey = GlobalKey<NavigatorState>();
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);   // portrait only, whatever the phone's rotation
+  if (!onMac) SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);   // portrait only, whatever the phone's rotation
   final store = Store()..load();
   runApp(DevOSApp(store: store));
-  Push(store, navigatorKey).init();
+  // Push is the phone's (Firebase); the desktop app is live while it's open.
+  if (!onMac) Push(store, navigatorKey).init();
 }
 
 class DevOSApp extends StatelessWidget {
@@ -34,7 +36,7 @@ class DevOSApp extends StatelessWidget {
         listenable: store,
         builder: (context, _) {
           if (!store.loaded) return const Scaffold(body: Center(child: CircularProgressIndicator()));
-          return store.pairing == null ? PairScreen(store: store) : HomeScreen(store: store);
+          return store.pairing == null ? PairScreen(store: store) : onMac ? DesktopShell(store: store) : HomeScreen(store: store);
         },
       ),
     );
@@ -46,6 +48,8 @@ ThemeData roundedTheme(Brightness b) {
   final base = ThemeData(colorSchemeSeed: Colors.teal, brightness: b, useMaterial3: true);
   RoundedRectangleBorder r(double x) => RoundedRectangleBorder(borderRadius: BorderRadius.circular(x));
   return base.copyWith(
+    // The desktop app: pages fade in place (a phone-style slide looks odd in a pane beside a list).
+    pageTransitionsTheme: onMac ? const PageTransitionsTheme(builders: {TargetPlatform.macOS: FadeForwardsPageTransitionsBuilder()}) : null,
     cardTheme: CardThemeData(shape: r(20), clipBehavior: Clip.antiAlias),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,

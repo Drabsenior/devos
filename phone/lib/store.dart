@@ -38,6 +38,13 @@ class Pairing {
 
 typedef Json = Map<String, dynamic>;
 
+/// The desktop app on the Mac itself (same code as the phone): no push, no Run on phone, the companion on 127.0.0.1.
+final bool onMac = Platform.isMacOS;
+
+/// Where a task started from the phone runs: true, Claude Code in the project's own folder as at the Mac; false, a build in its own copy.
+/// One choice for New task, the + box and a memo's Start; it lasts until the app closes.
+bool lastInFolder = true;
+
 class Store extends ChangeNotifier with WidgetsBindingObserver {
   static const _staleAfter = Duration(seconds: 12); // heartbeats come every 5 s
   static const prefill = String.fromEnvironment('DEVOS_PAIR'); // dev shortcut: flutter run --dart-define=DEVOS_PAIR=...
@@ -46,6 +53,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Pairing? pairing;
   final Map<String, Json> tasks = {};
   final Map<String, Json> approvals = {};
+  /// What Claude asked you for while it works (needs.ts): open ones, and ones answered in the last day.
+  final Map<String, Json> needs = {};
   final Map<String, List<Json>> log = {};
   List<String> projects = [];
   /// Projects with the one-line descriptions the router uses (ADR 0012 decision 4).
@@ -128,6 +137,10 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   int get unseenNotices => notices.where((n) => (n['id'] as int) > seenNotice).length;
   /// The notification to pop up now (set when one arrives live, not from a reconnect's replay).
   final popup = ValueNotifier<Json?>(null);
+  /// The open pages that show a task ([ShowsTask] in notices.dart): its id while the page is on top, null under another.
+  final taskPages = <String? Function()>[];
+  final taskPagesChanged = ValueNotifier<int>(0);
+  bool isOnScreen(Object? taskId) => taskId != null && taskPages.any((page) => page() == taskId);
   bool _replaying = true;
 
   Future<void> refreshNotices() async {
@@ -160,6 +173,14 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
     pairing = Pairing.parse(prefs.getString('pairing') ?? '');
+    // On the Mac the companion is right here: pair with the address this build was made for, no pasting.
+    if (pairing == null && onMac) {
+      final p = Pairing.parse(prefill);
+      if (p != null) {
+        pairing = p;
+        prefs.setString('pairing', p.toLink());
+      }
+    }
     seenNotice = prefs.getInt('seen_notice') ?? 0;
     checkSpeech().catchError((_) {});
     for (final id in prefs.getStringList('pending_stops') ?? const <String>[]) {
@@ -372,9 +393,10 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  /// Pick the model and effort for builds and chats ('' = the same as the Mac).
-  Future<void> setClaude({required String model, required String effort}) async {
-    claude = await _post('/api/claude', {'model': model, 'effort': effort});
+  /// Pick the model and effort for builds (kind 'agent', '' = the same as the Mac) or Ask chats ('chat', '' = the same
+  /// as builds).
+  Future<void> setClaude({required String model, required String effort, String kind = 'agent'}) async {
+    claude = await _post('/api/claude', {'model': model, 'effort': effort, 'kind': kind});
     notifyListeners();
   }
 
@@ -528,6 +550,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       case 'approval':
         approvals[(data as Json)['id'] as String] = data;
         if (taskId != null) log.putIfAbsent(taskId, () => []).add(e);
+      case 'need':
+        needs[(data as Json)['id'] as String] = data;
       default:
         if (taskId != null) log.putIfAbsent(taskId, () => []).add(e);
     }
@@ -539,7 +563,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
 
   Map<String, String> get _headers => {'authorization': 'Bearer ${pairing!.token}', 'content-type': 'application/json'};
 
-  /// Git repositories on the Mac a project can be linked to, for "Look in the code" (read-only).
+  /// Git repositories on the Mac a project can be linked to, so Claude works there.
   Future<List<Json>> macFolders() async {
     final r = await http.get(Uri.parse('${pairing!.base}/api/folders'), headers: _headers).timeout(const Duration(seconds: 20));
     if (r.statusCode != 200) throw Exception('HTTP ${r.statusCode}');
@@ -547,7 +571,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// Link a project to a folder on the Mac (null unlinks). With [work], tasks may also work there (each on its own
-  /// branch); otherwise Claude only reads it. Never its secret files either way.
+  /// branch); chats with full access work in it either way.
   Future<void> linkFolder(String project, String? path, {bool work = false}) async {
     final j = await _post('/api/projects/${Uri.encodeComponent(project)}/folder', {'path': path, 'work': work});
     projectDetails = List<Json>.from((j['details'] ?? []) as List);
@@ -570,6 +594,13 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  /// Where a project's code is on the Mac and what git says there (uncommitted, not pushed), or what's in the way.
+  Future<Json> projectGit(String project) async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/projects/${Uri.encodeComponent(project)}/git'), headers: _headers).timeout(const Duration(seconds: 15));
+    if (r.statusCode != 200) throw Exception('HTTP ${r.statusCode}');
+    return jsonDecode(r.body) as Json;
+  }
+
   Future<void> refreshProjects() async {
     try {
       final r = await http.get(Uri.parse('${pairing!.base}/api/projects'), headers: _headers).timeout(const Duration(seconds: 10));
@@ -583,10 +614,11 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// Returns the new task's id, or throws with the companion's error message. `queue`: wait for "before you leave".
-  Future<String> startTask(String project, String prompt, {bool queue = false}) async {
+  /// `inFolder`: a Claude Code session in your own checkout, as at the Mac; otherwise a build in its own copy.
+  Future<String> startTask(String project, String prompt, {bool queue = false, bool inFolder = false}) async {
     final r = await http
         .post(Uri.parse('${pairing!.base}/api/tasks'), headers: _headers,
-            body: jsonEncode({'project': project, 'prompt': prompt, 'queue': queue}))
+            body: jsonEncode({'project': project, 'prompt': prompt, 'queue': queue, if (inFolder && !queue) 'where': 'folder'}))
         .timeout(const Duration(seconds: 20));
     final j = jsonDecode(r.body) as Json;
     if (r.statusCode != 201) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
@@ -674,6 +706,17 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<Json> openTerminal({String? project, String? taskId}) async =>
       (await _post('/api/terminals', {'project': ?project, 'task_id': ?taskId}))['terminal'] as Json;
   Future<void> closeTerminal(String id) => _post('/api/terminals/$id/close');
+  /// The desktop's terminal panel: the shell kept for each project, picked up again when the panel opens.
+  final Map<String, String> projectTerminals = {};
+  /// What's uncommitted in a project's own folder (the desktop's Changes panel, for a session in your folder).
+  Future<Json> projectChanges(String project) async {
+    final r = await http
+        .get(Uri.parse('${pairing!.base}/api/projects/${Uri.encodeComponent(project)}/changes'), headers: _headers)
+        .timeout(const Duration(seconds: 30));
+    final j = jsonDecode(r.body) as Json;
+    if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
+    return j;
+  }
   /// `pb`: the navigation bar's height, which the page keeps its key bar above (Android draws under that bar).
   Uri terminalUrl(String id, {int pb = 0}) => Uri.parse('${pairing!.base}/term?id=$id&t=${pairing!.token}&pb=$pb');
 
@@ -709,7 +752,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// `choice`: {action: start|queue|follow_up|new_project|note|dismiss, project?, task_id?, queue?}
-  Future<void> actOnThought(String id, Json choice) async => _upsertInbox(await _post('/api/inbox/$id/act', choice));
+  Future<void> actOnThought(String id, Json choice) async =>
+      _upsertInbox(await _post('/api/inbox/$id/act', {...choice, if (choice['action'] == 'start' && lastInFolder) 'where': 'folder'}));
   Future<void> resortThought(String id) => _post('/api/inbox/$id/route');
   Future<void> retranscribe(String id) => _post('/api/inbox/$id/transcribe');
   /// A memo held in the + sheet, closed without a choice: file it like any other.
@@ -847,9 +891,11 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<String?> _sendOne(File f) async {
     final parts = f.uri.pathSegments.last.split('.');
-    // Words this phone made of it offline, as you corrected them: the Mac uses them instead of transcribing again.
+    // Words this phone made of it offline. Corrected by you (<cid>.edited), the Mac uses them as they are; otherwise it
+    // transcribes the recording again with its larger model and keeps these only as a fallback.
     final side = File('${f.parent.path}/${parts[0]}.txt');
     final phoneText = await side.exists() ? (await side.readAsString()).trim() : '';
+    final edited = await File('${f.parent.path}/${parts[0]}.edited').exists();
     final cid = parts[0], to = parts[1], ask = parts.contains('ask'), code = parts.contains('code'), add = parts.contains('add'), hold = parts.contains('hold');
     final ext = parts.last;
     final path = to == 'note'
@@ -865,6 +911,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
                 'authorization': 'Bearer ${pairing!.token}',
                 'content-type': 'application/octet-stream',
                 if (phoneText.isNotEmpty) 'x-devos-text': base64Encode(utf8.encode(phoneText)),
+                if (phoneText.isNotEmpty && edited) 'x-devos-text-edited': '1',
               },
               body: await f.readAsBytes())
           .timeout(const Duration(minutes: 5));
@@ -896,8 +943,10 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _drop(File f) async {
     try {
       await f.delete();
-      final side = File('${f.parent.path}/${f.uri.pathSegments.last.split('.').first}.txt');
-      if (await side.exists()) await side.delete();
+      final cid = f.uri.pathSegments.last.split('.').first;
+      for (final side in [File('${f.parent.path}/$cid.txt'), File('${f.parent.path}/$cid.edited')]) {
+        if (await side.exists()) await side.delete();
+      }
     } catch (_) {}
     await _countOutbox();
   }
@@ -939,7 +988,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   File? _outboxFile(Directory d, String cid) =>
-      d.listSync().whereType<File>().where((f) => f.uri.pathSegments.last.startsWith('$cid.') && !f.path.endsWith('.txt')).firstOrNull;
+      d.listSync().whereType<File>().where((f) => f.uri.pathSegments.last.startsWith('$cid.') && !f.path.endsWith('.txt') && !f.path.endsWith('.edited')).firstOrNull;
 
   /// Turn a memo waiting on this phone into words, here.
   Future<String> transcribeHere(String cid) async {
@@ -950,11 +999,18 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Keep these words with a memo waiting on this phone. Saved here, it's a note: when it reaches the Mac it is filed as
   /// usual (no longer held for a choice on a sheet that's gone).
-  Future<void> setPhoneText(String cid, String text) async {
+  /// `edited`: you changed the words the phone made; the Mac then uses them as they are instead of transcribing again.
+  Future<void> setPhoneText(String cid, String text, {bool edited = false}) async {
     final d = await _outbox();
     final f = _outboxFile(d, cid);
     if (f != null && f.uri.pathSegments.last.contains('.hold.')) await f.rename('${d.path}/${f.uri.pathSegments.last.replaceFirst('.hold.', '.')}');
     await File('${d.path}/$cid.txt').writeAsString(text.trim());
+    final mark = File('${d.path}/$cid.edited');
+    if (edited) {
+      await mark.writeAsString('1');
+    } else if (await mark.exists()) {
+      await mark.delete();
+    }
     notifyListeners();
   }
 
@@ -1166,6 +1222,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     for (final a in (j['approvals'] as List).cast<Json>()) {
       approvals[a['id'] as String] = a;
     }
+    refreshNeeds().catchError((_) {});
     stuck.removeWhere((id, _) => tasks[id]?['status'] != 'running' && tasks[id]?['status'] != 'waiting_approval');
     // The live runs as the Mac has them: possibly stuck, stopping, or waiting on background commands.
     final runs = (j['runs'] as Json?) ?? const {};
@@ -1312,6 +1369,45 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     return jsonDecode(r.body) as Json;
   }
 
+  Future<void> refreshNeeds() async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/needs'), headers: _headers).timeout(const Duration(seconds: 15));
+    if (r.statusCode != 200) return;
+    needs
+      ..clear()
+      ..addEntries(((jsonDecode(r.body) as Json)['needs'] as List).cast<Json>().map((n) => MapEntry(n['id'] as String, n)));
+    notifyListeners();
+  }
+
+  List<Json> needsFor(String taskId) =>
+      needs.values.where((n) => n['task_id'] == taskId).toList()..sort((a, b) => (a['created_at'] as String).compareTo(b['created_at'] as String));
+  List<Json> get openNeeds =>
+      needs.values.where((n) => n['status'] == 'open').toList()..sort((a, b) => (a['created_at'] as String).compareTo(b['created_at'] as String));
+
+  /// Answer one: 'done' (with a note), 'skip' (can't; a note says why), 'value' (a variable's value: written into the
+  /// project's .env on the Mac, never kept), 'added' (you put it in the file yourself) or 'answer' (a short answer).
+  Future<void> answerNeed(String id, String action, {String? note, String? value}) async {
+    final n = await _post('/api/needs/$id', {'action': action, 'note': ?note, 'value': ?value});
+    needs[id] = {...?needs[id], ...n};
+    notifyListeners();
+  }
+
+  /// Every project to move a note or thread to: linked ones, ones only known from your Claude Code sessions (with the
+  /// folder they ran in) and ideas-only ones. Each: name, folder, kind (linked, sessions, ideas, general), more.
+  Future<List<Json>> projectsToPick() async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/projects/pick'), headers: _headers).timeout(const Duration(seconds: 15));
+    if (r.statusCode != 200) throw Exception('projects: HTTP ${r.statusCode}');
+    return List<Json>.from((jsonDecode(r.body) as Json)['projects'] as List);
+  }
+
+  /// Move a thread to another project: builds and Continue start there; sessions where it was found still update it.
+  Future<Json> moveThread(String id, String project) async {
+    final t = await _post('/api/threads/$id', {'project': project});
+    threads = [for (final x in threads) if (x['id'] == id) t else x];
+    notifyListeners();
+    refreshThreads().catchError((_) {});
+    return t;
+  }
+
   /// done, later, drop, open (again) or snooze (back tomorrow morning).
   Future<void> threadAct(String id, String action, {String note = ''}) async {
     final t = await _post('/api/threads/$id', {'action': action, 'note': note});
@@ -1440,7 +1536,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// Talk about a note (its conversation starts on first use); Claude's answer streams in.
-  /// [code]: Claude may read the note's project (read-only) to answer.
+  /// [code]: full access, Claude as at the Mac.
   Future<void> noteSay(String ideaId, String text, {bool code = false}) async {
     _applyChat(await _post('/api/ideas/$ideaId/say', {'text': text, 'code': code}));
     notifyListeners();
@@ -1484,7 +1580,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     return (j['chat'] as Json)['id'] as String;
   }
 
-  /// A recording turned into words on the Mac (Gemini), for a spoken task to check before it starts.
+  /// A recording turned into words on the Mac (Whisper), for a spoken task to check before it starts.
   Future<String> transcribe(String path) async {
     final r = await http
         .post(Uri.parse('${pairing!.base}/api/transcribe?ext=m4a'),
@@ -1600,9 +1696,11 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> resume(String taskId, [String message = 'continue']) => _post('/api/tasks/$taskId/resume', {'message': message});
   Future<void> keepWaiting(String taskId) => _post('/api/tasks/$taskId/keep-waiting');
 
-  Future<void> answer(String approvalId, String decision) async {
+  /// `answers`: for Claude's questions (AskUserQuestion), question text → the chosen label(s) or your own words.
+  Future<void> answer(String approvalId, String decision, {Map<String, String>? answers}) async {
     final r = await http
-        .post(Uri.parse('${pairing!.base}/api/approvals/$approvalId'), headers: _headers, body: jsonEncode({'decision': decision}))
+        .post(Uri.parse('${pairing!.base}/api/approvals/$approvalId'), headers: _headers,
+            body: jsonEncode({'decision': decision, 'answers': ?answers}))
         .timeout(const Duration(seconds: 20));
     if (r.statusCode != 200) throw Exception((jsonDecode(r.body) as Json)['error'] ?? 'HTTP ${r.statusCode}');
   }

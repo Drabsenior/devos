@@ -11,6 +11,7 @@ import 'live_screen.dart' show LiveSessionScreen;
 import 'prompts_screen.dart' show ago;
 import 'screens.dart' show HomeButton, TaskScreen;
 import 'due_screen.dart' show DueEditor, dueDay, daysUntil;
+import 'project_picker.dart';
 import 'store.dart';
 
 const _status = {
@@ -76,12 +77,22 @@ class ThreadRow extends StatelessWidget {
 }
 
 /// Where it stands, what's left, the git state, and what to do with it.
-Future<void> showThread(BuildContext context, Store store, Json t) => showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (c) => _ThreadSheet(store: store, thread: t, outer: context),
-    );
+Future<void> showThread(BuildContext context, Store store, Json t) => onMac
+    ? Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => Scaffold(
+            appBar: AppBar(title: const Text('Thread')),
+            body: Builder(builder: (page) => Padding(padding: const EdgeInsets.only(top: 8), child: _ThreadSheet(store: store, thread: t, outer: page))),
+          ),
+        ),
+      )
+    : showModalBottomSheet(
+        context: context,
+        isScrollControlled: true,
+        showDragHandle: true,
+        builder: (c) => _ThreadSheet(store: store, thread: t, outer: context),
+      );
 
 class _ThreadSheet extends StatefulWidget {
   const _ThreadSheet({required this.store, required this.thread, required this.outer});
@@ -95,6 +106,28 @@ class _ThreadSheet extends StatefulWidget {
 class _ThreadSheetState extends State<_ThreadSheet> {
   Json? _detail;
   String? _gitError;
+  String? _project;   // after you moved it
+
+  Future<void> _move(String current) async {
+    final m = ScaffoldMessenger.of(widget.outer);
+    final to = await pickProject(context, widget.store, current: current, more: widget.store.threads.map((x) => x['project'] as String));
+    if (to == null) return;
+    try {
+      await widget.store.moveThread(widget.thread['id'] as String, to);
+      if (mounted) setState(() => _project = to);
+      m.showSnackBar(SnackBar(content: Text('Moved to ${projectLabel(to)}. Builds and Continue start there now.')));
+    } catch (e) {
+      if (!mounted) return;   // said here: a snackbar would be hidden behind this sheet
+      await showDialog<void>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text("Couldn't move it"),
+          content: Text(e.toString().replaceFirst('Exception: ', '')),
+          actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('OK'))],
+        ),
+      );
+    }
+  }
 
   @override
   void initState() {
@@ -148,7 +181,7 @@ class _ThreadSheetState extends State<_ThreadSheet> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final t = {...widget.thread, ...?_detail};
+    final t = {...widget.thread, ...?_detail, if (_project != null) 'project': _project};
     final status = t['status'] as String;
     final git = gitLine(t['git'] as Json?);
     Widget section(String head, Object? body) => (body is String && body.isNotEmpty)
@@ -167,9 +200,16 @@ class _ThreadSheetState extends State<_ThreadSheet> {
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Text('${t['title']}', style: theme.textTheme.titleLarge),
           const SizedBox(height: 4),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: ProjectButton(
+              label: projectLabel(t['project']),
+              style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.primary),
+              onTap: () => _move(t['project'] as String),
+            ),
+          ),
           Text(
             [
-              projectLabel(t['project']),
               threadStatus(t),
               if (t['set_by'] == 'you') 'set by you',
               'started ${ago(t['first_at'] as String?)}',
@@ -198,7 +238,7 @@ class _ThreadSheetState extends State<_ThreadSheet> {
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.forum_outlined),
-              title: const Text('Continue the session from the phone'),
+              title: Text(onMac ? 'Continue the session in DevOS' : 'Continue the session from the phone'),
               subtitle: Text((t['sessions'] as num? ?? 1) > 1 ? 'The latest of ${t['sessions']} sessions on it' : 'See it, then type or talk to carry on'),
               onTap: () {
                 Navigator.pop(context);
@@ -566,7 +606,9 @@ class _QuestionCardState extends State<QuestionCard> {
                   onSubmitted: (_) => _answer('other'),
                 ),
               ),
-              IconButton(icon: const Icon(Icons.send), onPressed: () => _answer('other')),
+              IconButton(icon: const Icon(Icons.send), tooltip: 'Send', onPressed: () => _answer('other')),
+              // Changed your mind: back to Yes / Not yet.
+              IconButton(icon: const Icon(Icons.close), tooltip: 'Back to yes or no', onPressed: () => setState(() => _other = false)),
             ])
           else
             Wrap(spacing: 8, children: [

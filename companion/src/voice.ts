@@ -1,6 +1,7 @@
-// Voice memos (milestone 3, ADR 0013): the phone records, the Mac keeps the audio for 30 days, Gemini turns it into
-// text, and the exact transcript becomes an inbox thought that goes through the same router as typed ones.
-// The Gemini key lives in the macOS Keychain (service dev.devos.gemini, account devos); it is never logged or stored.
+// Voice memos (milestone 3, ADR 0013): the phone records, the Mac keeps the audio for 30 days, Whisper on the Mac turns
+// it into text, and the exact transcript becomes an inbox thought that goes through the same router as typed ones.
+// 2026-12-23: Gemini is no longer used for speech ("I want to move completely off Gemini"). The Gemini key in the
+// Keychain (service dev.devos.gemini) is still read for Ask chats that you set to Gemini.
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 const execFileP = promisify(execFile);
@@ -9,27 +10,18 @@ import { randomBytes } from 'node:crypto';
 import { DATA } from './config.ts';
 import { db, now } from './db.ts';
 import { emit } from './events.ts';
-import { projectsWithDescriptions, route } from './inbox.ts';
+import { route } from './inbox.ts';
+import { allProjects } from './ideas.ts';
 import { dropLive } from './voicelive.ts';
+import { vocabulary } from './vocab.ts';
+import { applyFixes, heardNow, namesByUse } from './heard.ts';
 
 export const AUDIO_DIR = `${DATA}audio/`;
 mkdirSync(AUDIO_DIR, { recursive: true, mode: 0o700 });
 const KEEP_DAYS = 30;
-// Compared on a real memo from the Galaxy A16 (2026-12-13), where the request's first words were quiet:
-// gemini-3.5-flash-lite and gemini-transcribe-1 lost the verb ("…are a function" for "…add a function"),
-// gemini-4-hydrogen kept it in 3 of 3 runs (6-11 s), gemini-3.5-flash was right but took 80-140 s.
-// 2026-12-16: hydrogen's default thinking made a 43 s memo take 26 s to over 170 s (about 1,800 thinking tokens), which
-// looked on the phone like voice not working. thinkingLevel "low" took 5.5 s with the same words ("minimal" is refused).
-// Even then the same request took 9 s one time and over 90 s the next (the upload size made no difference: WAV and AAC
-// timed the same), so requests are hedged: a second copy goes at 12 s, gemini-transcribe-1 (no thinking, a little less
-// exact) at 25 s, and the first good answer wins.
-const MODEL = process.env.DEVOS_GEMINI_MODEL ?? 'gemini-4-hydrogen';
-const FALLBACK = process.env.DEVOS_GEMINI_FALLBACK ?? 'gemini-transcribe-1';
-const THINKING: Record<string, unknown> = { 'gemini-4-hydrogen': { thinkingLevel: 'low' } };
-const HEDGE: [string, number][] = [[MODEL, 0], [MODEL, 12_000], [FALLBACK, 25_000]];   // model, start after (ms)
-const GIVE_UP_MS = 150_000;
-const PRICE = { in: 1.50, out: 7.50 };   // USD per million tokens, paid tier list price for gemini-4-hydrogen (Dec 2026)
-const MAX_BYTES = 12 << 20;   // about 6 minutes of 16 kHz mono WAV; Gemini's inline limit is 20 MB per request
+// Speech to text is Whisper large-v3-turbo (5-bit) on the Mac, with whisper.cpp. On 12 real memos (2026-12-23, M4) it
+// took 2-7 s each, up to 92 s of audio, against 4 s to over 2 minutes for Gemini, whose hedged requests were dropped.
+const MAX_BYTES = 12 << 20;   // about 6 minutes of 16 kHz mono WAV
 
 const cols = new Set((db.prepare('pragma table_info(inbox)').all() as any[]).map(c => c.name));
 if (!cols.has('audio')) db.exec('alter table inbox add column audio text');
@@ -37,6 +29,7 @@ if (!cols.has('transcript')) db.exec('alter table inbox add column transcript te
 if (!cols.has('gemini_usd')) db.exec('alter table inbox add column gemini_usd real');   // transcription, kept apart from Claude spend
 if (!cols.has('clean')) db.exec('alter table inbox add column clean text');
 if (!cols.has('partial')) db.exec('alter table inbox add column partial integer not null default 0');   // only part of a streamed memo arrived
+if (!cols.has('phone_text')) db.exec('alter table inbox add column phone_text text');   // an offline memo's rough words from the phone, kept as a fallback
 if (!cols.has('client_id')) db.exec('alter table inbox add column client_id text');   // the phone's id for a recording: a retried upload isn't saved twice             // the router's cleaned-up version
 
 /** The key, read from the Keychain each time (so adding or changing it needs no restart). */
@@ -68,14 +61,13 @@ export function speechSeconds(wav: Buffer): number | null {
   return null;
 }
 
-const NO_SPEECH = 'NO_SPEECH';
-
-const MIME: Record<string, string> = { wav: 'audio/wav', m4a: 'audio/m4a', aac: 'audio/aac', ogg: 'audio/ogg', mp3: 'audio/mp3' };
+const MIME: Record<string, string> = { wav: 'audio/wav', m4a: 'audio/m4a', aac: 'audio/aac', ogg: 'audio/ogg', mp3: 'audio/mp3' };   // what afconvert takes
 
 /** Save the memo and start transcribing it. Returns the new inbox item. */
-/** `text`: the words the phone already made of it, offline, as the developer corrected them (2026-12-18): used as they
- *  are (no transcription here); the recording is kept with the memo. */
-export function addVoiceMemo(audio: Buffer, ext: string, ask = false, clientId: string | null = null, hold = false, text: string | null = null) {
+/** `text`: the words the phone already made of it, offline (2026-12-18). Corrected there (`edited`), they're used as
+ *  they are. Otherwise the Mac transcribes the recording again with its larger model, which knows the project words
+ *  (2026-12-23: the phone's small model wrote "devil is" for DevOS), and the phone's words are only the fallback. */
+export function addVoiceMemo(audio: Buffer, ext: string, ask = false, clientId: string | null = null, hold = false, text: string | null = null, edited = false) {
   if (clientId) {   // the phone retries until it hears back: the same recording arriving twice is one memo
     const seen = db.prepare('select * from inbox where client_id = ?').get(clientId) as { id: string; audio: string | null; status: string; partial?: number } | undefined;
     // A memo streamed live whose stream broke: the phone sends the whole recording, which takes over that item.
@@ -94,11 +86,13 @@ export function addVoiceMemo(audio: Buffer, ext: string, ask = false, clientId: 
   const id = randomBytes(4).toString('hex'); const at = now(); const file = `${id}.${ext}`;
   writeFileSync(`${AUDIO_DIR}${file}`, audio, { mode: 0o600 });
   const words = text?.trim().slice(0, 4000) || null;
-  db.prepare('insert into inbox (id, text, source, status, audio, ask, client_id, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(id, words ?? '', 'voice', words ? 'routing' : 'transcribing', file, ask ? 1 : 0, clientId, at, at);
+  const keep = !!words && edited;
+  db.prepare('insert into inbox (id, text, source, status, audio, ask, client_id, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(id, words ?? '', 'voice', keep ? 'routing' : 'transcribing', file, ask ? 1 : 0, clientId, at, at);
   if (hold) db.prepare('update inbox set hold = 1 where id = ?').run(id);
-  if (words) db.prepare('update inbox set transcript = ? where id = ?').run(words, id);
+  if (keep) db.prepare('update inbox set transcript = ? where id = ?').run(words, id);
+  else if (words) db.prepare('update inbox set phone_text = ? where id = ?').run(words, id);
   emit(null, 'inbox', db.prepare('select * from inbox where id = ?').get(id));
-  if (words) void route(id); else void transcribe(id);
+  if (keep) void route(id); else void transcribe(id);
   return db.prepare('select * from inbox where id = ?').get(id);
 }
 
@@ -108,8 +102,6 @@ export function set(id: string, f: Record<string, unknown>) {
   emit(null, 'inbox', db.prepare('select * from inbox where id = ?').get(id));
 }
 
-/** Gemini generateContent with the audio inline. The project names go along as a vocabulary hint (ADR 0013). */
-/** Speech to text with Gemini: the words, or why there are none. Shared by voice memos and the chat. */
 /** Compressed audio (the phone sends AAC, about 10x smaller than WAV) → 16 kHz mono WAV, with macOS's afconvert. */
 export function toWav(audio: Buffer, ext: string): Buffer {
   if (ext === 'wav') return audio;
@@ -128,7 +120,7 @@ export function toWav(audio: Buffer, ext: string): Buffer {
 // (brew install whisper-cpp, and a model in data/whisper/); Gemini is the fallback when Whisper fails or isn't there.
 const WHISPER_BIN = ['/opt/homebrew/bin/whisper-cli', '/usr/local/bin/whisper-cli'].find(f => existsSync(f));
 const WHISPER_MODEL = process.env.DEVOS_WHISPER_MODEL ?? `${DATA}whisper/ggml-large-v3-turbo-q5_0.bin`;
-export const whisperReady = () => !!WHISPER_BIN && existsSync(WHISPER_MODEL) && statSync(WHISPER_MODEL).size > 100e6 && process.env.DEVOS_STT !== 'gemini';
+export const whisperReady = () => !!WHISPER_BIN && existsSync(WHISPER_MODEL) && statSync(WHISPER_MODEL).size > 100e6 && process.env.DEVOS_STT !== 'off';   // DEVOS_STT=off: no speech to text (tests)
 let whisperQueue: Promise<unknown> = Promise.resolve();   // one at a time: they share the GPU
 
 async function whisper(wav: Buffer, hint: string): Promise<string> {
@@ -140,96 +132,75 @@ async function whisper(wav: Buffer, hint: string): Promise<string> {
         '--prompt', hint.slice(-800)], { timeout: 120_000, maxBuffer: 4 << 20 });
       // Whisper marks silence and noise in brackets ("[BLANK_AUDIO]", "(music)"); those aren't words.
       const text = stdout.replace(/\[[^\]]*\]|\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
-      return /[\p{L}\p{N}]/u.test(text) ? text : '';   // "... ..." for noise is no words
+      if (!/[\p{L}\p{N}]/u.test(text)) return '';   // "... ..." for noise is no words
+      // On music or noise Whisper can loop one made-up line (2026-12-23: "I want to make a set of eyes for the whole of
+      // the world." six times over 36 s of music): a line that is most of the memo, three times or more, is no words.
+      const lines = text.split(/(?<=[.!?"])\s+/).map(l => l.trim().toLowerCase()).filter(Boolean);
+      const counts = new Map<string, number>(); for (const l of lines) counts.set(l, (counts.get(l) ?? 0) + 1);
+      const top = Math.max(0, ...counts.values());
+      return lines.length >= 3 && top >= 3 && top / lines.length > 0.6 ? '' : text;
     } finally { try { unlinkSync(tmp); } catch {} }
   });
   whisperQueue = run.catch(() => {});
   return run;
 }
 
+/** Speech to text with Whisper on the Mac: the words, or why there are none. Shared by voice memos and the chat mic. */
 export async function speechToText(audio: Buffer, ext: string, force = false, part?: { before: string }): Promise<{ text: string; usd: number; engine?: string } | { error: string }> {
   if (!MIME[ext]) return { error: `unsupported audio type: ${ext}` };
   if (ext !== 'wav') { audio = toWav(audio, ext); ext = 'wav'; }
   const speech = force ? null : speechSeconds(audio);
   if (speech !== null && speech < 0.3) return { error: "Didn't hear any speech: the recording is almost silent. Try again sends it anyway." };
-  const projects = projectsWithDescriptions().filter(p => p.name !== 'general')
-    .map(p => `${p.name}${p.description ? ` (${p.description})` : ''}`).join('; ');
-  if (whisperReady()) {
-    // Whisper's prompt is text it reads as "what came before": the vocabulary, then the memo so far.
-    const names = projectsWithDescriptions().map(p => p.name).filter(n => n !== 'general').join(', ');
-    const hint = `A software developer's voice memo about their projects (${names}). Flutter, Claude, API, endpoint, repo, commit, merge, `
-      + `backend, frontend, deploy, feature, WhatsApp, Firebase.${part?.before ? ` ${part.before}` : ''}`;
-    const t = Date.now();
-    try {
-      const text = await whisper(audio, hint);
-      if (process.env.DEVOS_VOICE_DEBUG) console.log(`[voice] whisper ${Date.now() - t} ms:`, JSON.stringify(text).slice(0, 120));
-      if (text) return { text, usd: 0, engine: 'whisper' };
-      if (speech !== null) return { error: "Didn't catch any words in this memo." };
-    } catch (e) { console.log(`[voice] whisper failed, trying Gemini: ${(e as Error).message.slice(0, 200)}`); }
+  if (!whisperReady()) return { error: "Speech to text isn't set up on the Mac: Whisper's large model (data/whisper/ggml-large-v3-turbo-q5_0.bin) is missing." };
+  // Whisper's prompt is text it reads as "what came before": their own terms, then the memo so far. Folder names
+  // ("taxi-pay-admin") are left out: on 12 memos (2026-12-23) Whisper wrote them into memos where they weren't said, and
+  // two memos were filed in the wrong project because of it. Their product names as spoken ("Ecalls AI") go in instead,
+  // last: Whisper keeps the end of a long prompt. With them "equals AI" came out as "Ecalls AI" (2026-12-23).
+  const folders = new Set(allProjects().map(p => p.toLowerCase()));
+  let words = 'Claude, Claude Code, DevOS';
+  let projects = '';
+  for (const n of namesByUse()) if (projects.length + n.length < 330) projects += `${projects ? ', ' : ''}${n}`;
+  for (const w of vocabulary(250)) {
+    if (folders.has(w.toLowerCase()) || /^(claude|devos)$/i.test(w)) continue;
+    if (words.length + w.length > 260) break;
+    words += `, ${w}`;
   }
-  const key = geminiKey();
-  if (!key) return { error: 'No Gemini key on the Mac yet. Add it to the Keychain, then tap Try again.' };
-  const prompt = `Transcribe this voice memo, in the language spoken. The speaker is a software developer talking about their own projects `
-    + `and ideas, often thinking aloud. Keep their words, but where a word could be heard two ways, write the one that fits the sentence `
-    + `and software work: "feature" not "future", "deploy" not "the ploy", "API", "endpoint", "repo", "commit", "merge", "backend", `
-    + `"frontend", "Flutter", "Claude", "WhatsApp", and so on. Their projects (write a name only if it is actually said): ${projects || 'none listed'}. `
-    + (part ? `This audio is one part of a longer memo, cut at a pause, so it may start or end mid-sentence. Transcribe only `
-      + `this part, and don't repeat the earlier words. ${part.before ? `The memo so far, for context: «${part.before.slice(-400)}». ` : ''}` : '')
-    + `Output only the transcript, with no notes. If no words are spoken, output exactly ${NO_SPEECH}.`;
-  const body = (model: string) => JSON.stringify({ contents: [{ role: 'user', parts: [
-    { inlineData: { mimeType: MIME[ext], data: audio.toString('base64') } },
-    { text: prompt }] }], generationConfig: { temperature: 0, ...(THINKING[model] ? { thinkingConfig: THINKING[model] } : {}) } });
-  // Gemini answers 503 "high demand" or 429 at busy times, or sometimes not at all: hedged requests (see HEDGE above);
-  // a busy answer starts the next one early. The first answer with words wins and the others are cancelled. An empty
-  // answer doesn't win (2026-12-16: gemini-transcribe-1 returned nothing for a clear 10 s part while hydrogen was
-  // still working); only when every request comes back empty is the memo wordless.
-  const stop = new AbortController();
-  const fails: string[] = [];
-  let empty = 0;
-  let kick: () => void = () => {};
-  const one = async (m: string, after: number): Promise<{ j: any; model: string; text: string }> => {
-    await new Promise<void>(res => { const t = setTimeout(res, after); const k = kick; kick = () => { k(); clearTimeout(t); res(); }; });
-    if (stop.signal.aborted) throw new Error('cancelled');
-    try {
-      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
-        method: 'POST', headers: { 'x-goog-api-key': key, 'content-type': 'application/json' },
-        signal: AbortSignal.any([stop.signal, AbortSignal.timeout(GIVE_UP_MS)]), body: body(m) });
-      const j: any = await r.json();
-      if (!r.ok) throw new Error(`Gemini ${r.status}: ${j?.error?.message ?? 'error'}`.slice(0, 200));
-      const text = (j.candidates?.[0]?.content?.parts ?? []).map((p: any) => p.text ?? '').join('').trim();
-      if (process.env.DEVOS_VOICE_DEBUG) console.log('[voice raw]', m, JSON.stringify(text).slice(0, 120), j.candidates?.[0]?.finishReason);
-      if (!text || text.includes(NO_SPEECH)) { empty++; throw new Error('no words'); }
-      return { j, model: m, text };
-    } catch (e) {
-      if (!stop.signal.aborted) { fails.push(`${m}: ${(e as Error).message}`); const k = kick; kick = () => {}; k(); }   // start the next one now
-      throw e;
-    }
-  };
-  let j: any, model: string, text: string;
-  try { ({ j, model, text } = await Promise.any(HEDGE.map(([m, after]) => one(m, after)))); }
-  catch {
-    if (process.env.DEVOS_VOICE_DEBUG) console.log("[voice fails]", fails);
-    if (empty) return { error: "Didn't catch any words in this memo." };
-    throw new Error((fails.at(-1) ?? "Gemini didn't answer").replace(/^[^:]+: /, '').slice(0, 240));
-  }
-  finally { stop.abort(); }
-  // Cost estimate from Gemini's token counts at the paid list price (free tier: no charge). An estimate, not a bill.
-  const u = j.usageMetadata ?? {};
-  if (model !== MODEL) console.log(`[voice] ${model} transcribed (${MODEL} was slow or failed)`);
-  return { text, engine: model, usd: ((u.promptTokenCount ?? 0) * PRICE.in + ((u.candidatesTokenCount ?? 0) + (u.thoughtsTokenCount ?? 0)) * PRICE.out) / 1e6 };
+  const hint = `A software developer's voice memo about their projects. Words they use: ${words}. API, endpoint, repo, commit, `
+    + `merge, backend, frontend, deploy, feature. Their projects: ${projects}.${part?.before ? ` ${part.before.slice(-300)}` : ''}`;
+  const t = Date.now();
+  let raw: string;
+  try { raw = await whisper(audio, hint); }
+  catch (e) { throw new Error(`Whisper failed: ${(e as Error).message.slice(0, 200)}`); }
+  const text = applyFixes(raw);   // what they corrected before, in every mic
+  if (text !== raw) console.log('[voice] corrected from earlier fixes');
+  if (text) heardNow(raw, text);
+  if (process.env.DEVOS_VOICE_DEBUG) console.log(`[voice] whisper ${Date.now() - t} ms:`, JSON.stringify(text).slice(0, 120));
+  if (!text) return { error: "Didn't catch any words in this memo." };
+  return { text, usd: 0, engine: 'whisper' };
 }
 
 export async function transcribe(id: string, force = false) {
-  const item = db.prepare('select * from inbox where id = ?').get(id) as { audio: string | null } | undefined;
+  const item = db.prepare('select * from inbox where id = ?').get(id) as { audio: string | null; phone_text: string | null } | undefined;
   if (!item?.audio) return;
   set(id, { status: 'transcribing', error: null });
+  // An offline memo's rough words from the phone stand in when the Mac can't make better ones.
+  const fallback = async (why: string) => {
+    if (!item.phone_text) return false;
+    console.log(`[voice] ${id}: the phone's words used (${why.slice(0, 160)})`);
+    const words = applyFixes(item.phone_text);
+    set(id, { text: words, transcript: words, status: 'routing' });
+    await route(id);
+    return true;
+  };
   try {
     const r = await speechToText(readFileSync(`${AUDIO_DIR}${item.audio}`), item.audio.split('.').pop()!, force);
-    if ('error' in r) return set(id, { status: 'new', error: r.error });
-    set(id, { text: r.text, transcript: r.text, status: 'routing', gemini_usd: r.usd });
+    if ('error' in r) { if (await fallback(r.error)) return; return set(id, { status: 'new', error: r.error }); }
+    set(id, { text: r.text, transcript: r.text, status: 'routing' });
     await route(id);
   } catch (e) {
-    set(id, { status: 'new', error: `Couldn't transcribe: ${(e as Error).message}`.slice(0, 300) });
+    const msg = `Couldn't transcribe: ${(e as Error).message}`.slice(0, 300);
+    if (await fallback(msg).catch(() => false)) return;
+    set(id, { status: 'new', error: msg });
   }
 }
 
@@ -243,7 +214,7 @@ export function cleanupAudio() {
 }
 export function startAudioCleanup() { cleanupAudio(); setInterval(cleanupAudio, 6 * 3_600_000).unref(); setInterval(retryFailed, 5 * 60_000).unref(); }
 
-/** Every 5 minutes: memos whose transcription failed for a passing reason (Gemini busy, network) are tried again, up to a
+/** Every 5 minutes: memos whose transcription failed for a passing reason (Whisper busy or stopped) are tried again, up to a
  *  day after they were recorded. A memo that was silent or had no key waits for the developer's "Try again". */
 const retried = new Map<string, number>();
 export function retryFailed() {

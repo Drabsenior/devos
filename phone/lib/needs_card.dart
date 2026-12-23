@@ -1,0 +1,164 @@
+// What Claude asked you for while it works (companion/src/needs.ts): something only you can do, a value for the
+// project's .env, or a short answer. Do it while the code is being written; your answer reaches Claude at its next step.
+import 'package:flutter/material.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+
+import 'busy.dart';
+import 'store.dart';
+
+/// Typing in a card scrolls its buttons into view too, not only the line you're on: send without closing the keyboard.
+const kAnswerScrollPadding = EdgeInsets.fromLTRB(20, 20, 20, 96);
+
+class NeedCard extends StatefulWidget {
+  const NeedCard({super.key, required this.store, required this.need, this.header});
+  final Store store;
+  final Json need;
+  /// Replaces the "Claude needs you" line (Home says which project, and opens the task).
+  final Widget? header;
+
+  @override
+  State<NeedCard> createState() => _NeedCardState();
+}
+
+class _NeedCardState extends State<NeedCard> with AutomaticKeepAliveClientMixin {
+  // Kept while scrolled away (Home's list), with what you've typed so far.
+  @override
+  bool get wantKeepAlive => n['status'] == 'open';
+
+  final _text = TextEditingController();
+  bool _show = false;
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  Json get n => widget.need;
+  String get _id => n['id'] as String;
+
+  Future<void> _answer(String action, {String? note, String? value}) async {
+    await widget.store.answerNeed(_id, action, note: note, value: value);
+    _text.clear();
+  }
+
+  /// "Can't": a reason, asked separately (for a variable, the box holds the secret, not words for Claude).
+  Future<void> _cant() async {
+    final why = TextEditingController(text: n['kind'] == 'env' ? '' : _text.text);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text("Can't do this one?"),
+        content: TextField(controller: why, autofocus: true, maxLines: 3, decoration: const InputDecoration(hintText: 'Why, or what to do instead (optional)')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Back')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text("Tell Claude")),
+        ],
+      ),
+    );
+    final note = why.text.trim();
+    why.dispose();
+    if (ok == true) await _answer('skip', note: note.isEmpty ? null : note);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    final theme = Theme.of(context);
+    final kind = n['kind'] as String? ?? 'do';
+    final open = n['status'] == 'open';
+    final name = n['env_name'] as String? ?? '';
+    final file = n['env_file'] as String? ?? '.env';
+    if (!open) {
+      final skipped = n['status'] == 'skipped';
+      final said = n['note'] as String?;
+      return ListTile(
+        dense: true,
+        leading: Icon(skipped ? Icons.block : Icons.check_circle, color: skipped ? Colors.orange : Colors.green),
+        title: Text(n['title'] as String? ?? ''),
+        subtitle: Text(skipped
+            ? "You couldn't${said == null ? '' : ': $said'}"
+            : kind == 'env'
+                ? '$name set in $file'
+                : said == null
+                    ? 'Done'
+                    : kind == 'info'
+                        ? 'You said: $said'
+                        : 'Done: $said'),
+      );
+    }
+    final steps = (n['steps'] as String? ?? '').trim();
+    return Card(
+      margin: const EdgeInsets.fromLTRB(12, 6, 12, 6),
+      color: theme.colorScheme.secondaryContainer.withValues(alpha: 0.5),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          widget.header ??
+              Row(children: [
+                Icon(kind == 'env' ? Icons.key : kind == 'info' ? Icons.help_outline : Icons.handyman, size: 18),
+                const SizedBox(width: 8),
+                Text('Claude needs you', style: theme.textTheme.labelLarge),
+              ]),
+          const SizedBox(height: 6),
+          Text(n['title'] as String? ?? '', style: theme.textTheme.titleMedium),
+          if (steps.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 4), child: MarkdownBody(data: steps, softLineBreak: true)),
+          const SizedBox(height: 8),
+          if (kind == 'env') ...[
+            Text('Goes into $file on the Mac. Claude is told it\'s set, never the value.', style: theme.textTheme.bodySmall),
+            const SizedBox(height: 6),
+            TextField(
+              controller: _text,
+              obscureText: !_show,
+              autocorrect: false,
+              enableSuggestions: false,
+              scrollPadding: kAnswerScrollPadding,
+              decoration: InputDecoration(
+                isDense: true,
+                border: const OutlineInputBorder(),
+                labelText: name,
+                suffixIcon: IconButton(
+                  tooltip: _show ? 'Hide' : 'Show',
+                  icon: Icon(_show ? Icons.visibility_off : Icons.visibility),
+                  onPressed: () => setState(() => _show = !_show),
+                ),
+              ),
+            ),
+          ] else
+            TextField(
+              controller: _text,
+              minLines: 1,
+              maxLines: 4,
+              scrollPadding: kAnswerScrollPadding,
+              decoration: InputDecoration(isDense: true, border: const OutlineInputBorder(), hintText: kind == 'info' ? 'Your answer' : 'A note for Claude (optional)'),
+            ),
+          const SizedBox(height: 8),
+          Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+            if (kind == 'env') ...[
+              BusyButton(
+                onPressed: () async {
+                  if (_text.text.trim().isEmpty) throw Exception('Type the value first');
+                  await _answer('value', value: _text.text.trim());
+                },
+                icon: Icons.save_outlined,
+                label: Text('Save to $file'),
+              ),
+              BusyButton.text(onPressed: () => _answer('added'), label: const Text('I added it myself')),
+            ] else if (kind == 'info')
+              BusyButton(
+                onPressed: () async {
+                  if (_text.text.trim().isEmpty) throw Exception('Type your answer first');
+                  await _answer('answer', note: _text.text.trim());
+                },
+                icon: Icons.send,
+                label: const Text('Send'),
+              )
+            else
+              BusyButton(onPressed: () => _answer('done', note: _text.text.trim().isEmpty ? null : _text.text.trim()), icon: Icons.check, label: const Text('Done')),
+            BusyButton.text(onPressed: _cant, label: const Text("Can't")),
+          ]),
+        ]),
+      ),
+    );
+  }
+}

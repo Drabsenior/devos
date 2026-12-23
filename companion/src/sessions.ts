@@ -38,22 +38,30 @@ type Item = { id: string; session_id: string; n: number; project: string; cwd: s
   last_at: string; status: string; snooze_until: string | null; note_id: string | null };
 
 const short = (p: string) => (p.startsWith(HOME) ? `~${p.slice(HOME.length)}` : p);
-const guarded = (p: string) => { const top = p.startsWith(HOME + sep) ? p.slice(HOME.length + 1).split(sep)[0] : ''; return PROTECTED.test(top); };
+export const guarded = (p: string) => { const top = p.startsWith(HOME + sep) ? p.slice(HOME.length + 1).split(sep)[0] : ''; return PROTECTED.test(top); };
 /** DevOS's own folders: its sandbox and task copies are DevOS's work, not the developer's sessions. */
 const ours = (dir: string) => /devos-worktrees|devos-spike-sandbox/.test(dir);
 
-/** The folder's git state, read-only (no locks taken). Null when it isn't a repo, is gone, or macOS guards it. */
+/** One git command in a folder, read-only (no locks taken), never waiting more than 5 s: what it printed, or null. */
+export const gitOut = (cwd: string, args: string[]) => new Promise<string | null>(res => execFile('git', ['-C', cwd, ...args],
+  { timeout: 5000, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }, maxBuffer: 2_000_000 }, (e, out) => res(e ? null : out)));
+
+/** `git status --porcelain=v1 --branch`, read. A branch name can have dots (release/1.2). */
+export function parseStatus(st: string) {
+  const [head, ...files] = st.split('\n');
+  const m = head.match(/^## (?:No commits yet on )?(\S+?)(?:\.\.\.(\S+))?(?: \(no branch\))?(?: \[(.*)\])?$/), ab = m?.[3] ?? '';
+  return { branch: m?.[1] ?? null, upstream: !!m?.[2], ahead: Number(ab.match(/ahead (\d+)/)?.[1] ?? 0), behind: Number(ab.match(/behind (\d+)/)?.[1] ?? 0),
+    files: files.filter(Boolean) };
+}
+
+/** The folder's git state. Null when it isn't a repo, is gone, or macOS guards it. */
 export async function gitState(cwd: string): Promise<Git | null> {
   if (guarded(cwd) || !existsSync(cwd)) return null;   // guarded first: even checking it would ask macOS
-  const run = (args: string[]) => new Promise<string | null>(res => execFile('git', ['-C', cwd, ...args],
-    { timeout: 5000, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }, maxBuffer: 2_000_000 }, (e, out) => res(e ? null : out)));
-  const st = await run(['status', '--porcelain=v1', '--branch']); if (st === null) return null;
-  const [head, ...files] = st.split('\n'); const m = head.match(/^## (?:No commits yet on )?([^.\s]+)(?:\.\.\.(\S+))?(?: \[(.*)\])?/);
-  const ab = m?.[3] ?? '';
-  const log = await run(['log', '-1', '--format=%cr: %s']);
-  const root = (await run(['rev-parse', '--show-toplevel']))?.trim() || null;
-  return { root, branch: m?.[1] ?? null, changed: files.filter(Boolean).length, ahead: Number(ab.match(/ahead (\d+)/)?.[1] ?? 0),
-    behind: Number(ab.match(/behind (\d+)/)?.[1] ?? 0), upstream: !!m?.[2], last_commit: log?.trim().slice(0, 140) || null };
+  const st = await gitOut(cwd, ['status', '--porcelain=v1', '--branch']); if (st === null) return null;
+  const { files, ...s } = parseStatus(st);
+  const log = await gitOut(cwd, ['log', '-1', '--format=%cr: %s']);
+  const root = (await gitOut(cwd, ['rev-parse', '--show-toplevel']))?.trim() || null;
+  return { root, ...s, changed: files.length, last_commit: log?.trim().slice(0, 140) || null };
 }
 
 const gitWords = (g: Git | null) => !g ? 'not a git repository (or not readable)' : [

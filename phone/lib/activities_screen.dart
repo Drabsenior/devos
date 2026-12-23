@@ -10,6 +10,7 @@ import 'busy.dart';
 import 'session.dart';
 import 'note_screen.dart' show replyStyle;
 import 'screens.dart' show ConnectionChip, HomeButton, ChangesScreen;
+import 'notices.dart' show ShowsTask, askingTask;
 import 'store.dart';
 import 'scroll_down.dart';
 
@@ -297,11 +298,14 @@ class ActivityScreen extends StatefulWidget {
   State<ActivityScreen> createState() => _ActivityScreenState();
 }
 
-class _ActivityScreenState extends State<ActivityScreen> {
+class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
   bool _busy = false;
   final _scroll = ScrollController();
   int _seen = -1;
+  @override
   Store get store => widget.store;
+  @override
+  String? get shownTask => askingTask(store, store.activities[widget.id]?['task_id'] as String?);
 
   @override
   void initState() {

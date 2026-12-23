@@ -54,6 +54,8 @@ db.exec('create table if not exists briefs (day text primary key, chat_id text n
   // 'reader', unconfirmed until due_ok = 'yes') or set by the developer ('you'). due_seen: looked for one (due.ts fills
   // threads read before this).
   for (const c of ['due_at', 'due_text', 'due_by', 'due_ok', 'due_set_at', 'due_seen']) if (!tc.has(c)) db.exec(`alter table threads add column ${c} text`);
+  // moved_from: the project a thread was found in, when you moved it to another (its old folder's sessions still continue it)
+  if (!tc.has('moved_from')) db.exec('alter table threads add column moved_from text');
   const bc = new Set((db.prepare('pragma table_info(briefs)').all() as { name: string }[]).map(c => c.name));
   if (!bc.has('questions')) db.exec(`alter table briefs add column questions text not null default '[]'`);
 }
@@ -63,7 +65,8 @@ type Status = typeof STATUSES[number];
 export type Thread = { id: string; project: string; cwd: string | null; title: string; status: Status; done_text: string; left_text: string;
   next_step: string; kind: string; first_at: string; last_at: string; done_at: string | null; sessions: string; set_by: string; set_at: string | null;
   snooze_until: string | null; task_id: string | null; ask: string | null; ask_after: string | null; answer: string | null; answered_at: string | null;
-  due_at: string | null; due_text: string | null; due_by: string | null; due_ok: string | null; due_set_at: string | null; due_seen: string | null };
+  due_at: string | null; due_text: string | null; due_by: string | null; due_ok: string | null; due_set_at: string | null; due_seen: string | null;
+  moved_from: string | null };
 
 /** The question to put to the developer now, if any. */
 const asking = (t: Thread) => (t.status === 'open' || t.status === 'later') && !!t.ask && (!t.ask_after || t.ask_after <= now()) ? t.ask : null;
@@ -172,10 +175,26 @@ async function haiku(system: string, prompt: string, schema: object): Promise<{ 
 }
 
 /** The list Haiku matches against: the project's (and personal) threads still open or put off, and recently finished. */
-function knownFor(project: string): Thread[] {
+export function knownFor(project: string): Thread[] {
   const since = new Date(Date.now() - 21 * DAY).toISOString();
-  return db.prepare(`select * from threads where project in (?, ?) and (status in ('open', 'later') or last_at > ?)
-    order by last_at desc limit 90`).all(project, GENERAL, since) as Thread[];
+  // A thread you moved elsewhere is still continued by sessions in its old folder (no duplicate there).
+  return db.prepare(`select * from threads where (project in (?, ?) or moved_from = ?) and (status in ('open', 'later') or last_at > ?)
+    order by last_at desc limit 90`).all(project, GENERAL, project, since) as Thread[];
+}
+
+/** Move a thread to the project it belongs to. Builds and Continue then start there; sessions where it was found
+ *  still update it. */
+export function moveThread(id: string, to: string) {
+  const t = get(id); if (!t) throw new Error('no such thread');
+  to = to.trim();
+  const known = new Set([...allProjects(),   // what the phone lists: projects with a folder, and ideas-only ones
+    ...(db.prepare('select distinct project from threads').all() as { project: string }[]).map(r => r.project), GENERAL]);
+  if (!known.has(to)) throw new Error(`there's no project called ${to}`);
+  if (to === t.project) return threadView(t);
+  db.prepare('update threads set project = ?, moved_from = coalesce(moved_from, ?), set_at = ? where id = ?').run(to, t.project, now(), id);
+  db.prepare("insert into project_moves (at, kind, item, title, from_project, to_project) values (?, 'thread', ?, ?, ?, ?)").run(now(), id, t.title, t.project, to);
+  emit(null, 'threads', { id });
+  return threadView(get(id)!);
 }
 const listLine = (t: Thread) => `[${t.id}] (${t.status}, last ${t.last_at.slice(0, 10)}${t.project === GENERAL ? ', personal/other' : ''}) ${t.title}${t.left_text ? ` — left: ${clip(t.left_text, 160)}` : ''}`;
 

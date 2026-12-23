@@ -9,7 +9,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import { CLAUDE_BIN, MODEL, agentEnv } from './config.ts';
 import { db, now, getTask } from './db.ts';
 import { emit, subscribe } from './events.ts';
-import { linkedFolder, repoDir } from './folders.ts';
+import { linkedFolder, projectFolders, repoDir } from './folders.ts';
 import { codeGuard, say } from './chat.ts';
 import { startTask, resume } from './agent.ts';
 import { setAutoRun } from './autorun.ts';
@@ -154,6 +154,7 @@ export async function assessQueue() {
 
 const ASSESS_SYSTEM = `You assess one piece of work from the developer's CRM against their codebase, for them to read on their phone.
 Read the code to find out (read-only: search, read files, read-only git and shell commands; never change anything).
+When part of it lives in another of their projects (the backend this frontend calls), look there too: the folders are listed below.
 Work out: what is being asked; whether it is already built ("yes"), partly built ("partly"), not built ("no") or you can't tell ("unclear");
 for a problem report, what is most likely wrong and where; how to do or fix it (the files, the approach, the size of the job).
 Be concrete and short. Name files. Don't pad. If the request isn't about this codebase (a call to make, an account to set up), say so.
@@ -177,7 +178,7 @@ export async function assess(id: string) {
   const prompt = activityText(a) + (talk ? `\n\nThe developer talked it through (their word wins on what they want; the latest word wins):\n\n${talk}` : '') + '\n\nAssess it against the code in this folder.';
   let text = '', usd = 0;
   try {
-    for await (const m of query({ prompt, options: { pathToClaudeCodeExecutable: CLAUDE_BIN, model: MODEL, systemPrompt: ASSESS_SYSTEM, cwd: root,
+    for await (const m of query({ prompt, options: { pathToClaudeCodeExecutable: CLAUDE_BIN, model: MODEL, systemPrompt: `${ASSESS_SYSTEM}\n\nTheir projects on this Mac:\n${projectFolders()}`, cwd: root,
       tools: ['Read', 'Grep', 'Glob', 'Bash'], canUseTool: guard, hooks: { PreToolUse: [{ hooks: [hook] }] }, permissionMode: 'default',
       maxTurns: 24, settingSources: [], persistSession: false, env: agentEnv() } as any })) {
       if (m.type === 'result') { text = String((m as any).result ?? ''); usd = (m as any).total_cost_usd ?? 0; }

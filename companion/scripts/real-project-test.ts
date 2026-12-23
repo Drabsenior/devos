@@ -41,8 +41,8 @@ const decide = async (h: any, tool: string, tool_input: any) => (await h({ tool_
 check('git push is refused in a real project', await decide(guardFor(true), 'Bash', { command: 'git push origin main' }) === 'deny');
 check('…and a deploy', await decide(guardFor(true), 'Bash', { command: 'vercel --prod' }) === 'deny');
 check('a command naming .env asks first', danger('cat .env') !== null && danger('source ../shop/.env.local') !== null && danger('npm test') === null);
-check('reading .env is refused', await decide(secretGuard, 'Read', { file_path: `${repo}/.env` }) === 'deny');
-check('…so is a key file, and a search in .env files', await decide(secretGuard, 'Read', { file_path: '/x/server.pem' }) === 'deny' && await decide(secretGuard, 'Grep', { pattern: 'x', glob: '.env*' }) === 'deny');
+check('with "Don\'t ask" off, reading .env asks', await decide(secretGuard, 'Read', { file_path: `${repo}/.env` }) === 'ask');
+check('…so is a key file, and a search in .env files', await decide(secretGuard, 'Read', { file_path: '/x/server.pem' }) === 'ask' && await decide(secretGuard, 'Grep', { pattern: 'x', glob: '.env*' }) === 'ask');
 check('ordinary files are not stopped', await decide(secretGuard, 'Read', { file_path: `${repo}/README.md` }) === 'none');
 
 const before = git('rev-parse', 'HEAD').trim();

@@ -7,7 +7,7 @@ import 'package:record/record.dart';
 import 'busy.dart';
 import 'ideas_screen.dart' show projectLabel;
 import 'inbox_screen.dart' show kMemoConfig;
-import 'screens.dart' show TaskScreen;
+import 'screens.dart' show TaskScreen, WhereChoice;
 import 'note_screen.dart';
 import 'live_memo.dart';
 import 'store.dart';
@@ -98,7 +98,7 @@ class _ComposeState extends State<_Compose> {
           .catchError((_) {});
     }
     // Closed with the phone's words not yet saved: they're kept with the memo.
-    if (_offlineCid != null && !_offlineDone && _words.text.trim().isNotEmpty) widget.store.setPhoneText(_offlineCid!, _words.text).catchError((_) {});
+    if (_offlineCid != null && !_offlineDone && _words.text.trim().isNotEmpty) widget.store.setPhoneText(_offlineCid!, _words.text, edited: _edited).catchError((_) {});
     _words.dispose();
     _text.dispose();
     _focus.dispose();
@@ -213,7 +213,7 @@ class _ComposeState extends State<_Compose> {
       if (_task) {
         if (_project == null) throw Exception('Pick a project first');
         _lastProject = _project;
-        final id = await widget.store.startTask(_project!, t);
+        final id = await widget.store.startTask(_project!, t, inFolder: lastInFolder);
         if (!mounted) return;
         final nav = Navigator.of(context);
         nav.pop();
@@ -256,7 +256,7 @@ class _ComposeState extends State<_Compose> {
 
   Future<void> _saveOffline() async {
     _offlineDone = true;
-    await widget.store.setPhoneText(_offlineCid!, _words.text);
+    await widget.store.setPhoneText(_offlineCid!, _words.text, edited: _edited);
     if (mounted) _done('Saved on your phone with its words. DevOS sends it when the Mac answers.');
   }
 
@@ -449,6 +449,11 @@ class _ComposeState extends State<_Compose> {
             for (final b in more) BusyButton.outlined(onPressed: _busy ? null : b.$3, icon: b.$2, label: Text(b.$1)),
             BusyButton.text(onPressed: _busy ? null : () => _act({'action': 'dismiss'}), label: const Text('Discard')),
           ]),
+        // Where Start runs, when starting it is what this memo looks like.
+        if (words.isNotEmpty && decision == 'new_task' && !chatFirst) ...[
+          const SizedBox(height: 12),
+          WhereChoice(onChanged: () => setState(() {})),
+        ],
       ],
       if (_error != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_error!, style: TextStyle(color: theme.colorScheme.error))),
     ]);
@@ -512,6 +517,8 @@ class _ComposeState extends State<_Compose> {
                   ),
               ]),
             ),
+            const SizedBox(height: 8),
+            WhereChoice(onChanged: () => setState(() {})),
             const SizedBox(height: 12),
           ],
           Row(children: [

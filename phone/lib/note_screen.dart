@@ -10,8 +10,12 @@ import 'ideas_screen.dart';
 import 'inbox_screen.dart' show CaptureBar, ThoughtCard, showError;
 import 'session.dart';
 import 'screens.dart' show TaskScreen, HomeButton;
+import 'notices.dart' show ShowsTask, askingTask;
 import 'store.dart';
+import 'threads_screen.dart' show showThread;
+import 'project_picker.dart';
 import 'scroll_down.dart';
+import 'run_status.dart' show ClaudeChip;
 
 /// Open a note: its words, its reminder, where it stands, and its conversation with Claude.
 void showNote(BuildContext context, Store store, String ideaId) =>
@@ -29,20 +33,22 @@ class NoteScreen extends StatefulWidget {
   State<NoteScreen> createState() => _NoteScreenState();
 }
 
-class _NoteScreenState extends State<NoteScreen> {
+class _NoteScreenState extends State<NoteScreen> with ShowsTask {
   bool _busy = false;
   bool _asked = false;    // "Chat" was tapped: ask once the note exists
   bool _details = false;  // reminder and where it stands: one line until opened
   bool _fullText = false; // long notes show their first lines until opened
-  bool? _codeChoice;      // "Look in the code": on by default for notes in a project with code
+  bool? _codeChoice;      // "Full access": Claude as at the Mac. On by default for notes in a project with code
 
-  bool get _canCode => _idea?['can_read'] == true || _idea?['has_code'] == true;   // sandbox code, or a linked real folder (read-only)
-  bool get _code => _canCode && (_codeChoice ?? true);
+  bool get _code => _idea != null && (_codeChoice ?? (_idea?['can_read'] == true || _idea?['has_code'] == true));
   String? _loadedChat;
   final _scroll = ScrollController();
   int _lastCount = 0, _lastLen = 0, _lastSteps = 0;
 
+  @override
   Store get store => widget.store;
+  @override
+  String? get shownTask => askingTask(store, _idea?['task_id'] as String?);
 
   @override
   void dispose() {
@@ -141,15 +147,13 @@ class _NoteScreenState extends State<NoteScreen> {
     text.dispose();
   }
 
+  /// Move the note to the project it belongs to. On the Mac its chat, links, merged notes and plan suggestions follow.
   Future<void> _move(Json idea) async {
-    final to = await showDialog<String>(
-      context: context,
-      builder: (ctx) => SimpleDialog(title: const Text('Move to project'), children: [
-        for (final p in store.allProjects)
-          if (p != idea['project']) SimpleDialogOption(onPressed: () => Navigator.pop(ctx, p), child: Text(projectLabel(p))),
-      ]),
-    );
-    if (to != null) await _change({'project': to});
+    final m = ScaffoldMessenger.of(context);
+    final to = await pickProject(context, store, current: idea['project'] as String? ?? general);
+    if (to == null) return;
+    await _change({'project': to});
+    if (mounted) m.showSnackBar(SnackBar(content: Text('Moved to ${projectLabel(to)}. Its chat and links now use that project.')));
   }
 
   Future<void> _merge(String into) async {
@@ -229,7 +233,13 @@ class _NoteScreenState extends State<NoteScreen> {
       }
       return Scaffold(
         appBar: AppBar(
-          title: Text(idea == null ? 'Filing…' : '${projectLabel(idea['project'])}${guessed(idea, 'project')}'),
+          title: idea == null
+              ? const Text('Filing…')
+              : ProjectButton(
+                  label: '${projectLabel(idea['project'])}${guessed(idea, 'project')}',
+                  style: Theme.of(context).appBarTheme.titleTextStyle ?? Theme.of(context).textTheme.titleLarge,
+                  onTap: () => _move(idea),
+                ),
           actions: [
             const HomeButton(),
             if (idea != null)
@@ -297,21 +307,23 @@ class _NoteScreenState extends State<NoteScreen> {
               ],
             ),
           ),
-          if (idea != null && chatId != null)
+          if (idea != null && (chatId != null || idea['has_code'] == true))
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
               child: Row(children: [
-                if (_canCode) ...[
+                ClaudeChip(store: store, ask: true, code: _code, project: idea['project'] as String?),
+                const SizedBox(width: 8),
+                if (chatId != null) ...[
                   FilterChip(
-                    avatar: const Icon(Icons.code, size: 18),
-                    label: const Text('Look in the code'),
-                    tooltip: 'Claude reads ${projectLabel(idea['project'])} (read-only) to answer: slower, more thorough',
+                    avatar: const Icon(Icons.laptop_mac, size: 18),
+                    label: const Text('Full access'),
+                    tooltip: 'On: Claude works as at the Mac, in every project, and can change and run things. Off: a quick answer from your notes and the web.',
                     selected: _code,
                     onSelected: (v) => setState(() => _codeChoice = v),
                   ),
                   const SizedBox(width: 8),
                 ],
-                Expanded(child: StyleLine(store: store, project: idea['project'] as String?, code: _code)),
+                if (chatId != null) Expanded(child: StyleLine(store: store, project: idea['project'] as String?, code: _code)),
               ]),
             ),
           // Before a conversation, the box adds to the note itself (keep talking it out); after "Chat", it talks to Claude.
@@ -326,6 +338,7 @@ class _NoteScreenState extends State<NoteScreen> {
             // One box: Ask talks about it, Build does it (starts the build, or tells the one there is).
             SessionComposer(
               store: store,
+              full: _code,
               writing: writing,
               buildWorking: const ['running', 'waiting_approval', 'queued', 'paused_offline'].contains(store.tasks[idea['task_id']]?['status']),
               onAsk: (t) => store.noteSay(_ideaId!, t, code: _code),
@@ -338,7 +351,7 @@ class _NoteScreenState extends State<NoteScreen> {
           else if (idea != null)
             CaptureBar(
               store: store,
-              hint: writing ? 'Claude is writing…' : _code ? 'Ask about this, Claude can look in the code…' : 'Reply…',
+              hint: writing ? 'Claude is writing…' : _code ? 'Ask, or tell Claude what to do…' : 'Reply…',
               onText: (t) => store.noteSay(_ideaId!, t, code: _code),
               onVoice: (path) => store.sendRecording(path, toNote: _ideaId!, code: _code),
             ),
@@ -408,6 +421,38 @@ class _NoteScreenState extends State<NoteScreen> {
             children: [Text('"${idea['transcript']}"', style: theme.textTheme.bodySmall?.copyWith(fontStyle: FontStyle.italic))],
           ),
         ),
+      // What the note refers to, found by the Mac from its words (refs.ts): files, Claude's memory notes, threads.
+      // Builds and chats started from this note get the same list.
+      if ((idea['refs'] as List?)?.isNotEmpty ?? false) ...[
+        const SizedBox(height: 4),
+        Theme(
+          data: theme.copyWith(dividerColor: Colors.transparent),
+          child: ExpansionTile(
+            dense: true,
+            tilePadding: EdgeInsets.zero,
+            initiallyExpanded: true,
+            expandedAlignment: Alignment.centerLeft,
+            title: Text('Related (${(idea['refs'] as List).length})', style: theme.textTheme.bodySmall),
+            children: [
+              for (final r in (idea['refs'] as List).cast<Json>())
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  visualDensity: VisualDensity.compact,
+                  leading: Icon(
+                      switch (r['kind']) { 'file' => Icons.description_outlined, 'memory' => Icons.psychology_outlined, _ => Icons.account_tree_outlined },
+                      size: 18),
+                  title: Text(r['kind'] == 'file' ? r['ref'] as String : r['title'] as String? ?? '',
+                      style: r['kind'] == 'file' ? theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace') : theme.textTheme.bodyMedium),
+                  subtitle: Text(r['why'] as String? ?? '', style: theme.textTheme.bodySmall),
+                  onTap: r['kind'] == 'thread' && widget.store.threads.any((t) => t['id'] == r['ref'])
+                      ? () => showThread(context, widget.store, widget.store.threads.firstWhere((t) => t['id'] == r['ref']))
+                      : null,
+                ),
+            ],
+          ),
+        ),
+      ],
       if (idea['merged_from'] is List) ...[
         const SizedBox(height: 8),
         Theme(
@@ -461,7 +506,7 @@ class _NoteScreenState extends State<NoteScreen> {
     final when = !open
         ? 'no reminders'
         : idea['due'] == true
-        ? 'due now'
+        ? 'reminding now'
         : picked
         ? dateLabel(idea['remind_at'] as String?)
         : whenLabel(idea['remind_at'] as String?);
@@ -590,7 +635,6 @@ Future<String?> pickAutoList(BuildContext context) => showDialog<String>(
   ]),
 );
 
-/// "fees.js, rides.js · 2 searches · git": what a code-mode answer looked at.
 /// Who wrote a reply, as the line under it says.
 String _byLabel(String? engine) => switch (engine) {
       'gemini' => 'Gemini',
@@ -623,6 +667,7 @@ MarkdownStyleSheet replyStyle(ThemeData theme) {
   );
 }
 
+/// "Changed orders.js · Read server.js · 2 searches · ran 1 command": what Claude did for an answer.
 String _looked(Json m) {
   final raw = m['looked'];
   if (raw is! String || raw.isEmpty) return '';
@@ -632,15 +677,17 @@ String _looked(Json m) {
   } catch (_) {
     return '';
   }
-  final web = l.where((x) => x.startsWith('web: ')).map((x) => x.substring(5)).toList();
-  if (web.isNotEmpty) return 'Web: ${web.join(' · ')}';
-  final files = l.where((x) => !x.startsWith('search:') && !x.startsWith('git ')).map((x) => x.split('/').last).toSet().toList();
-  final searches = l.where((x) => x.startsWith('search:')).length;
-  final git = l.any((x) => x.startsWith('git '));
+  List<String> of(String kind) => l.where((x) => x.startsWith('$kind: ')).map((x) => x.substring(kind.length + 2)).toList();
+  String names(List<String> paths) => paths.map((x) => x.split('/').last).toSet().join(', ');
+  final changed = of('changed'), ran = of('ran').length, searches = of('search').length, web = of('web');
+  final read = l.where((x) => !x.startsWith('git ') && !RegExp(r'^(changed|ran|search|web|memory|marked|added|build started)\b.*?: ').hasMatch(x)).toList() + of('memory');
   return [
-    if (files.isNotEmpty) files.join(', '),
+    if (changed.isNotEmpty) 'Changed ${names(changed)}',
+    if (read.isNotEmpty) 'Read ${names(read)}',
     if (searches > 0) '$searches search${searches == 1 ? '' : 'es'}',
-    if (git) 'git history',
+    if (ran > 0) 'ran $ran command${ran == 1 ? '' : 's'}',
+    if (l.any((x) => x.startsWith('git '))) 'git history',
+    if (web.isNotEmpty) 'Web: ${web.join(' · ')}',
   ].join(' · ');
 }
 
@@ -697,7 +744,7 @@ class ChatBubble extends StatelessWidget {
               child: Text(
                 [
                   _byLabel(m['engine'] as String?),
-                  if (_looked(m).isNotEmpty) _looked(m).startsWith('Web:') ? _looked(m) : 'Looked in the code: ${_looked(m)}',
+                  if (_looked(m).isNotEmpty) _looked(m),
                 ].where((s) => s.isNotEmpty).join(' · '),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
@@ -864,7 +911,7 @@ class _ChatPrefsSheetState extends State<ChatPrefsSheet> {
           Text(
             gemini
                 ? '${p['gemini_model'] ?? 'Gemini'}${p['gemini_search'] == true ? ', with Google Search' : ', without web search (your Gemini key was refused Google Search)'}. '
-                    'If Gemini is busy, Claude answers instead. "Look in the code" always uses Claude.'
+                    'If Gemini is busy, Claude answers instead. "Full access" always uses Claude.'
                 : 'Searches the web when a question needs recent facts.',
             style: theme.textTheme.bodySmall,
           ),

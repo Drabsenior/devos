@@ -2,6 +2,9 @@
 // place yet; one Haiku call suggests where it goes: a new task in a known project, a follow-up to a recent task,
 // a new project folder, or just a note. The router suggests; nothing starts until the developer picks.
 // Every suggestion and the developer's choice are kept, to measure the router on real prompts (ADR 0012 decision 6).
+import { refsSoon } from './refs.ts';
+import { vocabulary, recentThreads } from './vocab.ts';
+import { soundsText, learnFromEdit } from './heard.ts';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -9,10 +12,12 @@ import { randomBytes } from 'node:crypto';
 import { CLAUDE_BIN, PROJECTS_DIR, agentEnv } from './config.ts';
 import { db, now, getTask, listTasks } from './db.ts';
 import { emit } from './events.ts';
-import { listProjects, startTask, resume } from './agent.ts';
+import { listProjects, startTask, startInFolder, resume } from './agent.ts';
 import { identityEnv } from './review.ts';
 import { allProjects, hasCode, projectName, createIdea, appendToIdea, listIdeas, GENERAL } from './ideas.ts';
 import { linkedShort, repoDir, worksHere, bypassOn, envOn } from './folders.ts';
+import { sessionFolders } from './context.ts';
+import { homedir } from 'node:os';
 
 db.exec(`
   create table if not exists projects (name text primary key, description text not null, updated_at text not null);
@@ -67,6 +72,28 @@ export function setProjectDescription(name: string, description: string) {
   db.prepare('insert into projects (name, description, updated_at) values (?, ?, ?) on conflict(name) do update set description = excluded.description, updated_at = excluded.updated_at')
     .run(name, description.trim().slice(0, 300), now());
 }
+/** Every project to move a note or thread to (the phone's picker): the linked ones with their folder; the ones only known
+ *  from Claude Code sessions (folders that aren't git repositories, or are under Downloads) with where they ran; and
+ *  the ideas-only ones. */
+export function projectsToPick(): { name: string; folder: string | null; kind: 'linked' | 'sessions' | 'ideas' | 'general'; more: number }[] {
+  const short = (f: string) => f.startsWith(homedir() + '/') ? `~${f.slice(homedir().length)}` : f;
+  const names = [...new Set([...allProjects(), ...sessionProjects()])].filter(n => n !== GENERAL).sort();
+  return [...names.map(name => {
+    const linked = linkedShort(name) ?? (repoDir(name) ? short(repoDir(name)!) : null);
+    if (linked) return { name, folder: linked, kind: 'linked' as const, more: 0 };
+    const s = sessionFolders(name);
+    if (s.length) return { name, folder: short(s[0]), kind: 'sessions' as const, more: s.length - 1 };
+    return { name, folder: null, kind: 'ideas' as const, more: 0 };
+  }), { name: GENERAL, folder: null, kind: 'general' as const, more: 0 }];
+}
+
+/** Projects known only from the developer's Claude Code sessions: no DevOS link, so notes only (no tasks from here). */
+export function sessionProjects(): string[] {
+  const linked = new Set(listProjects());
+  return (db.prepare('select distinct project from threads where moved_from is null and cwd is not null').all() as { project: string }[])
+    .map(r => r.project).filter(p => p !== GENERAL && !linked.has(p) && sessionFolders(p).length > 0);
+}
+
 export const projectsWithDescriptions = () => allProjects().map(name => ({ name, description: describeProject(name), has_code: hasCode(name), folder: linkedShort(name), works: worksHere(name), bypass: bypassOn(name), env: envOn(name),
   own: !!(db.prepare('select description from projects where name = ?').get(name) as { description: string } | undefined)?.description }));
 
@@ -96,7 +123,10 @@ Use only what the thought says; don't invent details.
 
 When asked for clean_text: the thought is a transcript of the developer thinking out loud (filler, repeats, false starts,
 misheard words). Rewrite it as what they meant, in their voice, ready for a coding agent or as a clear note:
-- drop filler, repetition and abandoned starts; fix words that were clearly misheard, using the project names and recent tasks;
+- drop filler, repetition and abandoned starts; fix words that were clearly misheard, using the project names, the names and
+  terms they use (spell them exactly as listed: "Telebirr" not "tele bear"), their recent threads and recent tasks;
+- when they clearly mean one of their projects or threads in other words ("the passenger app", "that health check thing"),
+  keep their words and add the exact name once in brackets, e.g. "the passenger app [taxi-pay-passenger-app]";
 - keep every requirement, name, number and condition they gave; add nothing they didn't say;
 - if they make several points, list them as short "- " lines;
 - if a part stays unclear, keep your best reading and put "(?)" right after it.
@@ -112,27 +142,51 @@ const schema = { type: 'object', additionalProperties: false, required: ['decisi
   decision: { type: 'string', enum: ['idea', 'new_task', 'follow_up', 'new_project', 'note'] }, project: { type: 'string' }, task_id: { type: 'string' },
   title: { type: 'string' }, confidence: { type: 'number' }, reason: { type: 'string' }, duplicate_of: { type: 'string' }, clean_text: { type: 'string' } } };
 
+/** Notes they moved to another project after it was guessed: similar project names are easy to mix up. */
+export function movedNotes(): string {
+  const m = db.prepare(`select title, from_project, to_project from project_moves where kind = 'note' order by at desc limit 12`).all() as
+    { title: string | null; from_project: string | null; to_project: string }[];
+  return m.length ? `\nNotes they moved to the right project after it was guessed (learn from these: similar names are easy to mix up):
+${m.map(x => `- "${x.title ?? ''}": not ${x.from_project}, but ${x.to_project}`).join('\n')}
+` : '';
+}
+
 function context(text: string, clean: boolean): string {
   const recent = listTasks().filter(t => !['discarded'].includes(t.status)).slice(0, 8);
   const open = listIdeas().filter(i => ['idea', 'building', 'built'].includes(i.status)).slice(0, 60);
+  const fromSessions = projectsToPick().filter(p => p.kind === 'sessions');
   return `Known projects:
 ${projectsWithDescriptions().map(p => `- ${p.name} (${p.has_code ? 'code here' : 'ideas only'}): ${p.description}`).join('\n') || '(none)'}
-
+${fromSessions.length ? `
+More projects they work on in Claude Code (not linked to DevOS, so notes only: use these exact names, never a new one for them):
+${fromSessions.map(p => `- ${p.name} (${p.folder})`).join('\n')}
+` : ''}
 Open ideas (newest first):
 ${open.map(i => `- ${i.id} [${i.project}]: ${i.title}`).join('\n') || '(none)'}
-
+${movedNotes()}
 Recent tasks (newest first):
 ${recent.map(t => `- ${t.id} [${t.project}, ${t.status}]: ${t.prompt.replace(/\s+/g, ' ').slice(0, 140)}`).join('\n') || '(none)'}
+${clean ? `
+What they've been working on lately (open threads, newest first):
+${recentThreads(30) || '(none)'}
 
+Names and terms they use, as they spell them:
+${vocabulary(220).join(', ')}
+
+${soundsText()}` : ''}
 The thought${clean ? ' (a spoken memo: give clean_text)' : ' (typed: give fixed_text as clean_text)'}: "${text}"`;
 }
 
 /** Keep the router honest: a project or task it names must exist. */
-function check(s: Suggestion): Suggestion {
+export function check(s: Suggestion): Suggestion {
   const projects = listProjects();
   const dup = s.duplicate_of && listIdeas().find(i => i.id === s.duplicate_of && ['idea', 'building', 'built'].includes(i.status));
+  const fromSessions = sessionProjects();
+  if ((s.decision === 'new_task' || s.decision === 'new_project') && fromSessions.includes(projectName(s.project))) {
+    s = { ...s, decision: 'idea', project: projectName(s.project) };   // a project of theirs DevOS can't run tasks in: a note there
+  }
   if (s.decision === 'idea' || s.decision === 'note') {   // both are filed as notes; a note about no project goes under "general"
-    const known = allProjects();
+    const known = [...allProjects(), ...fromSessions];
     const project = dup ? dup.project : s.decision === 'note' ? (known.includes(s.project) ? s.project : GENERAL)
       : known.includes(s.project) ? s.project : projectName(s.project) || GENERAL;
     return { ...s, decision: 'idea', project, task_id: '', duplicate_of: dup ? dup.id : '' };
@@ -196,6 +250,7 @@ async function fileNote(id: string) {
     urgency: ['today', 'week', 'month', 'someday'].includes(String(s.urgency)) ? s.urgency : 'month', inbox_id: id,
     by: { project: 'ai', urgency: 'ai' }, similar_to: s.duplicate_of || null, kind: s.kind ?? null });
   update(id, { status: 'filed', idea_id: note.id });
+  refsSoon();   // what it refers to: files, memory notes, threads (in the background)
   // The note's conversation: the one already started ("Ask Claude"), or an answer now if the note asks something.
   const chat = await import('./chat.ts');
   const cid = get(id)!.chat_id;
@@ -230,6 +285,8 @@ export function addThought(text: string, source: 'typed' | 'voice' = 'typed', as
 // ---- Acting on a thought: always the developer's choice. ----
 
 type Choice = { action: 'idea' | 'chat' | 'start' | 'queue' | 'follow_up' | 'new_project' | 'note' | 'dismiss'; project?: string; task_id?: string; queue?: boolean;
+  /** 'folder': Start runs Claude Code in the project's own checkout, as at the Mac (what the phone's "Your folder" picks). */
+  where?: string;
   urgency?: string; merge_into?: string };
 
 /** A new, empty git repo in the projects folder, so a new idea gets its own place (spike 11's "new folder"). */
@@ -281,7 +338,9 @@ export function act(id: string, c: Choice): InboxItem {
     const t = startTask(String(c.project), promptOf(item), !!c.queue);
     return update(id, { status: 'sent', task_id: t.id, ...record });
   }
-  const t = startTask(String(c.project ?? ''), promptOf(item), c.action === 'queue');
+  const t = c.action === 'start' && c.where === 'folder'
+    ? startInFolder(String(c.project ?? ''), promptOf(item))
+    : startTask(String(c.project ?? ''), promptOf(item), c.action === 'queue');
   return update(id, { status: 'sent', task_id: t.id, ...record });
 }
 
@@ -291,6 +350,7 @@ export function editThought(id: string, text: string, reroute = true): InboxItem
   const item = get(id); if (!item) throw new Error('no such thought');
   if (!['new', 'note', 'routing'].includes(item.status)) throw new Error(`this thought is already ${item.status}`);
   const t = text.trim(); if (!t) throw new Error('empty thought'); if (t.length > 4000) throw new Error('thought too long');
+  if (item.source === 'voice') learnFromEdit(item.text, t);   // the same words are heard right next time
   const updated = update(id, { text: t, error: null });
   if (reroute) void route(id);
   return updated;

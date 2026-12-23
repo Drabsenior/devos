@@ -1,4 +1,5 @@
 // DevOS companion. Starts the phone server on the Tailscale address once the interface has it, retrying until then.
+import { startRefs } from './refs.ts';
 import { startIngest } from './ingest.ts';
 import { startSessions } from './session.ts';
 import { PORT, bindHost, embeddedTailnet, token } from './config.ts';
@@ -10,9 +11,11 @@ import { startPowerMonitor, publish, setOnline } from './power.ts';
 import { canReachApi } from './net.ts';
 import { startPush } from './push.ts';
 import { startAudioCleanup } from './voice.ts';
+import { startHeard } from './heard.ts';
 import { startUsage } from './usage.ts';
 import { startTerminals } from './terminal.ts';
 import { startIdeas } from './ideas.ts';
+import { reconcileMerged } from './review.ts';
 import { startAutorun } from './autorun.ts';
 import { startPrompts } from './prompts.ts';
 import { startThreads } from './threads.ts';
@@ -28,14 +31,18 @@ startPowerMonitor();
 startWatchdog();
 startPush();
 startAudioCleanup();
+startHeard();   // how their project names sound, and mishearings they corrected
 startUsage();
 startTerminals();
-startIdeas();
+startIdeas();   // its listener first, so a build found merged by hand also marks its note built
+const merged = () => { try { const f = reconcileMerged(); if (f.length) console.log(`[review] merged outside DevOS: ${f.join(', ')}`); } catch (e) { console.error('[review] reconcile:', e); } };
+setTimeout(merged, 20_000).unref(); setInterval(merged, 30 * 60_000).unref();
 startAutorun();
 startPrompts();
 startThreads();   // replaces Unfinished work (sessions.ts) and its daily push
 startPlans();     // finds plans in notes and suggests merging a project's parts of one plan
 startDue();       // due and overdue across threads, notes and CRM activities; pushes the day before and the day of
+startRefs();      // what each note refers to: files, memory notes, threads (refs.ts)
 startIngest();
 startSessions();
 startLive();

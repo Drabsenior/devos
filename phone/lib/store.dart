@@ -346,6 +346,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     // Which Claude Code sessions are open is only sent when it changes: a change while the app slept may be missed.
     if (state == AppLifecycleState.resumed && _open && pairing != null) {
       refreshLive().catchError((_) {});
+      refreshSessions().catchError((_) {});
       refreshTasks().catchError((_) {});
     }
   }
@@ -381,7 +382,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _hydrate() async {
     await Future.wait([
       refreshNotices(), refreshUsage(), refreshIdeas(), refreshInbox(), refreshAutorun(), refreshPrompts(), refreshChats(),
-      refreshThreads(), refreshPlans(), refreshDue(), refreshLive(), refreshTasks(), refreshActivities(), refreshMac(), refreshClaude(), refreshFlutterProjects(),
+      refreshThreads(), refreshPlans(), refreshDue(), refreshLive(), refreshSessions(), refreshTasks(), refreshActivities(), refreshMac(), refreshClaude(), refreshFlutterProjects(),
     ].map((f) => f.catchError((_) {})));
     synced = true;
     notifyListeners();
@@ -548,7 +549,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       case 'notices_cleared':
         notices = [];
       case 'live':
-        liveSessions = List<Json>.from(((data as Json)['sessions'] ?? const []) as List);
+        _setLive(List<Json>.from(((data as Json)['sessions'] ?? const []) as List));
       case 'inbox':
         final item = data as Json;
         if (item['status'] == 'dismissed') {
@@ -1341,8 +1342,16 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> refreshLive() async {
     final r = await http.get(Uri.parse('${pairing!.base}/api/live'), headers: _headers).timeout(const Duration(seconds: 15));
     if (r.statusCode != 200) throw Exception('live: HTTP ${r.statusCode}');
-    liveSessions = List<Json>.from((jsonDecode(r.body) as Json)['sessions'] as List);
+    _setLive(List<Json>.from((jsonDecode(r.body) as Json)['sessions'] as List));
     notifyListeners();
+  }
+
+  /// The sessions open on the Mac. When one opens or closes, the list of all sessions is read again: a closed one stays
+  /// on Home, under Recent.
+  void _setLive(List<Json> open) {
+    final before = {for (final s in liveSessions) s['id']}, after = {for (final s in open) s['id']};
+    liveSessions = open;
+    if (synced && (before.length != after.length || !before.containsAll(after))) refreshSessions().catchError((_) {});
   }
 
   /// One Claude Code session's recent activity: your prompts, Claude's answers, its tool calls and their results.

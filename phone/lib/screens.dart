@@ -66,17 +66,18 @@ class _PairScreenState extends State<PairScreen> {
 
 /// "live", "offline" or "connecting": one word in the top bar. Tap for what's going on and what to check.
 class ConnectionChip extends StatelessWidget {
-  const ConnectionChip({super.key, required this.store});
+  const ConnectionChip({super.key, required this.store, this.home = true});
   final Store store;
+  final bool home;   // Notes leaves it off (asked 2026-12-24): Back is enough there
 
   @override
   Widget build(BuildContext context) {
     // The desktop app: the sidebar has the bell, and it says when the companion isn't answering.
     if (onMac) return const SizedBox.shrink();
     final (color, word) = store.live ? (Colors.green, 'live') : (store.lostSince != null ? (Colors.red, 'offline') : (Colors.amber, 'connecting'));
-    // The bell sits beside it on every page that shows the connection, and Home on every page but Home.
+    // The bell sits beside it on every page that shows the connection, and Home on every page but Home and Notes.
     return Row(mainAxisSize: MainAxisSize.min, children: [
-      if (Navigator.of(context).canPop()) const HomeButton(),
+      if (home && Navigator.of(context).canPop()) const HomeButton(),
       NoticeBell(store: store),
       Padding(
         padding: const EdgeInsets.only(right: 4),

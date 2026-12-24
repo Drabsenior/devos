@@ -464,12 +464,7 @@ class _NotesScreenState extends State<NotesScreen> {
           appBar: AppBar(
             title: const Text('Notes'),
             actions: [
-              IconButton(
-                tooltip: 'Projects',
-                icon: const Icon(Icons.folder_outlined),
-                onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ProjectsListScreen(store: store))),
-              ),
-              ConnectionChip(store: store),
+              ConnectionChip(store: store, home: false),
             ],
           ),
           floatingActionButton: AddFab(store: store, noteOnly: true),

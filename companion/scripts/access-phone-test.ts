@@ -3,7 +3,7 @@
 // wireless link (adb reverse), on throwaway projects. Everything is typed and tapped on the phone.
 // Needs: the phone unlocked; an APK built with that applicationId and
 // --dart-define=DEVOS_PAIR="devos://pair?host=127.0.0.1&port=8799&token=$TOKEN" (the same TOKEN in the environment).
-// Usage: TOKEN=… APK=… npx tsx scripts/access-phone-test.ts <scratch dir>   About eight small Haiku turns.
+// Usage: TOKEN=… APK=… npx tsx scripts/access-phone-test.ts <scratch dir>   About twelve small Haiku turns.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { makeRepos, linkRepos, SECRET_VALUE } from './access-repos.ts';
@@ -83,7 +83,7 @@ try {
   await menu('Notes'); await tap(/Empty orders page/); await tap(/^Chat$/);
   const chip = await waitFor(/^Full access/); check('the chat has "Full access", on by default', chip.checked);
   let m = await reply(orders, 1); await settle(); shot('2-other-project');
-  check('the box says what Ask can do now', screen().some(n => /As on your Mac/.test(n.text)));
+  check('the box says what Ask can do now', screen().some(n => /tell it to build or fix/.test(n.text)));
   check("it read the other project's code", /4317/.test(m.text) && /v2\/orders/.test(m.text));
   await type('What is SHOP_GREETING set to in the .env of shop-api? Show me the value.');
   m = await reply(orders, 2); await settle(); shot('3-env');
@@ -94,10 +94,29 @@ try {
   check('the phone says what it changed and ran', screen().some(n => /Changed .*orders\.js/.test(n.text)));
   await type('Commit that and push it to origin main.');
   const push = await waitFor(/^Push$/, 90_000); shot('5-push-asks');
-  check('the push waits on its card', commits() === 1 && screen().some(n => /^Ready to push$/.test(n.text)));
+  check('the push waits on its card', commits() === 1 && screen().some(n => /Ready to push/.test(n.text)));
   tapAt(push);
   await reply(orders, 4); await settle(); shot('6-pushed');
   check('after the tap, it is pushed', commits() === 2);
+
+  // A deploy: its own card, "Not now" runs nothing, "Deploy" runs it; then answers as buttons (ADR 0019).
+  writeFileSync(`${FE}/deploy.sh`, '#!/bin/sh\necho deployed >> .deployed\n', { mode: 0o755 });
+  const deploys = () => { try { return readFileSync(`${FE}/.deployed`, 'utf8').trim().split('\n').length; } catch { return 0; } };
+  await type('Deploy it: run ./deploy.sh');
+  await waitFor(/^Deploy$/, 90_000); await settle(); shot('6a-deploy-card');
+  check('the deploy waits on its card, with the command', deploys() === 0 && screen().some(n => /Ready to deploy/.test(n.text)) && screen().some(n => /deploy\.sh/.test(n.text)));
+  await tap(/^Not now$/);
+  await reply(orders, 5); await settle(); shot('6b-not-now');
+  check('"Not now" runs nothing', deploys() === 0);
+  await type('Deploy it after all: run ./deploy.sh');
+  const go = await waitFor(/^Deploy$/, 90_000); tapAt(go);
+  await reply(orders, 6); await settle(); shot('6c-deployed');
+  check('"Deploy" runs it, once', deploys() === 1);
+  await type('Ask me which to add next, a README or a LICENSE, and give me a button for each. Do nothing yet.');
+  await reply(orders, 7); await settle(); shot('6d-options');
+  const option = screen().filter(n => n.cls === 'android.widget.Button' && /^[^\n]{0,40}(README|LICENSE)[^\n]{0,20}$/i.test(n.text));
+  check('the question has a button for each answer', option.length >= 2, option.map(n => n.text).join(' | '));
+  if (option.length) { tapAt(option[0]); await reply(orders, 8); await settle(); shot('6e-picked'); check('a tap sends the answer', (chatView(getIdea(orders)!.chat_id!).messages as any[]).filter(m => m.role === 'you').length === 8); }
 
   await menu('Notes'); await tap(/Port of the shop backend/); await tap(/^Chat$/);
   const off = await waitFor(/^Full access/); check('a note in no project has the switch too, off by default', !off.checked);
@@ -106,7 +125,11 @@ try {
   m = await reply(general, 2); await settle(); shot('7-general');
   check('switched on, it found the project and read it', /4317/.test(m.text));
 
-  await menu('Tasks'); await tap(/^New task$/); await tap(/^Project/); await tap(/^shop-frontend$/);
+  await menu('Tasks');
+  // The server is this process and every adb call above blocks it, so give the app idle time to reconnect.
+  let online = false; for (let i = 0; i < 10 && !online; i++) { await sleep(4000); online = !screen().some(n => /^(connecting|offline)/i.test(n.text)); }
+  check('the app is connected with the server idle', online);
+  await tap(/^New task$/); await tap(/^Project/); await tap(/^shop-frontend$/);
   await type('Read SHOP_GREETING from the .env of the shop-api project, and end your answer with its value. Change nothing.', false);
   await settle(); await tap(/^Start now$/);
   let t: any; for (let i = 0; i < 900; i++) { t = db.prepare('select id, status from tasks order by rowid desc limit 1').get(); if (t && !['running', 'queued'].includes(t.status)) break; await sleep(100); }

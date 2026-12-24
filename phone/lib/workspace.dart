@@ -122,10 +122,10 @@ class WorkspaceState extends State<Workspace> {
   // ---- a project's chats: Agent sessions, Ask conversations, and Claude Code sessions you ran on the Mac ----
   List<_Chat> _chats(String p) {
     final rows = <_Chat>[
-      for (final t in store.tasks.values.where((t) => t['project'] == p))
+      for (final t in store.tasks.values.where((t) => t['project'] == p && (t['done_at'] == null || _open == 'task:${t['id']}')))
         _Chat('task:${t['id']}', t['prompt'] as String? ?? 'Task', (t['updated_at'] ?? t['created_at']) as String?,
             taskStatusIcon(t['status'] as String), 'Agent · ${statusLabel(t)}'),
-      for (final i in store.ideas.values.where((i) => i['project'] == p && i['chat_id'] != null))
+      for (final i in store.ideas.values.where((i) => i['project'] == p && i['chat_id'] != null && (i['status'] != 'done' || _open == 'note:${i['id']}')))
         _Chat('note:${i['id']}', i['title'] as String? ?? 'Conversation', i['touched_at'] as String?, const Icon(Icons.forum_outlined, size: 18), 'Ask'),
       for (final s in (store.recentSessions ?? const <Json>[]).where((s) => s['project'] == p))
         _Chat('live:${s['id']}', (s['title'] ?? s['last'] ?? 'Session') as String, s['last_at'] as String?,

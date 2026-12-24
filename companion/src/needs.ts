@@ -202,6 +202,14 @@ export function answerNeed(id: string, b: { action?: unknown; note?: unknown; va
   return done;
 }
 
+/** The task was marked done: what it still asked for isn't needed any more. */
+export function skipNeeds(taskId: string) {
+  for (const n of openNeeds(taskId)) {
+    db.prepare("update task_needs set status = 'skipped', note = 'Marked done', answered_at = ? where id = ?").run(now(), n.id);
+    emit(taskId, 'need', view(get(n.id)!));
+  }
+}
+
 /** A task that stopped to wait for the developer carries on when the last request is answered. */
 function carryOn(taskId: string) {
   const t = getTask(taskId);

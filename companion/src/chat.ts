@@ -137,7 +137,7 @@ function system(project: string | null, ideaId: string | null = null, full: Full
   const act = activityId ? getActivity(activityId) : undefined;
   const projects = projectsWithDescriptions().filter(p => p.name !== GENERAL)
     .map(p => `- ${p.name}${p.description ? `: ${p.description}` : ''}${p.has_code ? '' : ' (notes only)'}`).join('\n');
-  const notes = project ? listIdeas().filter(i => i.project === project && i.id !== ideaId && i.kind !== 'reminder' && !['deployed', 'dropped'].includes(i.status as string)).slice(0, 40)
+  const notes = project ? listIdeas().filter(i => i.project === project && i.id !== ideaId && i.kind !== 'reminder' && !['deployed', 'done', 'dropped'].includes(i.status as string)).slice(0, 40)
     .map(i => `- [${i.status}, ${i.urgency}] ${i.title}`).join('\n') : '';
   const recent = recentActivity();
   const known = projectKnowledge(project);

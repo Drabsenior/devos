@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'busy.dart';
+import 'done.dart';
 import 'due_screen.dart' show dueDay, daysUntil;
 import 'note_screen.dart' show NoteScreen, showNote;
 import 'project_screen.dart' show showProject;
@@ -15,8 +16,8 @@ import 'swipe.dart';
 /// with where each stands (not built, building, built but not deployed, deployed); reminders come as push notifications.
 const urgencies = ['today', 'week', 'month', 'someday'];
 const urgencyLabels = {'today': 'Today', 'week': 'This week', 'month': 'This month', 'someday': 'Someday'};
-const statuses = ['idea', 'building', 'built', 'deployed', 'dropped'];
-const statusLabels = {'idea': 'Not built', 'building': 'Building', 'built': 'Built, not deployed', 'deployed': 'Deployed', 'dropped': 'Dropped'};
+const statuses = ['idea', 'building', 'built', 'deployed', 'done', 'dropped'];
+const statusLabels = {'idea': 'Not built', 'building': 'Building', 'built': 'Built, not deployed', 'deployed': 'Deployed', 'done': 'Done', 'dropped': 'Dropped'};
 const openStatuses = ['idea', 'building', 'built'];
 
 /// Your own priority lists (set by hand, asked 2026-12-22): Today (do it today), Next (ready, after today), Planning
@@ -109,7 +110,7 @@ String projectLabel(Object? p) => p == general ? 'Unclassified' : '$p';
 /// only while it runs (2026-12-23: notes said Building for days after their builds had ended).
 String statusLabel(Json n) => n['project'] == general
     ? switch (n['status']) {
-        'deployed' => 'Done',
+        'deployed' || 'done' => 'Done',
         'dropped' => 'Dropped',
         _ => 'Open',
       }
@@ -120,8 +121,8 @@ String statusLabel(Json n) => n['project'] == general
         'stopped' => 'Build stopped',
         _ => 'Built',
       }
-    : statusLabels[n['status']]!;
-List<String> statusesFor(Json n) => n['project'] == general ? const ['idea', 'deployed', 'dropped'] : statuses;
+    : statusLabels[n['status']] ?? '${n['status']}';
+List<String> statusesFor(Json n) => n['project'] == general ? const ['idea', 'done', 'dropped'] : statuses;
 String guessed(Json n, String what) => n['${what}_by'] == 'ai' ? ' (guessed)' : '';
 
 Color urgencyColor(String? u) => switch (u) {
@@ -186,8 +187,8 @@ class _NotesScreenState extends State<NotesScreen> {
   final _q = TextEditingController();
   String _when = 'any'; // today, week (7 days), month (30 days), any
   String? _proj;
-  bool _voice = false;
-  bool get _filtering => _q.text.trim().isNotEmpty || _when != 'any' || _proj != null || _voice;
+  bool _voice = false, _done = false;
+  bool get _filtering => _q.text.trim().isNotEmpty || _when != 'any' || _proj != null || _voice || _done;
 
   @override
   void dispose() {
@@ -196,7 +197,8 @@ class _NotesScreenState extends State<NotesScreen> {
     super.dispose();
   }
 
-  /// Notes that match the filters: any state (done ones too), newest first.
+  /// Notes that match the filters, newest first. Finished ones (done, deployed, dropped) are out of the way unless you ask
+  /// for them with "Done", or search: then every state.
   List<Json> _matching(List<Json> all) {
     final q = _q.text.trim().toLowerCase();
     final now = DateTime.now();
@@ -207,6 +209,8 @@ class _NotesScreenState extends State<NotesScreen> {
       _ => null,
     };
     return all.where((i) {
+      final closed = !openStatuses.contains(i['status']);
+      if (_done ? !closed : closed && q.isEmpty) return false;
       if (_proj != null && i['project'] != _proj) return false;
       if (_voice && (i['transcript'] == null || '${i['transcript']}'.isEmpty)) return false;
       final at = DateTime.tryParse('${i['created_at'] ?? ''}')?.toLocal();
@@ -288,6 +292,13 @@ class _NotesScreenState extends State<NotesScreen> {
                 visualDensity: VisualDensity.compact,
                 onSelected: (v) => setState(() => _voice = v),
               ),
+              FilterChip(
+                avatar: const Icon(Icons.check_circle_outline, size: 16),
+                label: const Text('Done'),
+                selected: _done,
+                visualDensity: VisualDensity.compact,
+                onSelected: (v) => setState(() => _done = v),
+              ),
               PopupMenuButton<String>(
                 tooltip: 'Only one project',
                 onSelected: (v) => setState(() => _proj = v.isEmpty ? null : v),
@@ -308,7 +319,7 @@ class _NotesScreenState extends State<NotesScreen> {
                     _q.clear();
                     _when = 'any';
                     _proj = null;
-                    _voice = false;
+                    _voice = _done = false;
                   }),
                   child: const Text('Clear'),
                 ),
@@ -572,12 +583,13 @@ IconData _projectIcon(Store store, String p) {
 
 String noteCounts(String project, List<Json> ideas) {
   int n(String s) => ideas.where((i) => i['status'] == s).length;
+  final done = n('deployed') + n('done');
   if (project == general) return n('idea') > 0 ? '${n('idea')} open' : 'Nothing open';
   final parts = [
     if (n('idea') > 0) '${n('idea')} not built',
     if (n('building') > 0) '${n('building')} building',
     if (n('built') > 0) '${n('built')} built, not deployed',
-    if (n('deployed') > 0) '${n('deployed')} deployed',
+    if (done > 0) '$done done',
   ];
   return parts.isEmpty ? 'Nothing open' : parts.join(' · ');
 }
@@ -594,7 +606,9 @@ class ProjectNotesScreen extends StatefulWidget {
 class _ProjectNotesScreenState extends State<ProjectNotesScreen> {
   String _filter = 'open';
 
-  bool _shown(Json i) => _filter == 'open' ? openStatuses.contains(i['status']) : i['status'] == _filter;
+  bool _shown(Json i) => _filter == 'open'
+      ? openStatuses.contains(i['status'])
+      : i['status'] == _filter || (widget.project == general && _filter == 'done' && i['status'] == 'deployed');
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -605,7 +619,7 @@ class _ProjectNotesScreenState extends State<ProjectNotesScreen> {
       final shown = ideas.where(_shown).toList()..sort((a, b) => noteRank(a).compareTo(noteRank(b)));
       final filters = [
         'open',
-        ...(widget.project == general ? const ['deployed', 'dropped'] : statuses.where((s) => s != 'idea')),
+        ...(widget.project == general ? const ['done', 'dropped'] : statuses.where((s) => s != 'idea')),
       ];
       return Scaffold(
         appBar: AppBar(
@@ -705,16 +719,29 @@ class NoteTile extends StatelessWidget {
         // its own item for screen readers, not merged into the project card
         contentPadding: EdgeInsets.zero,
         dense: true,
-        leading: number != null
-            ? SizedBox(
-                width: 22,
+        // The tick (in the colour of its urgency) marks it done; in a list you ordered, its place comes first.
+        leading: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (number != null)
+              SizedBox(
+                width: 18,
                 child: Text(
                   '$number',
                   textAlign: TextAlign.center,
                   style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.primary),
                 ),
-              )
-            : CircleAvatar(radius: 6, backgroundColor: urgencyColor(u)),
+              ),
+            openStatuses.contains(status)
+                ? DoneTick(store: store, note: idea['id'] as String, color: urgencyColor(u))
+                : BusyIconButton(
+                    tooltip: 'Put it back',
+                    icon: Icon(status == 'dropped' ? Icons.remove_circle_outline : Icons.check_circle, color: theme.colorScheme.outline),
+                    onPressed: () => store.undoWork('ideas/${idea['id']}'),
+                  ),
+          ],
+        ),
+        horizontalTitleGap: 4,
         minLeadingWidth: 12,
         title: Text(idea['title'] as String, style: theme.textTheme.bodyLarge),
         subtitle: Text(

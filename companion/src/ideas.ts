@@ -33,6 +33,8 @@ for (const c of ['priority', 'priority_at', 'merged_into']) if (!icols.has(c)) d
 if (!icols.has('priority_rank')) db.exec('alter table ideas add column priority_rank real');
 // Due dates, as on threads (due.ts): found in the note (due_by 'ai', unconfirmed until due_ok = 'yes') or set by the
 // developer ('you'). due_seen: looked for one; cleared when the note's words change, so it's looked at again.
+// done_from: where a note stood when it was marked done, for Undo.
+if (!icols.has('done_from')) db.exec('alter table ideas add column done_from text');
 for (const c of ['due_at', 'due_text', 'due_by', 'due_ok', 'due_set_at', 'due_seen']) if (!icols.has(c)) db.exec(`alter table ideas add column ${c} text`);
 
 /** A due date: YYYY-MM-DD, within a year back and two ahead; else null. */
@@ -70,7 +72,8 @@ export function addIdeaProject(name: string, description = ''): string {
 // ---- Ideas ----
 
 export const URGENCY = ['today', 'week', 'month', 'someday'] as const;
-export const STATUS = ['idea', 'building', 'built', 'deployed', 'dropped'] as const;
+/** done: finished with, by the Done button (cleanup.ts), whatever it was: a build tested and merged, or a thing that's over. */
+export const STATUS = ['idea', 'building', 'built', 'deployed', 'done', 'dropped'] as const;
 type Urgency = typeof URGENCY[number]; type Status = typeof STATUS[number];
 const OPEN: string[] = ['idea', 'building', 'built'];
 export type Idea = { id: string; project: string; title: string; text: string; transcript: string | null; urgency: Urgency | null; kind?: string | null;
@@ -81,7 +84,7 @@ export type Idea = { id: string; project: string; title: string; text: string; t
   remind_by: 'you' | null;      // 'you': the next reminder is a date and time the developer picked
   priority: Priority | null; priority_rank: number | null; priority_at: string | null; merged_into: string | null;
   due_at: string | null; due_text: string | null; due_by: string | null; due_ok: string | null; due_set_at: string | null; due_seen: string | null;
-  refs?: string | null; refs_at?: string | null };
+  refs?: string | null; refs_at?: string | null; done_from?: string | null };
 
 // How soon an idea comes back, by urgency: the first reminder, then every so often until it's deployed or dropped.
 const H = 3_600_000, D = 24 * H;
@@ -220,6 +223,20 @@ export function updateIdea(id: string, b: { urgency?: unknown; status?: unknown;
   return v;
 }
 
+/** The Done button: out of the lists, no more reminders. `taskId` keeps its build with it (discarding one unlinks it). */
+export function finishIdea(id: string, taskId: string | null) {
+  const i = getRow(id); if (!i) throw new Error('no such note');
+  if (i.status === 'done') return view(i);
+  return save(id, { status: 'done', done_from: i.status, task_id: taskId ?? i.task_id, remind_at: null, remind_by: null });
+}
+/** Undo: back to where it stood, reminding again. */
+export function reopenIdea(id: string) {
+  const i = getRow(id); if (!i) throw new Error('no such note');
+  if (OPEN.includes(i.status)) return view(i);
+  const from = OPEN.includes(i.done_from ?? '') ? i.done_from as Status : 'idea';
+  return updateIdea(id, { status: from });
+}
+
 /** What follows a note to its new project: the notes merged into it, its chat (which then reads that project's
  *  CLAUDE.md, memory and code), its links, the plan suggestions it was in, and the memo sorter's record. */
 function moved(i: Idea, to: string) {
@@ -310,6 +327,8 @@ export function startIdeas() {
   subscribe(e => {
     const d = e.data as any;
     if (e.kind !== 'task') return;
+    // A follow-up on a build whose note was done ("it's still not fixed"): the note is open again.
+    if (d?.status === 'running') for (const i of db.prepare("select id from ideas where task_id = ? and status = 'done'").all(d.id) as { id: string }[]) { reopenIdea(i.id); save(i.id, { status: 'building' }, false); }
     const done = d?.status === 'merged' || (d?.status === 'done' && !d?.worktree);
     if (!done && d?.status !== 'discarded') return;
     const i = db.prepare("select * from ideas where task_id = ? and status = 'building'").get(d.id) as Idea | undefined;

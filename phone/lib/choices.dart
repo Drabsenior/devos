@@ -122,6 +122,7 @@ List<Json> replyOptions(Json? m) {
 
 /// The answers a build offered with the question it ended on: gone once it goes on, or is merged or discarded.
 List<Json> buildOptions(Store store, String? taskId) {
+  if (store.tasks[taskId]?['done_at'] != null) return const [];
   if (!const {'done', 'failed', 'interrupted', 'waiting_you'}.contains(store.tasks[taskId]?['status'])) return const [];
   for (final e in (store.log[taskId] ?? const <Json>[]).reversed) {
     if (e['kind'] == 'resumed') return const [];

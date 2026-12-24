@@ -13,6 +13,7 @@ import 'prompts_screen.dart';
 import 'run_status.dart';
 import 'screens.dart';
 import 'store.dart';
+import 'done.dart' show taskOpen;
 import 'needs_card.dart';
 import 'choices.dart' show askerTitle;
 import 'notices.dart' show openAsker;
@@ -41,7 +42,7 @@ class HomeScreen extends StatelessWidget {
           Navigator.push(context, MaterialPageRoute(builder: (_) => w));
       final tasks = store.sortedTasks;
       int count(bool Function(String) f) =>
-          tasks.where((t) => f(t['status'] as String)).length;
+          tasks.where((t) => taskOpen(t) && f(t['status'] as String)).length;
       final running = count((s) => s == 'running' || s == 'paused_offline' || s == 'waiting_approval' || s == 'waiting_you');
       final review = count(
         (s) => const {'done', 'failed', 'interrupted'}.contains(s),
@@ -378,7 +379,7 @@ class HomeScreen extends StatelessWidget {
     final allRunning = store.sortedTasks.where((t) => order.contains(t['status'])).toList()
       ..sort((a, b) => order.indexOf(a['status'] as String).compareTo(order.indexOf(b['status'] as String)));
     final running = allRunning.take(3).toList();
-    final allTalks = store.ideas.values.where((i) => i['chat_id'] != null && within(i['touched_at'], const Duration(days: 1))).toList()
+    final allTalks = store.ideas.values.where((i) => i['chat_id'] != null && i['status'] != 'done' && within(i['touched_at'], const Duration(days: 1))).toList()
       ..sort((a, b) => '${b['touched_at']}'.compareTo('${a['touched_at']}'));
     final talks = allTalks.take(2).toList();
     // Claude Code sessions open on the Mac right now; a project already shown by one isn't repeated as "used recently".
@@ -433,7 +434,7 @@ class HomeScreen extends StatelessWidget {
 
   /// Recent (asked 2026-12-23: "after I build something, when I go back to say the issue is not resolved or do more fix,
   /// I couldn't find it"): what you last worked on, whatever state it's in (finished and merged builds, Claude Code
-  /// sessions that answered, conversations), newest first, each opening where you carry on. What Active shows isn't repeated.
+  /// sessions that answered, conversations) until you mark it done, newest first, each opening where you carry on. What Active shows isn't repeated.
   List<Widget> _recent(BuildContext context, Store store) {
     final theme = Theme.of(context);
     void go(Widget w) => Navigator.push(context, MaterialPageRoute(builder: (_) => w));
@@ -445,7 +446,7 @@ class HomeScreen extends StatelessWidget {
     }
 
     // Active shows the two conversations touched most recently in the last day.
-    final talksInActive = (store.ideas.values.where((i) => i['chat_id'] != null && today(i['touched_at'])).toList()
+    final talksInActive = (store.ideas.values.where((i) => i['chat_id'] != null && i['status'] != 'done' && today(i['touched_at'])).toList()
           ..sort((a, b) => '${b['touched_at']}'.compareTo('${a['touched_at']}')))
         .take(2)
         .map((i) => i['id'])
@@ -461,15 +462,15 @@ class HomeScreen extends StatelessWidget {
           ),
         );
     final items = <(String, Widget)>[
-      for (final t in store.tasks.values.where((t) => !inActive.contains(t['status'])))
+      for (final t in store.tasks.values.where((t) => t['done_at'] == null && !inActive.contains(t['status'])))
         (
           '${t['updated_at'] ?? t['created_at']}',
           row(Icons.play_circle_outline, '${t['prompt']}',
               '${projectLabel(t['project'])} · ${statusLabel(t)} · ${ago(t['updated_at'] as String?)}${t['status'] == 'merged' ? ' · open to follow up' : ''}',
-              () => go(TaskScreen(store: store, taskId: t['id'] as String)), trailing: taskStatusIcon(t['status'] as String))
+              () => go(TaskScreen(store: store, taskId: t['id'] as String)), trailing: taskTrailing(store, t))
         ),
       for (final l in store.liveSessions.where((l) => !liveActive(l))) ('${l['last_at']}', LiveRow(store: store, session: l)),
-      for (final i in store.ideas.values.where((i) => i['chat_id'] != null && !talksInActive.contains(i['id'])))
+      for (final i in store.ideas.values.where((i) => i['chat_id'] != null && i['status'] != 'done' && !talksInActive.contains(i['id'])))
         (
           '${i['touched_at']}',
           row(Icons.forum_outlined, '${i['title']}', '${projectLabel(i['project'])} · conversation · ${ago(i['touched_at'] as String?)}',

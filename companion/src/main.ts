@@ -16,6 +16,7 @@ import { startUsage } from './usage.ts';
 import { startTerminals } from './terminal.ts';
 import { startIdeas } from './ideas.ts';
 import { reconcileMerged } from './review.ts';
+import { startCleanup } from './cleanup.ts';
 import { startAutorun } from './autorun.ts';
 import { startPrompts } from './prompts.ts';
 import { startThreads } from './threads.ts';
@@ -37,6 +38,7 @@ startTerminals();
 startIdeas();   // its listener first, so a build found merged by hand also marks its note built
 const merged = () => { try { const f = reconcileMerged(); if (f.length) console.log(`[review] merged outside DevOS: ${f.join(', ')}`); } catch (e) { console.error('[review] reconcile:', e); } };
 setTimeout(merged, 20_000).unref(); setInterval(merged, 30 * 60_000).unref();
+startCleanup();   // copies of builds that are done with, and other leftovers
 startAutorun();
 startPrompts();
 startThreads();   // replaces Unfinished work (sessions.ts) and its daily push

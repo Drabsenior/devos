@@ -12,7 +12,7 @@ import { claudeChoice, learnModel, modelLabel, AUTO, type Effort } from './claud
 import { buildPick, deployPick } from './auto.ts';
 import { db, now, getTask, pendingApprovals, updateTask, type Task } from './db.ts';
 import { emit } from './events.ts';
-import { currentBranch, snapshot } from './review.ts';
+import { beingRemoved, currentBranch, FINISHED, snapshot } from './review.ts';
 import { canReachApi, looksOffline } from './net.ts';
 import { setBusy, setOnline, asleepMsSince } from './power.ts';
 import { guardFor, label, danger, withoutExclusions, remote, OUTWARD } from './memory.ts';
@@ -147,11 +147,11 @@ export function resume(taskId: string, message = 'continue', auto = false): Task
     if (auto) throw new Error('a merged task only continues when you ask');
     if (!message.trim() || message.trim() === 'continue') throw new Error("Say what's still wrong or what to do next.");
     t = reopenCopy(t);
-  }
+  } else if (t.worktree && !existsSync(t.worktree)) t = bringBack(t);
   const dir = t.worktree ?? t.folder;
   if (!dir || !existsSync(dir)) throw new Error(t.folder ? `the folder ${t.folder} is gone` : "the task's copy of the project is gone");
   if (!message.trim()) throw new Error('empty message');
-  const task = updateTask(taskId, { status: 'running' });
+  const task = updateTask(taskId, { status: 'running', done_at: null });   // back in the lists, if it was marked done
   emit(taskId, 'resumed', { message, auto });
   emit(taskId, 'task', task);
   void run(task, message, sessionId, !auto);
@@ -166,7 +166,11 @@ function reopenCopy(t: Task): Task {
   if (!t.worktree || !t.branch) throw new Error('this task worked in your folder, not its own copy');
   const repo = repoDir(t.project);
   if (!repo) throw new Error(`${t.project} has no folder tasks can work in`);
-  if (existsSync(t.worktree)) throw new Error(`${t.worktree} is in the way: move it, then try again`);
+  if (beingRemoved(t.id)) throw new Error('its old copy is being cleaned up: try again in a moment');
+  if (existsSync(t.worktree)) {   // merged by hand, and not cleaned up yet. Git refuses if it has uncommitted changes.
+    try { execFileSync('git', ['-C', repo, 'worktree', 'remove', t.worktree], { stdio: 'pipe' }); }
+    catch { throw new Error(`its old copy ${t.worktree} has changes that aren't committed: commit or move them on the Mac, then try again`); }
+  }
   const git = (...a: string[]) => execFileSync('git', ['-C', repo, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   git('worktree', 'prune');
   let base = t.base_branch ?? '', commit = '';
@@ -178,6 +182,27 @@ function reopenCopy(t: Task): Task {
   const task = updateTask(t.id, { base_branch: base, base_commit: commit, merged_commit: null });
   emit(t.id, 'reopened', { base, commit: commit.slice(0, 12) });
   return task;
+}
+
+/** A finished build whose copy was cleaned up (cleanup.ts): the copy again, from its branch; or from the base branch, when
+ *  there was nothing in its own. */
+function bringBack(t: Task): Task {
+  if (beingRemoved(t.id)) throw new Error('its copy is being cleaned up: try again in a moment');
+  const repo = repoDir(t.project);
+  if (!repo) throw new Error(`${t.project} has no folder tasks can work in`);
+  try { execFileSync('git', ['-C', repo, 'rev-parse', '-q', '--verify', `refs/heads/${t.branch}`], { stdio: 'pipe' }); }
+  catch { return reopenCopy(t); }
+  mkdirSync(WORKTREES_DIR, { recursive: true });
+  execFileSync('git', ['-C', repo, 'worktree', 'prune'], { stdio: 'pipe' });
+  execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', t.worktree!, t.branch!], { stdio: 'pipe' });
+  syncEnv(t.project, t.worktree!);
+  return t;
+}
+
+/** Before a terminal, a preview or a run on the phone opens in a build's copy: bring it back if it was cleaned up. */
+export function ensureCopy(taskId: unknown) {
+  const t = getTask(String(taskId ?? ''));
+  if (t?.worktree && FINISHED.includes(t.status) && !existsSync(t.worktree)) bringBack(t);
 }
 
 /** Stop a run: ends Claude's turn and any background commands it left running. Safe to repeat (the phone resends a

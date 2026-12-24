@@ -7,6 +7,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:record/record.dart';
 
 import 'busy.dart';
+import 'done.dart';
 import 'inbox_screen.dart' show kMemoConfig;
 import 'note_screen.dart' show replyStyle;
 import 'notices.dart' show NoticeBell, ShowsTask;
@@ -154,7 +155,7 @@ String _hm(DateTime t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toStr
 const _statusLabels = {
   'running': 'Running',
   'waiting_approval': 'Needs you',
-  'done': 'Done',
+  'done': 'Finished',
   'failed': 'Failed',
   'interrupted': 'Interrupted',
   'merged': 'Merged',
@@ -171,6 +172,7 @@ const _reviewable = {'done', 'failed', 'interrupted'};
 String statusLabel(Json t) {
   final s = t['status'] as String? ?? '';
   if (s == 'queued' && t['auto_run'] == 1) return 'Waits for an automatic run';
+  if (t['done_at'] != null && !_finished.contains(s)) return 'Done';
   final label = _statusLabels[s] ?? s;
   return t['auto_started_at'] != null && s != 'merged' && s != 'discarded' ? '$label · ran automatically' : label;
 }
@@ -246,7 +248,7 @@ class TasksScreen extends StatelessWidget {
   }
 
   static String _counts(List<Json> ts) {
-    int n(bool Function(String) f) => ts.where((t) => f(t['status'] as String)).length;
+    int n(bool Function(String) f) => ts.where((t) => taskOpen(t) && f(t['status'] as String)).length;
     final active = n((s) => _active.contains(s));
     final queued = n((s) => s == 'queued');
     final review = n((s) => _reviewable.contains(s));
@@ -328,12 +330,12 @@ class ProjectTasksScreen extends StatelessWidget {
         listenable: store,
         builder: (context, _) {
           final all = store.sortedTasks.where((t) => t['project'] == project).toList();
-          final open = all.where((t) => !_finished.contains(t['status'])).toList();
-          final done = all.where((t) => _finished.contains(t['status'])).toList();
+          final open = all.where(taskOpen).toList();
+          final done = all.where((t) => !taskOpen(t)).toList();
           Widget row(Json t) => ListTile(
                 title: Text(t['prompt'] as String, maxLines: 2, overflow: TextOverflow.ellipsis),
                 subtitle: Text(statusLabel(t)),
-                trailing: taskStatusIcon(t['status'] as String),
+                trailing: taskTrailing(store, t),
                 onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => TaskScreen(store: store, taskId: t['id'] as String))),
               );
           return Scaffold(
@@ -344,7 +346,7 @@ class ProjectTasksScreen extends StatelessWidget {
               if (done.isNotEmpty)
                 ExpansionTile(
                   title: Text('Finished (${done.length})'),
-                  subtitle: const Text('Merged or discarded'),
+                  subtitle: const Text('Done, merged or discarded'),
                   children: [for (final t in done) row(t)],
                 ),
             ]),
@@ -357,6 +359,14 @@ class ProjectTasksScreen extends StatelessWidget {
         },
       );
 }
+
+/// A task row's end: how it's going, or "Done" once its run is over (with the icon only when something went wrong).
+Widget taskTrailing(Store store, Json t) => canFinish(t) && taskOpen(t)
+    ? Row(mainAxisSize: MainAxisSize.min, spacing: 8, children: [
+        if (!const {'done', 'interrupted'}.contains(t['status'])) taskStatusIcon(t['status'] as String),
+        DoneButton(store: store, task: t['id'] as String),
+      ])
+    : taskStatusIcon(t['status'] as String);
 
 Widget taskStatusIcon(String status) => switch (status) {
       'running' => const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
@@ -1217,6 +1227,7 @@ class MacSheet extends StatelessWidget {
                     }
                   },
                 ),
+                CleanupCard(load: store.cleanup),
                 const Divider(),
                 Row(children: [
                   Expanded(
@@ -1520,8 +1531,22 @@ class _TaskActionsState extends State<_TaskActions> {
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: Wrap(spacing: 8, runSpacing: 4, children: [
+              // Tested, or not needed any more: out of the lists, with its note, and its copy cleaned up.
+              if (canFinish(t))
+                BusyButton(
+                  icon: Icons.check,
+                  label: const Text('Done'),
+                  onPressed: _busy
+                      ? null
+                      : () async {
+                          final nav = Navigator.of(context);
+                          if (await markDone(context, widget.store, task: id) && mounted && nav.canPop()) nav.pop();
+                        },
+                ),
+              if (t['done_at'] != null)
+                BusyButton.outlined(icon: Icons.undo, label: const Text('Put it back'), onPressed: () => widget.store.undoWork('tasks/$id')),
               if (_reviewable.contains(status) && t['branch'] != null)
-                FilledButton.icon(
+                FilledButton.tonalIcon(
                   icon: const Icon(Icons.difference),
                   label: const Text('Review changes'),
                   onPressed: () => Navigator.of(context)

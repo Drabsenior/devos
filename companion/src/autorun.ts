@@ -17,6 +17,7 @@ import { usageStatus } from './usage.ts';
 import { status as macStatus } from './power.ts';
 import { proposeRules, danger } from './memory.ts';
 import { resume, startQueued } from './agent.ts';
+import { activeTasks, noRoom, waitingTasks } from './capacity.ts';
 
 db.exec('create table if not exists settings (key text primary key, value text not null)');
 
@@ -46,7 +47,7 @@ export function setAutoSettings(b: { week?: unknown; five_hour?: unknown; after_
 const getTask = (id: string) => db.prepare('select * from tasks where id = ?').get(id) as Task | undefined;
 /** Not finished: may go in a list. Queued ones start; the others continue their session. */
 export const UNFINISHED = ['queued', 'interrupted', 'failed', 'needs_you'];
-const waiting = (when?: 'leftover' | 'reset') => (db.prepare(`select * from tasks where auto_run = 1 and status in (${UNFINISHED.map(() => '?').join(', ')})
+const waiting = (when?: 'leftover' | 'reset') => (db.prepare(`select * from tasks where auto_run = 1 and run_request is null and status in (${UNFINISHED.map(() => '?').join(', ')})
   ${when ? 'and auto_when = ?' : ''} order by coalesce(auto_added_at, created_at)`).all(...UNFINISHED, ...(when ? [when] : [])) as Task[]);
 const runningAuto = () => db.prepare("select * from tasks where auto_started_at is not null and status in ('running', 'waiting_approval', 'paused_offline')").get() as Task | undefined;
 
@@ -55,6 +56,7 @@ const runningAuto = () => db.prepare("select * from tasks where auto_started_at 
 export function setAutoRun(taskId: string, on: boolean, when: 'leftover' | 'reset' = 'leftover'): Task {
   const t = getTask(taskId); if (!t) throw new Error('unknown task');
   if (on && !UNFINISHED.includes(t.status)) throw new Error(`a ${t.status} task can't wait for an automatic run`);
+  if (on && t.run_request) throw new Error('it already starts by itself, as soon as the Mac has room');
   if (on && t.folder) throw new Error('a Claude Code session continued from the phone only runs while you watch');
   if (on && t.status !== 'queued' && !t.session_id) throw new Error("this task has no session to continue: start it again instead");
   if (!['leftover', 'reset'].includes(when)) throw new Error('unknown list');
@@ -166,6 +168,7 @@ export async function tick(nowMs = Date.now()): Promise<Task | null> {
     const dr = r ? decideReset(nowMs) : null, dl = l ? decide(nowMs) : null;
     const [next, d] = dr?.go ? [r, dr] : dl?.go ? [l, dl] : [null, null];
     if (!next || !d) return null;
+    if (waitingTasks() || noRoom(activeTasks())) return null;   // your own tasks go first; looked at again in 5 minutes
     try { return start(next!, d); }
     catch (e) {   // e.g. the project's folder is gone: take it out of the list so the next one can run
       db.prepare('update tasks set auto_run = 0 where id = ?').run(next.id);

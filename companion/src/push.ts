@@ -83,7 +83,8 @@ export async function notify(title: string, body: string, data: Record<string, s
 /** What deserves a notification: things that need you, and things you are waiting for. */
 export function startPush() {
   subscribe(e => {
-    const d = e.data as any; const project = e.task_id ? getTask(e.task_id)?.project ?? 'DevOS' : 'DevOS';
+    const d = e.data as any; if (e.kind === 'task' && d?.quiet) return;
+    const project = e.task_id ? getTask(e.task_id)?.project ?? 'DevOS' : 'DevOS';
     let text: string | null = null;
     if (e.kind === 'approval' && d.status === 'pending') text = d.action ? `${project}: ${d.action}? Tap to look and confirm` : `${project}: a task is waiting for your approval`;
     else if (e.kind === 'task' && d.status === 'done') text = `${project}: a task finished`;

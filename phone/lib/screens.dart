@@ -167,9 +167,16 @@ const _statusLabels = {
 
 const _reviewable = {'done', 'failed', 'interrupted'};
 
+/// Queued because the Mac is at its limit (ADR 0020): it starts by itself, unlike one queued for before you leave.
+bool waitsForRoom(Json t) => t['status'] == 'queued' && t['run_request'] != null;
+
+/// What waits is a message to an existing build: removing it must read as "not sent", not as throwing the build away.
+bool followUpWaits(Json t) => waitsForRoom(t) && (jsonDecode(t['run_request'] as String) as Json)['kind'] == 'resume';
+
 /// A task's state in words; an automatic run says so (its work still waits for your review).
 String statusLabel(Json t) {
   final s = t['status'] as String? ?? '';
+  if (waitsForRoom(t)) return 'Waits for room on the Mac';
   if (s == 'queued' && t['auto_run'] == 1) return 'Waits for an automatic run';
   final label = _statusLabels[s] ?? s;
   return t['auto_started_at'] != null && s != 'merged' && s != 'discarded' ? '$label · ran automatically' : label;
@@ -184,7 +191,7 @@ class TasksScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final tasks = store.sortedTasks;
     final waiting = store.pending();
-    final leave = tasks.where((t) => t['status'] == 'queued' && t['auto_run'] != 1).length;
+    final leave = tasks.where((t) => t['status'] == 'queued' && t['auto_run'] != 1 && !waitsForRoom(t)).length;
     final groups = _byProject(tasks);
     return Scaffold(
       appBar: AppBar(title: const Text('Tasks'), actions: [ConnectionChip(store: store)]),
@@ -1153,8 +1160,54 @@ class MacLine extends StatelessWidget {
 
 List<String> _macIssues(Json m) => [
       if (m['online'] == false) 'The Mac has no internet: agents pause until it is back.',
+      if ((m['capacity'] as Json?)?['memory'] case 'tight' || 'danger') 'The Mac is low on memory: new tasks wait, and test runs are slowed down.',
       if ((m['missing_tools'] as List?)?.isNotEmpty ?? false) 'Missing on the Mac: ${(m['missing_tools'] as List).join(', ')}. Agents can\'t run.',
     ];
+
+/// How many tasks work at once on this Mac, and how many wait. Tapping changes the number.
+class CapacityTile extends StatelessWidget {
+  const CapacityTile({super.key, required this.capacity, required this.onPick});
+  final Json capacity;
+
+  /// null: as many as suit the Mac.
+  final Future<void> Function(int? max) onPick;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = capacity;
+    final waiting = c['waiting'] as int;
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: const Icon(Icons.speed),
+      title: Text('${c['active']} of ${c['max']} tasks working${waiting > 0 ? ' · $waiting waiting' : ''}'),
+      subtitle: Text(c['chosen'] == null
+          ? 'Limit picked for this Mac (${c['memory_gb']} GB, ${c['cores']} cores). More wait their turn.'
+          : 'Your limit. This Mac suits ${c['auto_max']}. More wait their turn.'),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () async {
+        final v = await showDialog<int>(
+          context: context,
+          builder: (ctx) => SimpleDialog(title: const Text('Tasks at once'), children: [
+            for (var n = 0; n <= (c['choices'] as int); n++)
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(ctx, n),
+                child: Row(children: [
+                  Expanded(child: Text(n == 0 ? 'Automatic (${c['auto_max']})' : n > (c['auto_max'] as int) ? '$n · may slow the Mac down' : '$n')),
+                  if (n == (c['chosen'] ?? 0)) const Icon(Icons.check, size: 18),
+                ]),
+              ),
+          ]),
+        );
+        if (v == null) return;
+        try {
+          await onPick(v == 0 ? null : v);
+        } catch (e) {
+          if (context.mounted) _toast(context, e);
+        }
+      },
+    );
+  }
+}
 
 /// The Mac's details and the Away mode switch.
 class MacSheet extends StatelessWidget {
@@ -1192,6 +1245,7 @@ class MacSheet extends StatelessWidget {
                   title: Text(m['online'] == false ? 'No internet' : 'Internet OK'),
                   subtitle: Text(m['keeping_awake'] == true ? 'Keeping the Mac awake while agents work' : 'Agents idle'),
                 ),
+                if (m['capacity'] case final Json c) CapacityTile(capacity: c, onPick: store.setMaxTasks),
                 if (sleep != null)
                   ListTile(
                     contentPadding: EdgeInsets.zero,
@@ -1410,7 +1464,16 @@ class _TaskActionsState extends State<_TaskActions> {
                 ),
               ),
             ),
-          if (t['folder'] == null && (status == 'queued' || (const {'interrupted', 'failed', 'needs_you'}.contains(status) && t['session_id'] != null)))
+          if (waitsForRoom(t))
+            Card(
+              color: banner,
+              child: ListTile(
+                leading: const Icon(Icons.hourglass_empty),
+                title: const Text('Waiting for room on the Mac'),
+                subtitle: Text('Now: ${t['wait_reason'] ?? 'the Mac is busy'}. It starts by itself.'),
+              ),
+            ),
+          if (t['folder'] == null && !waitsForRoom(t) && (status == 'queued' || (const {'interrupted', 'failed', 'needs_you'}.contains(status) && t['session_id'] != null)))
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: Icon(t['auto_run'] == 1 ? Icons.schedule : Icons.schedule_outlined, color: t['auto_run'] == 1 ? Theme.of(context).colorScheme.primary : null),
@@ -1461,7 +1524,7 @@ class _TaskActionsState extends State<_TaskActions> {
               Expanded(
                 child: BusyButton.outlined(
                   onPressed: _busy ? null : () => _do(() => widget.store.finish(id, 'discard')),
-                  label: const Text('Remove'),
+                  label: Text(followUpWaits(t) ? "Don't send" : 'Remove'),
                 ),
               ),
               const SizedBox(width: 12),

@@ -56,11 +56,16 @@ if (!new Set((db.prepare('pragma table_info(tasks)').all() as { name: string }[]
 { const c = new Set((db.prepare('pragma table_info(tasks)').all() as { name: string }[]).map(c => c.name));
   // What the latest run used (asked 2026-12-18: show which Claude a build runs on): model id, effort, permission mode.
   for (const k of ['run_model', 'run_effort', 'run_mode']) if (!c.has(k)) db.exec(`alter table tasks add column ${k} text`); }
+// Waiting for room on the Mac (ADR 0020): status 'queued' plus what to start when there is room, why it waits, and since when.
+{ const c = new Set((db.prepare('pragma table_info(tasks)').all() as { name: string }[]).map(c => c.name));
+  for (const k of ['run_request', 'wait_reason', 'wait_since', 'next_message'])   // next_message: session.ts
+    if (!c.has(k)) db.exec(`alter table tasks add column ${k} text`); }
 export type Task = { id: string; project: string; prompt: string; status: string; branch: string | null; worktree: string | null;
   session_id: string | null; result: string | null; cost_usd: number | null; created_at: string; updated_at: string;
   base_branch: string | null; base_commit: string | null; merged_commit: string | null; resume_failures: number; allowed_rules: string | null;
   auto_run: number; auto_started_at: string | null; auto_when: 'leftover' | 'reset'; auto_added_at: string | null; folder: string | null; next_message?: string | null;
-  run_model?: string | null; run_effort?: string | null; run_mode?: string | null };
+  run_model?: string | null; run_effort?: string | null; run_mode?: string | null;
+  run_request?: string | null; wait_reason?: string | null; wait_since?: string | null };
 export type Approval = { id: string; task_id: string; tool: string; input: string; title: string; status: string;
   message: string | null; created_at: string; answered_at: string | null; suggested: string | null; reason: string | null;
   chat_id: string | null; action: string | null };

@@ -6,7 +6,8 @@ import { PORT, bindHost, embeddedTailnet, token } from './config.ts';
 import { startTailnet } from './tailnet.ts';
 import { markInterrupted } from './db.ts';
 import { makeServer } from './server.ts';
-import { startWatchdog } from './agent.ts';
+import { startLine, startWatchdog } from './agent.ts';
+import { startMemguard, stopMemguard } from './memguard.ts';
 import { startPowerMonitor, publish, setOnline } from './power.ts';
 import { canReachApi } from './net.ts';
 import { startPush } from './push.ts';
@@ -29,6 +30,8 @@ markInterrupted();
 console.log(`${new Date().toISOString()} DevOS companion starting (pid ${process.pid})`);
 startPowerMonitor();
 startWatchdog();
+startMemguard();   // pauses test runs before the Mac runs out of memory (ADR 0020)
+startLine();       // tasks waiting for room on the Mac
 startPush();
 startAudioCleanup();
 startHeard();   // how their project names sound, and mishearings they corrected
@@ -69,5 +72,5 @@ function listen() {
   });
 }
 listen();
-const stop = () => { console.log('stopping'); stopAllDev(); killRun(); server.close(); process.exit(0); };
+const stop = () => { console.log('stopping'); stopMemguard(); stopAllDev(); killRun(); server.close(); process.exit(0); };
 process.on('SIGINT', stop); process.on('SIGTERM', stop);

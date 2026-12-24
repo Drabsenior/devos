@@ -1713,6 +1713,12 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  /// How many tasks work at once on the Mac; null: as many as suit it.
+  Future<void> setMaxTasks(int? max) async {
+    mac = await _post('/api/capacity', {'max': max});
+    notifyListeners();
+  }
+
   Future<void> resume(String taskId, [String message = 'continue']) => _post('/api/tasks/$taskId/resume', {'message': message});
   Future<void> keepWaiting(String taskId) => _post('/api/tasks/$taskId/keep-waiting');
 

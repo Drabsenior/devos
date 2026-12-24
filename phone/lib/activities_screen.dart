@@ -29,7 +29,7 @@ String activityState(Json a) {
   return switch (a['status']) {
     'new' => 'Waiting to be assessed',
     'assessing' => 'Assessing…',
-    'building' => a['task_status'] == 'queued' ? 'Queued to build${a['background'] == 1 ? ' (background)' : ''}' : 'Building',
+    'building' => a['task_status'] == 'queued' && a['background'] != 1 ? 'Waits for room on the Mac' : a['task_status'] == 'queued' ? 'Queued to build${a['background'] == 1 ? ' (background)' : ''}' : 'Building',
     'built' => 'Built: review and merge',
     'done' => a['crm_open'] == 1 ? 'Done here (open in the CRM)' : 'Done',
     _ => a['assess_error'] != null ? 'Assessment failed' : (_built[r?['built']] ?? 'Assessed'),

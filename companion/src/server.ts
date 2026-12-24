@@ -7,7 +7,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { listProjects, startTask, startInFolder, resume, stop, keepWaiting, continueSession, runStates, whyNotContinue, continuedFrom } from './agent.ts';
-import { status as macStatus, setAway, powerAction } from './power.ts';
+import { status as macStatus, setAway, powerAction, publish as publishMac } from './power.ts';
 import { db, listTasks, pendingApprovals } from './db.ts';
 import { projectGit } from './git.ts';
 import { findRepos, linkFolder, linkAll, setBypass, setEnvOn, setEnvAll, setBypassAll } from './folders.ts';
@@ -18,7 +18,8 @@ import { changes, merge, discard, folderChanges } from './review.ts';
 import { projectFolder } from './context.ts';
 import { leaveCheck, approveLeave } from './leave.ts';
 import { addToken, notify, pushConfigured, listNotices, removeNotice, clearNotices } from './push.ts';
-import { startQueued } from './agent.ts';
+import { startQueued, cancelWaiting } from './agent.ts';
+import { setMaxTasks } from './capacity.ts';
 import { autoStatus, setAutoSettings, setAutoRun } from './autorun.ts';
 import { recentPrompts, promptProjects, promptsOf } from './prompts.ts';
 import { chatPrefs, setChatPrefs, chatView, deleteChat, keepAsNote, listChats, say, setChatProject, noteSay, askNote } from './chat.ts';
@@ -106,6 +107,10 @@ export function makeServer(token: string) {
       if (req.method === 'POST' && url.pathname === '/api/away') {
         const b = await body(req); setAway(b.on === true, b.on === true ? 'turned on from the phone' : 'turned off from the phone');
         return send(res, 200, macStatus());
+      }
+      if (req.method === 'POST' && url.pathname === '/api/capacity') {   // tasks at once; null: as many as suit this Mac
+        try { setMaxTasks((await body(req)).max ?? null); } catch (e) { return send(res, 422, { error: (e as Error).message }); }
+        publishMac(); return send(res, 200, macStatus());
       }
       if (req.method === 'POST' && url.pathname === '/api/power') {   // sleep or shut down the Mac from the phone
         const what = String((await body(req)).what ?? '');
@@ -387,9 +392,9 @@ export function makeServer(token: string) {
       const tm = url.pathname.match(/^\/api\/tasks\/([0-9a-f]+)\/(changes|merge|discard|resume|stop|keep-waiting|start|autorun)$/);
       if (tm && req.method === 'GET' && tm[2] === 'changes') return send(res, 200, changes(tm[1]));
       if (tm && req.method === 'POST' && tm[2] === 'merge') return send(res, 200, { task: await merge(tm[1]) });
-      if (tm && req.method === 'POST' && tm[2] === 'discard') return send(res, 200, { task: await discard(tm[1]) });
+      if (tm && req.method === 'POST' && tm[2] === 'discard') return send(res, 200, { task: cancelWaiting(tm[1]) ?? await discard(tm[1]) });
       if (tm && req.method === 'POST' && tm[2] === 'resume') { const b = await body(req); learnFromMessage(String(b.message ?? '')); return send(res, 200, { task: resume(tm[1], b.message ? String(b.message) : 'continue') }); }
-      if (tm && req.method === 'POST' && tm[2] === 'start') return send(res, 200, { task: startQueued(tm[1], []) });
+      if (tm && req.method === 'POST' && tm[2] === 'start') return send(res, 200, { task: startQueued(tm[1], [], true) });
       if (tm && req.method === 'POST' && tm[2] === 'autorun') { const b = await body(req); return send(res, 200, { task: setAutoRun(tm[1], !!b.on, b.when === 'reset' ? 'reset' : 'leftover') }); }
       if (tm && req.method === 'POST' && tm[2] === 'stop') return send(res, 200, { ok: true, ...stop(tm[1]) });
       if (tm && req.method === 'POST' && tm[2] === 'keep-waiting') { keepWaiting(tm[1]); return send(res, 200, { ok: true }); }

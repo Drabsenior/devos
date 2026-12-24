@@ -22,14 +22,14 @@ const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…`
 export const withDay = (iso: string) => { const d = new Date(Date.parse(iso)); return `${d.toLocaleDateString('en-GB', { weekday: 'short' })} ${d.toLocaleDateString('en-CA')}`; };
 const hasTable = (t: string) => !!db.prepare("select 1 from sqlite_master where type = 'table' and name = ?").get(t);
 
-export type DueItem = { source: 'thread' | 'note' | 'activity'; id: string; project: string; title: string; what: string; due: string; days: number;
+export type DueItem = { kind?: 'reminder'; source: 'thread' | 'note' | 'activity'; id: string; project: string; title: string; what: string; due: string; days: number;
   sure: boolean; by: 'you' | 'found' | 'crm' };
 
 /** Everything not done that has a date, soonest (or latest) first. */
 export function dueItems(nowMs = Date.now()): DueItem[] {
   const out: DueItem[] = [];
   const mine = (r: any, source: 'thread' | 'note') => out.push({ source, id: r.id, project: r.project, title: r.title, what: r.due_text ?? '', due: r.due_at,
-    days: daysTo(r.due_at, nowMs), sure: r.due_by === 'you' || r.due_ok === 'yes', by: r.due_by === 'you' ? 'you' : 'found' });
+    days: daysTo(r.due_at, nowMs), ...(r.kind === 'reminder' ? { kind: 'reminder' as const } : {}), sure: r.due_by === 'you' || r.due_ok === 'yes', by: r.due_by === 'you' ? 'you' : 'found' });
   if (hasTable('threads')) for (const r of db.prepare("select * from threads where status in ('open', 'later') and due_at is not null").all()) mine(r, 'thread');
   for (const r of db.prepare("select * from ideas where status in ('idea', 'building', 'built') and merged_into is null and due_at is not null").all()) mine(r, 'note');
   if (hasTable('activities'))

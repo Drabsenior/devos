@@ -446,3 +446,8 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   chat reply or a build with come with 2 to 4 answer buttons. In Auto, "deploy it" uses the Mac's usual model. The guard
   now catches a push or deploy joined to another risky command, which "Don't ask" let through before.
   Tested: `go-ahead-test.ts` 15/15; `phone/test/choices_test.dart`. Not run on the real phone yet.
+- **A Reminders page** (asked 2026-12-24: "a separate reminder place where I can put those", not a project folder). Type
+  anything, give it a date if it has one, tick it when done; it comes back daily to monthly, with its own "Reminder"
+  notification. Under them, threads and notes due in the next two weeks. A reminder is stored as a note of kind
+  `reminder` with no project, and is left out of the Notes page and of what chats, the sorter, plans and the brief read
+  as notes (dates still show as due). Tested: `phone/test/reminders_test.dart`. Not run on the real phone yet.

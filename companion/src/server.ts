@@ -34,7 +34,7 @@ import { phoneModel } from './phonemodel.ts';
 import { devServers, startable, startDev, stopDev, devLog, openPreview, PREVIEW_PORTS } from './preview.ts';
 import { claudeInfo, setClaudeChoice } from './claude.ts';
 import { phoneLink, linkPhone, flutterProjects, phoneRun, runLog, startRun, reload, stopRun, setReloadOnSave, logForClaude } from './phonerun.ts';
-import { listIdeas, createIdea, updateIdea, ideaToTask, addIdeaProject, checkReminders, mergeIdea, addToIdea, deleteIdea, orderIdeas, GENERAL } from './ideas.ts';
+import { listIdeas, createIdea, updateIdea, ideaToTask, addIdeaProject, checkReminders, mergeIdea, addToIdea, deleteIdea, orderIdeas, GENERAL, REMINDER } from './ideas.ts';
 import { listPlans, scanPlans, mergePlan, dismissPlan, unmergePlan } from './plans.ts';
 import { dueView, answerDue } from './due.ts';
 import { openTerminal, listTerminals, closeTerminal, screenText, attachViewer } from './terminal.ts';
@@ -133,7 +133,8 @@ export function makeServer(token: string) {
       if (req.method === 'POST' && url.pathname === '/api/usage/notify') return send(res, 200, setNotifySettings(await body(req)));
       if (req.method === 'GET' && url.pathname === '/api/ideas') return send(res, 200, { ideas: listIdeas(), projects: projectsWithDescriptions() });
       if (req.method === 'POST' && url.pathname === '/api/ideas') { const b = await body(req);
-        return send(res, 200, { idea: createIdea({ project: String(b.project || GENERAL), text: String(b.text ?? ''), urgency: b.urgency ?? 'month' }) }); }
+        return send(res, 200, { idea: createIdea({ project: b.kind === REMINDER ? GENERAL : String(b.project || GENERAL), text: String(b.text ?? ''), urgency: b.urgency ?? 'month',
+          kind: b.kind === REMINDER ? REMINDER : null }) }); }
       if (req.method === 'POST' && url.pathname === '/api/ideas/check') return send(res, 200, { due: await checkReminders() });
       // Your priority lists: the order within one (top to bottom); and plans DevOS found to merge.
       if (req.method === 'POST' && url.pathname === '/api/ideas/order') { const b = await body(req); return send(res, 200, orderIdeas(b.priority, b.ids)); }

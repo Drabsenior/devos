@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'autorun_screen.dart';
 import 'compose.dart';
+import 'reminders_screen.dart';
 import 'ideas_screen.dart'
     show NotesScreen, NoteTile, ProjectsListScreen, noteRank, projectLabel, swipeNote, priorityIcons, openStatuses;
 import 'note_screen.dart' show showNote;
@@ -60,6 +61,7 @@ class HomeScreen extends StatelessWidget {
           asked.length +
           stuck.length +
           dueNotes.length +
+          (store.remindersDue > 0 ? 1 : 0) +
           (decide > 0 ? 1 : 0) +
           (store.voicePending > 0 ? 1 : 0);
 
@@ -236,6 +238,13 @@ class HomeScreen extends StatelessWidget {
                         '$decide note${decide == 1 ? '' : 's'} waiting for your decision',
                     sub: 'Notes',
                     onTap: () => go(NotesScreen(store: store)),
+                  ),
+                if (store.remindersDue > 0)
+                  _DueCard(
+                    icon: Icons.notifications_active_outlined,
+                    title: '${store.remindersDue} reminder${store.remindersDue == 1 ? '' : 's'} to look at',
+                    sub: 'Reminders',
+                    onTap: () => go(RemindersScreen(store: store)),
                   ),
                 // Reminders that went off: the first few, the rest behind Show more. What waits for an answer is never folded.
                 for (final i in open ? dueNotes : dueNotes.take(FoldedSection.first))
@@ -813,6 +822,13 @@ class AppMenu extends StatelessWidget {
           'Ideas and plans, by project',
           () => go(NotesScreen(store: store)),
           badge: store.ideasDue + store.inboxWaiting,
+        ),
+        item(
+          Icons.checklist,
+          'Reminders',
+          'Things to not forget',
+          () => go(RemindersScreen(store: store)),
+          badge: store.remindersDue,
         ),
         item(
           Icons.inbox_outlined,

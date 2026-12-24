@@ -9,6 +9,7 @@ import 'activities_screen.dart';
 import 'autorun_screen.dart';
 import 'compose.dart';
 import 'due_screen.dart' show DueScreen;
+import 'reminders_screen.dart';
 import 'home.dart';
 import 'ideas_screen.dart';
 import 'notices.dart';
@@ -37,6 +38,7 @@ final _sections = <_Section>[
   _Section(Icons.dashboard_outlined, 'Overview', (s) => HomeScreen(store: s), split: false),
   _Section(Icons.account_tree_outlined, 'Threads', (s) => ThreadsScreen(store: s), empty: 'Pick a thread to see where it stands'),
   _Section(Icons.notes, 'Notes', (s) => NotesScreen(store: s), empty: 'Pick a note'),
+  _Section(Icons.checklist, 'Reminders', (s) => RemindersScreen(store: s), split: false),
   _Section(Icons.alarm, 'Due', (s) => DueScreen(store: s), empty: 'Pick something due'),
   _Section(Icons.inbox_outlined, 'Activities', (s) => ActivitiesScreen(store: s), empty: 'Pick an activity'),
   _Section(Icons.history, 'Claude sessions', (s) => PromptsScreen(store: s), empty: 'Pick a session or a project'),

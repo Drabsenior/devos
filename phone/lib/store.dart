@@ -61,6 +61,14 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   List<Json> projectDetails = [];
   /// Ideas by id (milestone 6): every project's ideas, with urgency, status and reminders.
   final Map<String, Json> ideas = {};
+  /// Reminders: kept like notes on the Mac, shown only on their own page (never among the notes).
+  final Map<String, Json> reminders = {};
+  void _putIdea(Json i) {
+    final mine = i['kind'] == 'reminder', id = i['id'] as String;
+    (mine ? reminders : ideas)[id] = i;
+    (mine ? ideas : reminders).remove(id);
+  }
+  int get remindersDue => reminders.values.where((i) => i['due'] == true).length;
   /// The thought inbox (milestone 3): what you jotted, and where the router suggests it goes.
   final Map<String, Json> inbox = {};
   /// Claude plan usage and what DevOS spent (milestone 4).
@@ -511,10 +519,11 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
           background[taskId!] = b;
         }
       case 'idea':
-        ideas[(data as Json)['id'] as String] = data;
+        _putIdea(data as Json);
         _dueSoon();
       case 'idea_removed':
         ideas.remove((data as Json)['id']);
+        reminders.remove(data['id']);
         _dueSoon();
       case 'due':
         _dueSoon();
@@ -1092,32 +1101,39 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     final r = await http.get(Uri.parse('${pairing!.base}/api/ideas'), headers: _headers).timeout(const Duration(seconds: 15));
     if (r.statusCode != 200) return;
     final j = jsonDecode(r.body) as Json;
-    ideas
-      ..clear()
-      ..addEntries((j['ideas'] as List).map((i) => MapEntry((i as Json)['id'] as String, i)));
+    ideas.clear();
+    reminders.clear();
+    for (final i in j['ideas'] as List) {
+      _putIdea(i as Json);
+    }
     projectDetails = List<Json>.from(j['projects'] as List);
     notifyListeners();
   }
 
   Json _upsertIdea(Json j) {
     final i = j['idea'] as Json;
-    ideas[i['id'] as String] = i;
+    _putIdea(i);
     notifyListeners();
     return i;
   }
 
   Future<Json> addIdea(String project, String text, String urgency) async =>
       _upsertIdea(await _post('/api/ideas', {'project': project, 'text': text, 'urgency': urgency}));
+  /// `urgency`: how often it comes back (today: daily, week: every 2 days, month: weekly, someday: monthly).
+  Future<void> addReminder(String text, {String urgency = 'week', String? due}) async {
+    final i = _upsertIdea(await _post('/api/ideas', {'kind': 'reminder', 'text': text, 'urgency': urgency}));
+    if (due != null) await updateIdea(i['id'] as String, {'due_at': due});
+  }
   /// `changes`: any of urgency, status, project, title, text, snooze_days.
   Future<Json> updateIdea(String id, Json changes) async => _upsertIdea(await _post('/api/ideas/$id', changes));
   /// Delete a note for good (and its conversation). Gone here at once; put back if the Mac refuses.
   Future<void> deleteIdea(String id) async {
-    final old = ideas.remove(id);
+    final old = ideas.remove(id) ?? reminders.remove(id);
     notifyListeners();
     try {
       await _post('/api/ideas/$id/delete');
     } catch (e) {
-      if (old != null) ideas[id] = old;
+      if (old != null) _putIdea(old);
       notifyListeners();
       rethrow;
     }

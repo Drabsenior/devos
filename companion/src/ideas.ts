@@ -40,7 +40,10 @@ export const dueDate = (d: unknown) => { const s = String(d ?? '').trim(); if (!
   const ms = Date.parse(`${s}T12:00:00`); return Number.isFinite(ms) && Math.abs(ms - Date.now()) < 730 * 86_400_000 ? s : null; };
 export const GENERAL = 'general';   // notes about no particular project
 /** What a note is, as DevOS reads it (2026-12-14): shown on the note, and tasks and fixes wait under "Ready to start". */
-export const KINDS = ['brainstorm', 'idea', 'plan', 'task', 'fix', 'question'];
+export const KINDS = ['brainstorm', 'idea', 'plan', 'task', 'fix', 'question', 'reminder'];
+/** A reminder (asked 2026-12-24: "a separate reminder place"): kept with the notes' reminding and dates, but it belongs to no
+ *  project and shows on its own page, not among the notes or in what chats and plans read. */
+export const REMINDER = 'reminder';
 export const PRIORITY = ['today', 'next', 'planning'] as const;
 type Priority = typeof PRIORITY[number];
 /** Marking a note for a list also sets how often it comes back: today daily, next every couple of days, planning weekly. */
@@ -172,7 +175,7 @@ export function appendToIdea(id: string, text: string, urgency: unknown) {
     remind_at: OPEN.includes(i.status) ? at(nextReminder(keep, Date.now(), true)) : i.remind_at });
 }
 
-export function updateIdea(id: string, b: { urgency?: unknown; status?: unknown; project?: unknown; title?: unknown; text?: unknown; snooze_days?: unknown; keep_separate?: unknown; remind_at?: unknown; priority?: unknown; due_at?: unknown }) {
+export function updateIdea(id: string, b: { urgency?: unknown; status?: unknown; project?: unknown; title?: unknown; text?: unknown; snooze_days?: unknown; keep_separate?: unknown; remind_at?: unknown; priority?: unknown; due_at?: unknown; kind?: unknown }) {
   const i = getRow(id); if (!i) throw new Error('no such note');
   const f: Partial<Idea> = {};
   if (b.priority !== undefined) {
@@ -182,6 +185,10 @@ export function updateIdea(id: string, b: { urgency?: unknown; status?: unknown;
     // To the bottom of its new list (their order stands; they drag it up).
     if (p !== i.priority) f.priority_rank = p ? ((db.prepare('select max(priority_rank) r from ideas where priority = ?').get(p) as { r: number | null }).r ?? 0) + 1 : null;
     if (p && b.urgency === undefined && !(b.remind_at !== undefined && b.remind_at !== null)) b.urgency = PRIORITY_URGENCY[p];
+  }
+  if (b.kind === REMINDER && i.kind !== REMINDER) {   // a note made a reminder: out of its project and its lists
+    if (!allProjects().includes(GENERAL)) addIdeaProject(GENERAL, 'Notes about no particular project');
+    Object.assign(f, { kind: REMINDER, project: GENERAL, priority: null, priority_at: null, priority_rank: null, similar_to: null });
   }
   if (b.keep_separate) f.similar_to = null;
   if (b.urgency !== undefined) { f.urgency = checkUrgency(b.urgency); f.urgency_by = 'you'; }
@@ -209,7 +216,7 @@ export function updateIdea(id: string, b: { urgency?: unknown; status?: unknown;
   else if (b.snooze_days !== undefined) { f.remind_at = at(outOfQuiet(Date.now() + Math.max(1, Math.min(90, Number(b.snooze_days) || 1)) * D)); f.remind_by = null; }
   else if (urgency && (f.urgency || !OPEN.includes(i.status) || !i.remind_at)) { f.remind_at = at(nextReminder(urgency, Date.now(), true)); f.remind_by = null; }
   const v = save(id, f);
-  if (f.project && f.project !== i.project) moved(i, f.project);
+  if (f.project && f.project !== i.project && f.kind !== REMINDER) moved(i, f.project);
   return v;
 }
 
@@ -289,8 +296,11 @@ export async function checkReminders(nowMs = Date.now()) {
   for (const i of due) save(i.id, { reminded_at: at(nowMs), reminders: i.reminders + 1,
     remind_at: i.urgency ? at(nextReminder(i.urgency, nowMs, false)) : null, remind_by: null }, false);
   const line = (i: Idea) => `${i.project === GENERAL ? '' : `${i.project}: `}${i.title}${i.status === 'built' ? ' (built, not deployed)' : ''}`;
-  const body = due.length === 1 ? line(due[0]) : `${due.length} ideas: ${due.map(line).join('; ')}`;
-  await notify(due.length === 1 ? 'A note to look at' : 'Notes to look at', body.slice(0, 230), { screen: 'ideas' }, 'ideas', true).catch(() => 0);
+  for (const [mine, one, many, screen] of [[true, 'Reminder', 'Reminders', 'reminders'], [false, 'A note to look at', 'Notes to look at', 'ideas']] as const) {
+    const of = due.filter(i => (i.kind === REMINDER) === mine); if (!of.length) continue;
+    const body = of.length === 1 ? line(of[0]) : `${of.length} ${mine ? 'reminders' : 'ideas'}: ${of.map(line).join('; ')}`;
+    await notify(of.length === 1 ? one : many, body.slice(0, 230), { screen }, screen, true).catch(() => 0);
+  }
   return due.map(i => i.id);
 }
 

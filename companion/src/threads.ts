@@ -485,7 +485,7 @@ export function briefContext(sinceIso: string) {
   const open = openAll.filter(t => !isStale(t)).slice(0, 150), stale = openAll.filter(isStale);
   const later = db.prepare(`select * from threads where status = 'later' and ${OPEN} order by last_at desc limit 60`).all(now()) as Thread[];
   const notes = db.prepare(`select project, title, status, urgency, created_at from ideas where status in ('idea', 'building', 'built') and merged_into is null
-    and priority is null order by created_at desc limit 30`).all() as any[];
+    and priority is null and coalesce(kind, '') != 'reminder' order by created_at desc limit 30`).all() as any[];
   // Their own priority lists (set by hand on the phone), in their order.
   const listed = db.prepare(`select project, title, status, kind, priority, priority_at from ideas where status in ('idea', 'building', 'built') and merged_into is null
     and priority is not null order by case priority when 'today' then 0 when 'next' then 1 else 2 end, priority_rank`).all() as any[];

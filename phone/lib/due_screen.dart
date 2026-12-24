@@ -5,6 +5,7 @@ import 'busy.dart';
 import 'ideas_screen.dart' show projectLabel;
 import 'inbox_screen.dart' show showError;
 import 'note_screen.dart' show showNote;
+import 'reminders_screen.dart' show RemindersScreen;
 import 'store.dart';
 import 'threads_screen.dart' show showThread;
 
@@ -69,6 +70,8 @@ Future<void> openDue(BuildContext context, Store store, Json i) async {
       } catch (e) {
         if (context.mounted) showError(context, e);
       }
+    case 'note' when i['kind'] == 'reminder':
+      Navigator.push(context, MaterialPageRoute(builder: (_) => RemindersScreen(store: store)));
     case 'note':
       showNote(context, store, i['id'] as String);
     default:
@@ -121,7 +124,7 @@ class DueRow extends StatelessWidget {
         title: Text(what.isNotEmpty ? what : '${item['title']}', maxLines: 2, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodyLarge),
         subtitle: Text(
           [
-            projectLabel(item['project']),
+            item['kind'] == 'reminder' ? 'Reminder' : projectLabel(item['project']),
             if (what.isNotEmpty) '${item['title']}',
             '${dueDay(item['due'] as String?)}${sure ? '' : ' (found in your words)'}',
           ].join(' · '),

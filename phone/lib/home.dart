@@ -469,7 +469,7 @@ class HomeScreen extends StatelessWidget {
         (
           '${s['last_at']}',
           row(s['where'] == 'Editor' ? Icons.code : Icons.terminal, '${s['title'] ?? 'Claude Code session'}',
-              '${projectLabel(s['project'])} · closed · ${s['where']} · ${ago(s['last_at'] as String?)}',
+              'closed ${ago(s['last_at'] as String?)} · ${projectLabel(s['project'])}',   // the time first: a long project name cut it off
               () => go(LiveSessionScreen(store: store, id: s['id'] as String, title: s['title'] as String?)))
         ),
       for (final i in store.ideas.values.where((i) => i['chat_id'] != null && !talksInActive.contains(i['id'])))

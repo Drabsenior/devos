@@ -20,7 +20,7 @@ void main() {
     await t.pump();
     expect(find.text('Recent'), findsOneWidget);
     expect(find.text('Fix the footer'), findsOneWidget);
-    expect(find.textContaining('closed · Terminal · 3 min ago'), findsOneWidget);
+    expect(find.textContaining('closed 3 min ago · shop'), findsOneWidget);
     expect(find.text('Seat map'), findsOneWidget);
   });
 }

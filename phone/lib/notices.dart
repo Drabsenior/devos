@@ -23,7 +23,7 @@ import 'reminders_screen.dart';
 void openNotice(NavigatorState nav, Store store, Json data) {
   if (store.pairing == null) return;
   final Widget? page = switch (data['screen']) {
-    'ideas' => NotesScreen(store: store),
+    'ideas' => NotesScreen(store: store, when: 'any'), // a due note may be older than today
     'brief' => data['chat_id'] is String ? BriefScreen(store: store, chatId: data['chat_id'] as String) : ThreadsScreen(store: store),
     'work' || 'threads' => ThreadsScreen(store: store),
     'due' => DueScreen(store: store),

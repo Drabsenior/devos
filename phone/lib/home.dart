@@ -284,7 +284,7 @@ class HomeScreen extends StatelessWidget {
                         Icon(priorityIcons['today'], size: 18, color: theme.colorScheme.primary),
                         const SizedBox(width: 8),
                         Expanded(child: Text('Your list for today', style: theme.textTheme.titleSmall)),
-                        TextButton(onPressed: () => go(NotesScreen(store: store)), child: const Text('Priorities')),
+                        TextButton(onPressed: () => go(NotesScreen(store: store, when: 'any')), child: const Text('Priorities')),
                       ]),
                       for (final (n, i) in todayNotes.take(5).indexed)
                         NoteTile(store: store, idea: i, showProject: true, number: n + 1, swipe: false, trailing: const SizedBox.shrink()),
@@ -426,7 +426,7 @@ class HomeScreen extends StatelessWidget {
         ],
         readyTotal: ready.length,
         onAllTasks: shown < total ? () => go(TasksScreen(store: store)) : null,
-        onAllReady: () => go(NotesScreen(store: store)),
+        onAllReady: () => go(NotesScreen(store: store, when: 'any')),
       ),
     ];
   }

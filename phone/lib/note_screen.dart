@@ -15,7 +15,7 @@ import 'store.dart';
 import 'threads_screen.dart' show showThread;
 import 'project_picker.dart';
 import 'scroll_down.dart';
-import 'run_status.dart' show ClaudeChip;
+import 'run_status.dart' show ClaudeChip, StopControl;
 
 /// Open a note: its words, its reminder, where it stands, and its conversation with Claude.
 void showNote(BuildContext context, Store store, String ideaId) =>
@@ -695,9 +695,11 @@ String _looked(Json m) {
 
 /// One message of a conversation; Claude's finished replies can be added to the note.
 class ChatBubble extends StatelessWidget {
-  const ChatBubble({super.key, required this.m, this.onKeep});
+  const ChatBubble({super.key, required this.m, this.store, this.onKeep});
   final Json m;
   final Future<void> Function(String id)? onKeep;
+  /// With it, a reply being written has a Stop button.
+  final Store? store;
 
   @override
   Widget build(BuildContext context) {
@@ -740,6 +742,8 @@ class ChatBubble extends StatelessWidget {
                 if (u != null) launchUrl(u, mode: LaunchMode.externalApplication);
               },
             ),
+          if (!you && writing && store != null)
+            StopControl(store: store!, taskId: Store.replyKey('${m['chat_id']}', '${m['id']}'), compact: true),
           if (!you && m['status'] == 'done' && (_looked(m).isNotEmpty || '${m['engine'] ?? ''}'.isNotEmpty))
             Padding(
               padding: const EdgeInsets.only(top: 8),

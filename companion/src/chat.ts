@@ -57,7 +57,7 @@ export function chatView(cid: string) {
 }
 
 export function deleteChat(cid: string) {
-  for (const w of holding.get(cid) ?? []) w.end();
+  stopReply(cid);
   db.prepare('delete from chat_messages where chat_id = ?').run(cid); db.prepare('delete from chats where id = ?').run(cid);
   emit(null, 'chat_deleted', { id: cid });
 }
@@ -204,7 +204,7 @@ ${known.text}` : ''}`;
 const canBuild = (note: ReturnType<typeof getIdea>, act: ReturnType<typeof getActivity>) => !!act || !!note?.has_code;
 /** No Ask/Build switch (asked 2026-12-23: "if I tell it to build it should build, if I ask a question it should answer"):
  *  Claude tells which from their words and starts the build itself, the way the box's Build did (session.ts). */
-function chatTools(owner: { kind: 'note' | 'activity'; id: string } | null, save: Parameters<typeof optionsTool>[0], undecided: () => boolean) {
+function chatTools(owner: { kind: 'note' | 'activity'; id: string } | null, save: Parameters<typeof optionsTool>[0], undecided: () => boolean, stopped: () => boolean) {
   if (!owner) return createSdkMcpServer({ name: 'devos', version: '1.0.0', tools: [optionsTool(save)] });
   const { kind, id } = owner;
   return createSdkMcpServer({ name: 'devos', version: '1.0.0', tools: [
@@ -216,6 +216,7 @@ function chatTools(owner: { kind: 'note' | 'activity'; id: string } | null, save
         if (undecided()) return { content: [{ type: 'text' as const, text: 'Not started: in the same message you offered them a choice, so they have not told you to build yet. Write your reply and wait. (If they did tell you to build it, call start_build again by itself.)' }], isError: true };
         try {
           const { sessionBuild } = await import('./session.ts');
+          if (stopped()) return { content: [{ type: 'text' as const, text: 'Not started: they pressed Stop.' }], isError: true };
           const r = sessionBuild(kind, id, a.instructions);
           const said = r.how === 'started' ? 'Build started; it shows in this conversation.' : r.how === 'sent' ? 'Sent to the build: it goes on from where it stopped.'
             : 'The build is still working: it gets this the moment it finishes.';
@@ -303,6 +304,12 @@ export function say(cid: string | null, text: string, project: string | null = n
   const ideaOf = getChat(cid)!.idea_id; if (ideaOf && getIdea(ideaOf)) touchIdea(ideaOf);
   emit(null, 'chat', { chat: getChat(cid), message: you });
   emit(null, 'chat', { chat: getChat(cid), message: reply });
+  // Stop can come before anything is under way (git is read first): answer() then finds nothing left to do.
+  writing.set(reply.id, { chat: cid, stop: () => {
+    writing.delete(reply.id);
+    update(reply.id, { text: STOPPED, status: 'done' });
+    emit(null, 'chat', { chat: getChat(cid), message: db.prepare('select * from chat_messages where id = ?').get(reply.id) });
+  } });
   void withGit(c.project, messages(cid).filter(m => m.role === 'you').slice(-4).map(m => m.text), () => answer(c, reply, code));
   return { chat: getChat(cid)!, messages: [you, reply] };
 }
@@ -397,11 +404,25 @@ const hostOf = (url: unknown) => { try { return new URL(String(url)).host; } cat
 /** The cards a chat waits on (asks.ts), and how to end the wait. */
 type Held = { ask: string; end: () => void };
 const holding = new Map<string, Set<Held>>();
+/** The replies being written now, by message id, and how to stop each. */
+const writing = new Map<string, { chat: string; stop: () => void }>();
+const STOPPED = '> Stopped.';
+
+/** The phone's Stop (ADR 0020): the reply ends here with what it has written, its process and any card it waits on go
+ *  with it, and nothing it did is undone. It counts as said, so the next message can redirect it. `mid` names the reply,
+ *  so a Stop that arrives late (sent again after a dropped connection) can't end a newer one. */
+export function stopReply(cid: string, mid: string | null = null) {
+  const c = getChat(cid); if (!c) throw new Error('no such chat');
+  for (const [rid, w] of writing) if (w.chat === cid && (!mid || rid === mid)) w.stop();
+  const message = mid ? db.prepare('select * from chat_messages where id = ? and chat_id = ?').get(mid, cid) as Msg | undefined : undefined;
+  return { state: 'stopped', chat: c, ...(message ? { message } : {}) };
+}
 /** Nothing but a yes: "Yes, deploy it", "ok go ahead". Not "ok but change the footer first". */
 const JUST_YES = /^\W*(yes|yeah|yep|yup|ok|okay|sure|go ahead|go for it|do it|please do|approved?|confirm(ed)?|(run|push|deploy|publish|ship) it|deploy|push)([\s,.!]+(yes|please|go ahead|go for it|do it|(run|push|deploy|publish|ship)( it)?( now)?|now|thanks|thank you))*\W*$/i;
 export const isJustYes = (text: string) => JUST_YES.test(text);
 
 async function answer(c: Chat, reply: Msg, code = false) {
+  const turn = writing.get(reply.id); if (!turn) return;   // stopped before it began
   // The sandbox copy, or the real folder the developer linked to this project; with neither, no folder of its own.
   // An activity with a build not merged yet: the chat reads the build's own copy (its branch), so "is it built? tested?"
   // is answered from the changes, not from the main folder that doesn't have them yet (2026-12-17).
@@ -421,18 +442,32 @@ async function answer(c: Chat, reply: Msg, code = false) {
   const underWay = root ? '(DevOS: this conversation is under way. No start-of-conversation reminders or checklists in this reply.)\n\n' : '';
   const prompt = transcript ? `The chat so far:\n\n${transcript}\n\n${underWay}Developer: ${last.text}` : last.text;
   let text = ''; let lastSent = 0;
-  let over = false, q: ReturnType<typeof query> | null = null;   // over: they said something else instead of tapping a card
+  let over = false, q: ReturnType<typeof query> | null = null;   // over: ended by them (Stop, or something else said at a card)
+  const cut = new AbortController(), asks = new Map<string, string>();   // asks: its cards still waiting, and what each would do
   const taps: string[] = [], words = beforeOptions(); let options: string | null = null;   // what they tapped; the reply's buttons
   const push = (force = false) => {   // a few updates a second is plenty for the phone
-    if (!force && Date.now() - lastSent < 250) return;
+    if (over || (!force && Date.now() - lastSent < 250)) return;
     lastSent = Date.now(); flash('chat_delta', { chat_id: c.id, id: reply.id, text, doing });
   };
   const finish = () => {
+    writing.delete(reply.id);
     push(true);
     emit(null, 'chat', { chat: getChat(c.id), message: db.prepare('select * from chat_messages where id = ?').get(reply.id) });
     const ideaOf = getChat(c.id)?.idea_id; const idea = ideaOf ? getIdea(ideaOf) : undefined;
     if (idea) emit(null, 'idea', idea);   // its reply count changed
   };
+  const end = (note = '') => {
+    if (over) return;
+    over = true;
+    const notRun = [...asks.values()].map(what => `> Not run: ${what}`);
+    for (const h of holding.get(c.id) ?? []) if (asks.has(h.ask)) holding.get(c.id)!.delete(h);
+    if (!holding.get(c.id)?.size) holding.delete(c.id);
+    for (const ask of asks.keys()) dropAsk(ask);
+    cut.abort(); q?.close();
+    update(reply.id, { text: [...taps, text.trim(), ...notRun, note].filter(Boolean).join('\n\n'), status: 'done', looked: looked.size ? JSON.stringify([...looked].slice(0, 30)) : null });
+    finish();
+  };
+  turn.stop = () => end(root ? `${STOPPED} Nothing already changed or run was undone.` : STOPPED);
   try {
     let res: any = null;
     // The project's memory notes (the Mac's Claude Code memory for this project) may be read in a quick chat too.
@@ -443,20 +478,17 @@ async function answer(c: Chat, reply: Msg, code = false) {
     // does anything Claude Code itself would stop to ask about. The answer goes on from there, in the same session.
     const pushHook = async (input: any) => OUTWARD.has(danger(String(input.tool_input?.command ?? '')) ?? '') ? guardFor(false)(input) : {};
     const hold = async (tool: string, input: Record<string, unknown>, o: { signal: AbortSignal; suggestions?: unknown; decisionReason?: string }) => {
+      if (over) return { behavior: 'deny' as const, message: 'The reply was stopped.', interrupt: true };
       const action = tool === 'Bash' ? outwardAction(String(input.command ?? '')) : null;
       const what = String(input.description ?? '').trim() || describe(tool, input, root).replace(/^Run: /, '').slice(0, 120);
       const { id: ask, answered } = queueAsk({ chat_id: c.id }, tool, input, root, { signal: o.signal, suggestions: o.suggestions,
         reason: o.decisionReason?.startsWith('DevOS guard') ? o.decisionReason : null });
-      const h: Held = { ask, end: () => {
-        over = true; for (const x of holding.get(c.id) ?? []) dropAsk(x.ask);
-        holding.delete(c.id); q?.close();
-        update(reply.id, { text: [...taps, text.trim(), `> Not run: ${what}`].filter(Boolean).join('\n\n'), status: 'done', looked: looked.size ? JSON.stringify([...looked].slice(0, 30)) : null });
-        finish();
-      } };
+      const h: Held = { ask, end: () => end() };
+      asks.set(ask, what);
       holding.set(c.id, (holding.get(c.id) ?? new Set()).add(h));
       doing = `Waiting for your tap: ${action ?? 'Allow'}`; push(true);
       const r = await answered;
-      holding.get(c.id)?.delete(h); if (!holding.get(c.id)?.size) holding.delete(c.id);
+      asks.delete(ask); holding.get(c.id)?.delete(h); if (!holding.get(c.id)?.size) holding.delete(c.id);
       if (!over) { taps.push(r.behavior === 'allow' ? `> ✓ ${action ?? 'Allowed'}: ${what}` : `> ✗ Not now: ${what}`); doing = r.behavior === 'allow' ? `Running: ${what}` : ''; push(true); }
       return r;
     };
@@ -476,15 +508,17 @@ async function answer(c: Chat, reply: Msg, code = false) {
     // The morning brief's chat (threads.ts): Claude with the developer's list, and tools to act on it; never Gemini.
     const brief = !root && isBriefChat(c.id);
     const owner = c.activity_id ? { kind: 'activity' as const, id: c.activity_id } : c.idea_id && getIdea(c.idea_id)?.has_code ? { kind: 'note' as const, id: c.idea_id } : null;
-    const mcpServers = { devos: chatTools(brief ? null : owner, o => { options = JSON.stringify(o); }, words.askedWhileBuilding) };
+    const mcpServers = { devos: chatTools(brief ? null : owner, o => { options = JSON.stringify(o); }, words.askedWhileBuilding, () => over) };
     if (!root && !brief && !owner && engine() === 'gemini') {
       try {
         const g = await geminiAnswer(system(c.project, c.idea_id, null, true), past, last,
-          t => { text = t; push(); }, d => { doing = d; push(true); });
+          t => { if (!over) text = t; push(); }, d => { doing = d; push(true); }, cut.signal);
+        if (over) return;
         text = g.text;
         update(reply.id, { text, status: 'done', cost_usd: null, engine: 'gemini', looked: g.sources.length ? JSON.stringify(g.sources.map(s => `web: ${s}`)) : null } as any);
         return finish();
       } catch (e) {
+        if (over) return;
         text = ''; by = 'claude (Gemini was busy)';
         doing = 'Gemini is busy right now; Claude is answering'; push(true);
         console.log(`[chat] Gemini failed, Claude answers: ${(e as Error).message.slice(0, 160)}`);
@@ -560,7 +594,7 @@ async function answer(c: Chat, reply: Msg, code = false) {
 }
 
 /** Gemini, streamed, with Google Search: the chat history as turns, the same instructions as Claude gets. */
-async function geminiAnswer(sys: string, past: Msg[], last: Msg, onText: (t: string) => void, onDoing: (d: string) => void) {
+async function geminiAnswer(sys: string, past: Msg[], last: Msg, onText: (t: string) => void, onDoing: (d: string) => void, stop: AbortSignal) {
   const key = geminiKey(); if (!key) throw new Error('No Gemini key on the Mac yet');
   const contents = [...past, last].map(m => ({ role: m.role === 'you' ? 'user' : 'model', parts: [{ text: m.text }] }));
   // Google Search through Gemini has its own quota: on the developer's key it answered 429 "quota exceeded" while plain
@@ -574,7 +608,7 @@ async function geminiAnswer(sys: string, past: Msg[], last: Msg, onText: (t: str
     try {
       r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_CHAT}:streamGenerateContent?alt=sse`, {
         method: 'POST', headers: { 'x-goog-api-key': key, 'content-type': 'application/json' }, body: make(),
-        signal: AbortSignal.any([ctl.signal, AbortSignal.timeout(90_000)]) });
+        signal: AbortSignal.any([ctl.signal, stop, AbortSignal.timeout(90_000)]) });
     } finally { clearTimeout(slow); }
     if (r.status === 429 && search) {
       search = false; setSetting('gemini_search_off_until', new Date(Date.now() + 86_400_000).toISOString());

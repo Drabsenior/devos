@@ -525,7 +525,7 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
               padding: const EdgeInsets.symmetric(horizontal: 12),
               child: Align(
                 alignment: Alignment.centerLeft,
-                child: OptionButtons(key: ValueKey('options-$taskId-${store.log[taskId]?.length}'), options: buildOptions(store, taskId), onPick: (s) => store.resume(taskId, s)),
+                child: OptionButtons(key: ValueKey('options-$taskId'), options: buildOptions(store, taskId), onSend: (s) => store.resume(taskId, s)),
               ),
             ),
         ];

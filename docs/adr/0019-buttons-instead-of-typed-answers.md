@@ -1,7 +1,7 @@
 # ADR 0019: Buttons instead of typed answers
 
 ## Status
-Proposed (2026-12-23). Replaces point 3 of ADR 0018 for chats (the yes in the next message).
+Proposed (2026-12-23). Replaces point 3 of ADR 0018 for chats (the yes in the next message). "A tap sends that answer" (point 3) is replaced by ADR 0020.
 
 ## Context
 Asked by voice on 2026-12-23: a deploy should ask first, but with "a button like deploy … instead of typing out everything", and "not just here, … across the platform".

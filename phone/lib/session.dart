@@ -14,7 +14,7 @@ import 'store.dart';
 const _working = ['running', 'waiting_approval', 'queued', 'paused_offline'];
 
 /// The timeline's widgets, to put in the page's list: messages and build blocks in the order they happened.
-/// [onSay] sends a message to the chat: what a tap on one of a reply's buttons does.
+/// [onSay] sends a message to the chat: what Send under a reply's buttons does.
 List<Widget> sessionTimeline(BuildContext context, Store store,
     {String? chatId, String? taskId, Future<void> Function(String id)? onKeep, Future<void> Function(String text)? onSay}) {
   final msgs = chatId == null ? const <Json>[] : (store.chatMessages[chatId] ?? const <Json>[]);
@@ -43,7 +43,7 @@ List<Widget> sessionTimeline(BuildContext context, Store store,
   for (final (i, (_, kind, x)) in items.indexed) {
     if (kind == 'msg') {
       flush();
-      out.add(ChatBubble(m: x, onKeep: onKeep));
+      out.add(ChatBubble(m: x, store: store, onKeep: onKeep));
     } else if (kind == 'start') {
       flush();
       out.add(_YouToBuild(text: 'Build started', small: true));
@@ -71,9 +71,9 @@ List<Widget> sessionTimeline(BuildContext context, Store store,
   // The answers to the question at the very end: the chat's last reply, or the build when it was the last to speak.
   final newest = items.where((x) => x.$2 != 'start').lastOrNull;
   if (newest?.$2 == 'msg' && onSay != null && replyOptions(newest!.$3).isNotEmpty) {
-    out.add(OptionButtons(key: ValueKey('options-${newest.$3['id']}'), options: replyOptions(newest.$3), onPick: onSay));
+    out.add(OptionButtons(key: ValueKey('options-${newest.$3['id']}'), options: replyOptions(newest.$3), onSend: onSay));
   } else if (newest?.$2 == 'ev' && buildOptions(store, taskId).isNotEmpty) {
-    out.add(OptionButtons(key: ValueKey('options-$taskId-${log.length}'), options: buildOptions(store, taskId), onPick: (s) => store.resume(taskId!, s)));
+    out.add(OptionButtons(key: ValueKey('options-$taskId'), options: buildOptions(store, taskId), onSend: (s) => store.resume(taskId!, s)));
   }
   return out;
 }

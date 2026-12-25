@@ -21,7 +21,7 @@ import { addToken, notify, pushConfigured, listNotices, removeNotice, clearNotic
 import { startQueued } from './agent.ts';
 import { autoStatus, setAutoSettings, setAutoRun } from './autorun.ts';
 import { recentPrompts, promptProjects, promptsOf } from './prompts.ts';
-import { chatPrefs, setChatPrefs, chatView, deleteChat, keepAsNote, listChats, say, setChatProject, noteSay, askNote } from './chat.ts';
+import { chatPrefs, setChatPrefs, chatView, deleteChat, keepAsNote, listChats, say, setChatProject, noteSay, askNote, stopReply } from './chat.ts';
 import { addVoiceMemo, transcribe, geminiKey, speechToText } from './voice.ts';
 import { forgetFix, learn, learnFromEdit, learnFromMessage, listFixes, spokenNames } from './heard.ts';
 import { startLive, addPcm, endLive } from './voicelive.ts';
@@ -181,7 +181,7 @@ export function makeServer(token: string) {
         if (req.method === 'GET') return send(res, 200, chatPrefs(url.searchParams.get('project')));
         if (req.method === 'POST') return send(res, 200, setChatPrefs(await body(req)));
       }
-      const cm = url.pathname.match(/^\/api\/chats(?:\/([0-9a-f]{8}))?(?:\/(say|voice|keep|project|delete))?$/);
+      const cm = url.pathname.match(/^\/api\/chats(?:\/([0-9a-f]{8}))?(?:\/(say|voice|keep|project|delete|stop))?$/);
       if (cm) {
         const [, cid, op] = cm;
         if (req.method === 'GET' && !cid) return send(res, 200, { chats: listChats() });
@@ -196,6 +196,7 @@ export function makeServer(token: string) {
         }
         if (req.method === 'POST' && cid && op === 'keep') return send(res, 200, await keepAsNote(cid, (await body(req)).message_id ?? null));
         if (req.method === 'POST' && cid && op === 'project') return send(res, 200, { chat: setChatProject(cid, (await body(req)).project ?? null) });
+        if (req.method === 'POST' && cid && op === 'stop') return send(res, 200, stopReply(cid, (await body(req)).message_id ?? null));
         if (req.method === 'POST' && cid && op === 'delete') { deleteChat(cid); return send(res, 200, { ok: true }); }
       }
       // Claude Code sessions running on the Mac now, and one session's activity (read-only).

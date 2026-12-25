@@ -416,9 +416,17 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     await _sendStop(taskId);
   }
 
+  /// How a chat reply's Stop is kept beside the builds' (a task's id has no slash): the same button, the same wait for
+  /// the Mac if the connection is down.
+  static String replyKey(String chatId, String messageId) => '$chatId/$messageId';
+
   Future<void> _sendStop(String id) async {
     try {
-      final j = await _post('/api/tasks/$id/stop');
+      final slash = id.indexOf('/');
+      final j = slash < 0
+          ? await _post('/api/tasks/$id/stop')
+          : await _post('/api/chats/${id.substring(0, slash)}/stop', {'message_id': id.substring(slash + 1)});
+      if (j['message'] != null) _applyChat(j);   // the stopped reply, without waiting for the event
       if (j['state'] == 'stopping') {
         if (stopState[id] != 'sent') _stopSentAt[id] = DateTime.now();
         stopState[id] = 'sent';
@@ -1534,6 +1542,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
         l.add({...m});
       }
       if ((m['text'] as String).isNotEmpty) chats[id]!['last'] = {'role': m['role'], 'text': m['text']};
+      if (m['status'] != 'writing') _ended(replyKey(id, '${m['id']}'));   // its Stop has nothing left to do
     }
   }
 

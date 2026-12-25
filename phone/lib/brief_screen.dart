@@ -86,7 +86,7 @@ class _BriefScreenState extends State<BriefScreen> {
                   if (_error != null) Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
                   if (msgs.isEmpty && _error == null) const Center(child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator())),
                   for (final (i, m) in msgs.indexed) ...[
-                    ChatBubble(m: m),
+                    ChatBubble(m: m, store: store),
                     // The picks right under the brief itself: tap one for where it stands, or to continue it.
                     if (i == 0 && (picks.isNotEmpty || forgotten != null || questions.isNotEmpty)) ...[
                       const SizedBox(height: 8),
@@ -127,7 +127,7 @@ class _BriefScreenState extends State<BriefScreen> {
                     OptionButtons(
                       key: ValueKey('options-${msgs.last['id']}'),
                       options: replyOptions(msgs.last),
-                      onPick: (t) async {
+                      onSend: (t) async {
                         await store.chatSay(widget.chatId, t);
                         _toEnd();
                       },

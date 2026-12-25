@@ -12,6 +12,7 @@ import 'session.dart';
 import 'screens.dart' show TaskScreen, HomeButton;
 import 'notices.dart' show ShowsTask, askingTask, askingChat;
 import 'store.dart';
+import 'tune.dart' show yourWords;
 import 'threads_screen.dart' show showThread;
 import 'project_picker.dart';
 import 'scroll_down.dart';
@@ -704,7 +705,7 @@ class ChatBubble extends StatelessWidget {
     final theme = Theme.of(context);
     final you = m['role'] == 'you';
     final writing = m['status'] == 'writing';
-    final text = m['text'] as String;
+    final text = you ? yourWords(m['text'] as String) : m['text'] as String;
     return Align(
       alignment: you ? Alignment.centerRight : Alignment.centerLeft,
       child: Container(

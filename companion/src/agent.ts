@@ -21,6 +21,7 @@ import { repoDir, isReal, projectFolders, workingProjects, SECRET, PROTECTED, by
 import { sessionActivity, liveSessions } from './live.ts';
 import { queueAsk, dropAsk, describe } from './asks.ts';
 import { OPTIONS_RULE, DEPLOY_RULE, beforeOptions } from './options.ts';
+import { tuneRule } from './tune.ts';
 import { needTools, NEED_TOOLS, NEEDS_RULES, deliverHook, openNeeds, undelivered, undeliveredCount } from './needs.ts';
 import { notify } from './push.ts';
 import { homedir, tmpdir } from 'node:os';
@@ -416,7 +417,7 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   if (task.worktree && resumeId && withEnv && hadEnv !== 1) prompt = `(Note from DevOS: the project's .env and untracked config files (google-services.json, local.properties and the like) are now in your folder, copied in by the developer's choice, so builds, the app, scripts and tests work and connect as on the developer's machine. Forget earlier conclusions that these files are missing or that you can't reach the database. Use them freely, but don't print their contents. Test as on the Mac, with the test accounts your memory and the project's instructions name; ask before anything irreversible to real data.)\n\n${prompt}`;
   if (task.worktree && resumeId && !withEnv && hadEnv === 1) prompt = `(Note from DevOS: the project's .env is no longer in your folder: the code can't reach the database now.)\n\n${prompt}`;
   db.prepare('update tasks set env_noted = ? where id = ?').run(withEnv ? 1 : 0, task.id);
-  const append = [unattended ? UNATTENDED : '', real ? (withEnv ? REAL_WITH_ENV : REAL) : '', task.folder ? FROM_PHONE : '', NEEDS_RULES, OPTIONS_RULE,
+  const append = [unattended ? UNATTENDED : '', real ? (withEnv ? REAL_WITH_ENV : REAL) : '', task.folder ? FROM_PHONE : '', NEEDS_RULES, OPTIONS_RULE, unattended ? '' : tuneRule(null),
     real || task.folder ? `The developer's projects on this Mac:\n${projectFolders()}` : ''].filter(Boolean).join('\n\n');
   // The same Claude Code as at the Mac (2026-12-18): its system prompt, the developer's settings and CLAUDE.md files
   // (user, project, local: permission rules, hooks, auto-mode rules), and the model and effort the Mac uses unless the

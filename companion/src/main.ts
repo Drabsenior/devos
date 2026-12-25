@@ -23,6 +23,7 @@ import { startPlans } from './plans.ts';
 import { startDue } from './due.ts';
 import { startLive } from './live.ts';
 import { startPreview, stopAllDev } from './preview.ts';
+import { startTune } from './tune.ts';
 import { killRun, restoreRun } from './phonerun.ts';
 
 markInterrupted();
@@ -47,6 +48,7 @@ startIngest();
 startSessions();
 startLive();
 startPreview();
+startTune();      // the tuning pages, on the preview ports (ADR 0020)
 restoreRun();
 void canReachApi().then(ok => { setOnline(ok); publish(); });
 const tok = token();

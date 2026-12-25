@@ -14,6 +14,7 @@ The real DevOS code. Plan: `docs/BUILD_PLAN.md`. Decisions: `docs/adr/` (follow 
 - Automatic runs: `npx tsx scripts/autorun-test.ts <scratch dir>` (no model calls).
 - Terminal: `npx tsx scripts/term-test.ts <scratch dir>` (no Claude calls); the page is re-read per request, so page fixes need only reopening it on the phone.
 - Git status of projects: `npx tsx scripts/git-test.ts <scratch dir>` (a made-up home folder, no Claude calls; `--claude` adds three short Haiku replies); `GET /api/projects/<name>/git`.
+- Preview and tuning (ADR 0020): `npx tsx scripts/preview-test.ts <scratch dir>` and `npx tsx scripts/tune-test.ts <scratch dir>` (headless Chrome, no Claude calls; `--claude` runs the whole way with a few Haiku turns, 45 s); on the phone, in a separate "DevOS test" app, `scripts/tune-phone-test.ts` (its header says how to build that app). The tuning page (`src/tune-page.html`) is re-read per request, so page fixes need only reopening it.
 - Usage: `npx tsx scripts/usage-test.ts <scratch dir>` (no Claude calls); `GET /api/usage`, `POST /api/usage/refresh`.
 - Inbox and router: `npx tsx scripts/inbox-test.ts <scratch dir>` (six Haiku router calls, no agent runs).
 - Full access (chats and builds as at the Mac): `npx tsx scripts/access-test.ts <scratch dir>` (about ten small Haiku turns, 40 s); on the phone, in a separate "DevOS test" app beside the real one, `scripts/access-phone-test.ts` (its header says how to build that app). The assessments' fence: `ONLY=fence npx tsx scripts/code-chat-test.ts <scratch dir>` (no Claude calls).

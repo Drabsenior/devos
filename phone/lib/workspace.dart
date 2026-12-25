@@ -15,6 +15,7 @@ import 'needs_card.dart';
 import 'choices.dart' show askerTitle;
 import 'notices.dart' show openAsker;
 import 'note_screen.dart' show NoteScreen;
+import 'preview_screen.dart';
 import 'prompts_screen.dart' show ago;
 import 'screens.dart' show TaskScreen, ApprovalCard, ChangesScreen, taskStatusIcon, statusLabel;
 import 'store.dart';
@@ -206,6 +207,11 @@ class WorkspaceState extends State<Workspace> {
         ],
         const Spacer(),
         IconButton(tooltip: 'New chat (⌘L)', icon: const Icon(Icons.add_comment_outlined, size: 20), onPressed: _project == null ? null : newChat),
+        IconButton(
+          tooltip: _hasCode ? "Preview: this project's web app" : 'No folder for this project on the Mac',
+          icon: const Icon(Icons.web, size: 20),
+          onPressed: _hasCode ? () => _push(PreviewScreen(store: store, project: _project)) : null,
+        ),
         IconButton(
           tooltip: _hasCode ? 'Terminal in this folder (⌃`)' : 'No folder for this project on the Mac',
           isSelected: _terminal,

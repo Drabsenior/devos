@@ -17,7 +17,8 @@ import { db, now, getTask } from './db.ts';
 import { emit } from './events.ts';
 import { notify } from './push.ts';
 import { repoDir } from './folders.ts';
-import { optionsTool, OPTIONS_TOOL } from './options.ts';
+import { optionsTool, OPTIONS_TOOL, TUNE_TOOL } from './options.ts';
+import { tuneTool } from './tune.ts';
 
 db.exec(`create table if not exists task_needs (id text primary key, task_id text not null, kind text not null, title text not null,
   steps text not null default '', env_name text, env_file text, status text not null, note text, created_at text not null,
@@ -124,10 +125,11 @@ export function needTools(taskId: string) {
         } catch (e) { return { content: [{ type: 'text' as const, text: `Not sent: ${(e as Error).message}` }], isError: true }; }
       }),
     optionsTool(options => emit(taskId, 'options', { options })),
+    tuneTool({ task_id: taskId }, () => getTask(taskId)?.project ?? null, () => { const t = getTask(taskId); return t?.worktree ?? t?.folder ?? null; }),
     tool('check_requests', 'Where your requests to the developer stand.', {}, async () => ({ content: [{ type: 'text' as const, text: list() }] })),
   ] });
 }
-export const NEED_TOOLS = ['mcp__devos__request_from_developer', 'mcp__devos__check_requests', OPTIONS_TOOL];
+export const NEED_TOOLS = ['mcp__devos__request_from_developer', 'mcp__devos__check_requests', OPTIONS_TOOL, TUNE_TOOL];
 
 /** Told to every task: ask early for what only the developer can do. */
 export const NEEDS_RULES = `Things only the developer can do (connect a device such as their phone for wireless debugging, create a database or an account, enable something in a console, give an API key or another value for an environment variable, tell you which test account or data to use): ask for each with the devos request_from_developer tool as soon as you know you'll need it, ideally before you start coding, so they can do it while you work. Don't wait until the end to mention them. Then carry on with everything that doesn't depend on them. For an environment variable use kind "env" with its name: they type the value on their phone and DevOS writes it into the .env file; you never see it. If you reach a step you can't do without an open request, end your turn saying what you're waiting for: DevOS carries on with you when they're done. Questions about what to build still go through AskUserQuestion as usual.`;

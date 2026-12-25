@@ -28,7 +28,8 @@ import { geminiKey } from './voice.ts';
 import { absPath, bypassOn, closedToAssess, linkedFolder, projectFolders, repoDir, SECRET } from './folders.ts';
 import { guardFor, danger, outwardAction, OUTWARD } from './memory.ts';
 import { queueAsk, dropAsk, describe, answer as answerAsk } from './asks.ts';
-import { optionsTool, beforeOptions, BUILD_TOOL, OPTIONS_TOOL, OPTIONS_RULE, DEPLOY_RULE } from './options.ts';
+import { optionsTool, beforeOptions, BUILD_TOOL, OPTIONS_TOOL, TUNE_TOOL, OPTIONS_RULE, DEPLOY_RULE } from './options.ts';
+import { tuneTool, tuneRule, tuneFolder } from './tune.ts';
 import { isBriefChat, briefSystem, briefTools } from './threads.ts';
 import { projectKnowledge, projectFolder, refsText } from './context.ts';
 
@@ -131,7 +132,7 @@ function recentActivity(): string {
 }
 
 /** `full`: the chat has the Mac's full access, working in `folder` (null: a note with no project folder). */
-type Full = { folder: string | null; started: boolean };
+type Full = { folder: string | null; started: boolean; tuneFrom: string | null };
 function system(project: string | null, ideaId: string | null = null, full: Full | null = null, web = false, activityId: string | null = null) {
   const note = ideaId ? getIdea(ideaId) : undefined;
   const act = activityId ? getActivity(activityId) : undefined;
@@ -178,6 +179,7 @@ instructions, the web, and every project (folders below). ${full.folder ? 'Your 
   production data (deleting or bulk-changing real records, messaging or charging real customers, changing production
   settings) needs their explicit go-ahead in this conversation first.
 - ${DEPLOY_RULE}
+- ${tuneRule(full.tuneFrom)}
 - Commands left running in the background end with your reply.
 - Search one project's folder at a time, not the whole home folder: in ~/Desktop, ~/Documents and ~/Downloads macOS may
   ask on the Mac's screen first, and the command waits.${full.started ? `
@@ -204,11 +206,12 @@ ${known.text}` : ''}`;
 const canBuild = (note: ReturnType<typeof getIdea>, act: ReturnType<typeof getActivity>) => !!act || !!note?.has_code;
 /** No Ask/Build switch (asked 2026-12-23: "if I tell it to build it should build, if I ask a question it should answer"):
  *  Claude tells which from their words and starts the build itself, the way the box's Build did (session.ts). */
-function chatTools(owner: { kind: 'note' | 'activity'; id: string } | null, save: Parameters<typeof optionsTool>[0], undecided: () => boolean) {
-  if (!owner) return createSdkMcpServer({ name: 'devos', version: '1.0.0', tools: [optionsTool(save)] });
+function chatTools(owner: { kind: 'note' | 'activity'; id: string } | null, save: Parameters<typeof optionsTool>[0], undecided: () => boolean, tune: ReturnType<typeof tuneTool> | null) {
+  const tools = [optionsTool(save), ...(tune ? [tune] : [])] as any[];
+  if (!owner) return createSdkMcpServer({ name: 'devos', version: '1.0.0', tools });
   const { kind, id } = owner;
   return createSdkMcpServer({ name: 'devos', version: '1.0.0', tools: [
-    optionsTool(save),
+    ...tools,
     tool('start_build', "Start the build of what the developer told you to build (or hand it to this conversation's build, which goes on from where it is), with complete instructions.",
       { instructions: z.string().describe('What to build or fix, with every decision settled in the conversation. Leave git out (branches, commits, pushes): the build works on its own branch, and the developer reviews and merges it.') },
       async a => {
@@ -476,7 +479,8 @@ async function answer(c: Chat, reply: Msg, code = false) {
     // The morning brief's chat (threads.ts): Claude with the developer's list, and tools to act on it; never Gemini.
     const brief = !root && isBriefChat(c.id);
     const owner = c.activity_id ? { kind: 'activity' as const, id: c.activity_id } : c.idea_id && getIdea(c.idea_id)?.has_code ? { kind: 'note' as const, id: c.idea_id } : null;
-    const mcpServers = { devos: chatTools(brief ? null : owner, o => { options = JSON.stringify(o); }, words.askedWhileBuilding) };
+    const mcpServers = { devos: chatTools(brief ? null : owner, o => { options = JSON.stringify(o); }, words.askedWhileBuilding,
+      root ? tuneTool({ chat_id: c.id }, () => c.project && c.project !== GENERAL ? c.project : null, () => tuneFolder(c.id, c.project)) : null) };
     if (!root && !brief && !owner && engine() === 'gemini') {
       try {
         const g = await geminiAnswer(system(c.project, c.idea_id, null, true), past, last,
@@ -503,7 +507,7 @@ async function answer(c: Chat, reply: Msg, code = false) {
     const setup = root
       ? { settingSources: ['user', 'project', 'local'], permissionMode: bypassOn(c.project ?? GENERAL) ? 'auto' : 'default', cwd: root, maxTurns: 100,
           disallowedTools: ['AskUserQuestion', 'EnterPlanMode'],   // it asks in its reply, with buttons (offer_options)
-          mcpServers, allowedTools: [OPTIONS_TOOL, ...(owner ? [BUILD_TOOL] : [])],
+          mcpServers, allowedTools: [OPTIONS_TOOL, TUNE_TOOL, ...(owner ? [BUILD_TOOL] : [])],
           hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [pushHook] }], PostToolUse: [{ hooks: [seen] }] },
           canUseTool: async (tool: string, input: Record<string, unknown>, o: any) =>
             ['Read', 'Grep', 'Glob', 'WebSearch', 'WebFetch'].includes(tool) || (tool === 'Bash' && onlyLooks(String(input.command ?? ''), root))
@@ -512,7 +516,7 @@ async function answer(c: Chat, reply: Msg, code = false) {
         // No built-in tools at all: only its own, allowed by name (nothing else exists to ask about).
         ? { tools: [], mcpServers: { ...mcpServers, threads: briefTools() }, allowedTools: BRIEF_TOOLS, permissionMode: 'dontAsk', maxTurns: 12, cwd: DATA }
         : { tools: ['WebSearch', 'WebFetch', ...(memDir ? ['Read'] : [])], mcpServers, canUseTool: webOnly, hooks: { PreToolUse: [{ hooks: [webHook] }] }, permissionMode: 'default', maxTurns: 10, cwd: DATA };
-    const instructions = system(c.project, c.idea_id, root ? { folder, started: past.length > 0 } : null, !root, c.activity_id ?? null);
+    const instructions = system(c.project, c.idea_id, root ? { folder, started: past.length > 0, tuneFrom: tuneFolder(c.id, c.project === GENERAL ? null : c.project) } : null, !root, c.activity_id ?? null);
     let choice = claudeChoice('chat');   // the chat's own pick, else the same Claude as builds (claude.ts)
     let why = '';   // Auto's reason, shown under the answer
     if (choice.model === AUTO) { const p = (root && deployPick(last.text)) || chatPick(last.text, !!root); choice = { ...choice, model: p.model, effort: p.effort }; why = p.why; }

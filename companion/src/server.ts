@@ -32,6 +32,7 @@ import { addThought, editThought, act, route, listInbox, routerStats, projectsWi
 import { eventsSince, lastEventId, subscribe, taskEvents, emit } from './events.ts';
 import { phoneModel } from './phonemodel.ts';
 import { devServers, startable, startDev, stopDev, devLog, openPreview, PREVIEW_PORTS } from './preview.ts';
+import { listTunings, openTuning, tuningView, getTuning } from './tune.ts';
 import { claudeInfo, setClaudeChoice } from './claude.ts';
 import { phoneLink, linkPhone, flutterProjects, phoneRun, runLog, startRun, reload, stopRun, setReloadOnSave, logForClaude } from './phonerun.ts';
 import { listIdeas, createIdea, updateIdea, ideaToTask, addIdeaProject, checkReminders, mergeIdea, addToIdea, deleteIdea, orderIdeas, GENERAL, REMINDER } from './ideas.ts';
@@ -98,6 +99,14 @@ export function makeServer(token: string) {
       }
       if (req.method === 'POST' && url.pathname === '/api/previews/stop') {
         try { return send(res, 200, stopDev(String((await body(req)).id ?? ''))); } catch (e) { return send(res, 422, { error: (e as Error).message }); }
+      }
+      // Tuning (ADR 0020): what Claude offered them to pick by seeing or hearing it, and opening it on a preview port.
+      if (req.method === 'GET' && url.pathname === '/api/tunings') return send(res, 200, { tunings: listTunings() });
+      const tn = url.pathname.match(/^\/api\/tunings\/([0-9a-f]{8})(\/open)?$/);
+      if (tn && req.method === 'GET' && !tn[2]) { const t = getTuning(tn[1]); return t ? send(res, 200, { tuning: tuningView(t) }) : send(res, 404, { error: 'this tuning is gone' }); }
+      if (tn && req.method === 'POST' && tn[2]) {
+        const b = await body(req);
+        try { return send(res, 200, await openTuning(tn[1], { host: String(b.host ?? ''), dark: b.dark === true })); } catch (e) { return send(res, 422, { error: (e as Error).message }); }
       }
       const pl = url.pathname.match(/^\/api\/previews\/([0-9a-f]{8})\/log$/);
       if (req.method === 'GET' && pl) return send(res, 200, { lines: devLog(pl[1]) });

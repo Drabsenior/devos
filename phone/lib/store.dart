@@ -55,6 +55,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   final Map<String, Json> approvals = {};
   /// What Claude asked you for while it works (needs.ts): open ones, and ones answered in the last day.
   final Map<String, Json> needs = {};
+  /// What Claude made ready for you to tune (tune.ts): a page of a web app and its controls, by id.
+  final Map<String, Json> tunings = {};
   final Map<String, List<Json>> log = {};
   List<String> projects = [];
   /// Projects with the one-line descriptions the router uses (ADR 0012 decision 4).
@@ -561,6 +563,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
         if (taskId != null) log.putIfAbsent(taskId, () => []).add(e);
       case 'need':
         needs[(data as Json)['id'] as String] = data;
+      case 'tuning':
+        tunings[(data as Json)['id'] as String] = data;
       default:
         if (taskId != null) log.putIfAbsent(taskId, () => []).add(e);
     }
@@ -832,7 +836,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> runReloadOnSave(bool on) async => _post('/api/phone-run/settings', {'reload_on_save': on});
   Future<void> askAboutRun(String text) async => _post('/api/phone-run/ask', {'text': text});
 
-  // ---- Preview (2026-12-18): web apps running on the Mac, opened in the phone's browser as on localhost. ----
+  // ---- Preview (2026-12-18): web apps running on the Mac, opened inside DevOS (or the browser) as on localhost. ----
   Future<Json> previews({bool projects = false}) async {
     final r = await http.get(Uri.parse('${pairing!.base}/api/previews${projects ? '?projects=1' : ''}'), headers: _headers).timeout(const Duration(seconds: 20));
     final j = jsonDecode(r.body) as Json;
@@ -850,7 +854,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     return List<String>.from((jsonDecode(r.body) as Json)['lines'] as List);
   }
 
-  /// The address to open in the browser: a preview port on the Mac and a one-time link that logs the browser in.
+  /// The address to open: a preview port on the Mac and a one-time link that logs this view, or the browser, in.
   Future<Uri> previewUrl(int port) async {
     final j = await _post('/api/previews/open', {'port': port});
     return Uri.parse('http://${pairing!.host}:${j['slot']}${j['path']}');
@@ -1243,6 +1247,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       approvals[a['id'] as String] = a;
     }
     refreshNeeds().catchError((_) {});
+    refreshTunings().catchError((_) {});
     stuck.removeWhere((id, _) => tasks[id]?['status'] != 'running' && tasks[id]?['status'] != 'waiting_approval');
     // The live runs as the Mac has them: possibly stuck, stopping, or waiting on background commands.
     final runs = (j['runs'] as Json?) ?? const {};
@@ -1396,6 +1401,32 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       ..clear()
       ..addEntries(((jsonDecode(r.body) as Json)['needs'] as List).cast<Json>().map((n) => MapEntry(n['id'] as String, n)));
     notifyListeners();
+  }
+
+  Future<void> refreshTunings() async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/tunings'), headers: _headers).timeout(const Duration(seconds: 15));
+    if (r.statusCode != 200) return;
+    tunings
+      ..clear()
+      ..addEntries(((jsonDecode(r.body) as Json)['tunings'] as List).cast<Json>().map((t) => MapEntry(t['id'] as String, t)));
+    notifyListeners();
+  }
+
+  /// The ones offered in this chat, or by this build.
+  List<Json> tuningsFor({String? chatId, String? taskId}) => tunings.values
+      .where((t) => (chatId != null && t['chat_id'] == chatId) || (taskId != null && t['task_id'] == taskId)).toList()
+    ..sort((a, b) => (a['created_at'] as String).compareTo(b['created_at'] as String));
+
+  /// Where to open one: a preview port on the Mac and a one-time link. Its web app is started first when it isn't
+  /// running; [waiting] hears what's being started.
+  Future<Uri> tuningUrl(String id, {required bool dark, void Function(String command)? waiting}) async {
+    for (final until = DateTime.now().add(const Duration(minutes: 2)); DateTime.now().isBefore(until);) {
+      final j = await _post('/api/tunings/$id/open', {'host': pairing!.host, 'dark': dark});
+      if (j['path'] != null) return Uri.parse('http://${pairing!.host}:${j['slot']}${j['path']}');
+      waiting?.call('${j['starting'] ?? ''}');
+      await Future<void>.delayed(const Duration(milliseconds: 1500));
+    }
+    throw Exception('the web app is still starting on your Mac. Try again in a moment.');
   }
 
   List<Json> needsFor(String taskId) =>

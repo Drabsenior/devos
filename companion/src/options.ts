@@ -6,7 +6,7 @@ import { tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 
 export type Option = { label: string; send: string };
-export const OPTIONS_TOOL = 'mcp__devos__offer_options', BUILD_TOOL = 'mcp__devos__start_build';
+export const OPTIONS_TOOL = 'mcp__devos__offer_options', BUILD_TOOL = 'mcp__devos__start_build', TUNE_TOOL = 'mcp__devos__offer_tuning';
 
 export const optionsTool = (save: (options: Option[]) => void) => tool('offer_options',
   'Show the developer 2 to 4 answers to the question your reply ends with, as buttons under it; a tap sends that answer as their next message. '
@@ -44,7 +44,7 @@ export function beforeOptions() {
         if (b.type === 'text') said.set(mid, `${said.get(mid) ?? ''}${b.text}`);
         if (b.type === 'tool_use') called.set(mid, (called.get(mid) ?? new Set()).add(b.name));
         if (b.type === 'tool_use' && b.name === BUILD_TOOL) lastBuild = mid;
-        if (b.type === 'tool_use' && b.name === OPTIONS_TOOL) kept = (said.get(mid) ?? '').trim();
+        if (b.type === 'tool_use' && (b.name === OPTIONS_TOOL || b.name === TUNE_TOOL)) kept = (said.get(mid) ?? '').trim();
       }
     },
     /** The build being started was called for beside the buttons: they haven't chosen yet. */

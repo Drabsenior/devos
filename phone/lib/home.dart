@@ -867,7 +867,7 @@ class AppMenu extends StatelessWidget {
         item(
           Icons.web,
           'Preview',
-          "Your Mac's web apps in the phone's browser",
+          "Your Mac's web apps, inside DevOS",
           () => go(PreviewScreen(store: store)),
         ),
         if (!onMac)

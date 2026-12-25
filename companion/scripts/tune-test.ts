@@ -145,6 +145,8 @@ try {
     check('a dev server started at the Mac reaches its backend too, with nothing changed in it', await y.until("document.getElementById('page')?.contentDocument?.querySelector('.trips li')?.textContent === 'Bole to Piassa'").then(() => true, () => false), String(await y.run("document.getElementById('page').contentDocument.querySelector('.trips li').textContent")));
     const js = await y.run("fetch('/app.js').then(r => r.text())") as string; check('…because its script now names the preview, as this browser sees it', js.includes(`"${new URL(u).origin}/__port/${API}"`), js.split('\n')[0]);
     await y.close();
+    const wide = await chrome.page(1210, 756, false); await wide.goto(await open(t.id)); await wide.until("document.querySelector('.control .swatches button')"); await sleep(600);
+    check('on a wide screen the side panel opens at its first control', await wide.run("(() => { const r = document.querySelector('.control .swatches button').getBoundingClientRect(); return r.top > 0 && r.bottom < innerHeight; })()") as boolean); await wide.close();
     check('no script errors on the tuning page', !chrome.errors.length, chrome.errors.join(' | '));
   } else {
     const n = note('The driver page in this project'), t0 = Date.now(), took = () => `${((Date.now() - t0) / 1000).toFixed(0)} s`;

@@ -458,6 +458,7 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   "Keep this" sends the exact values to Claude, which writes them into the code. Web apps only.
   Also fixed: a dev server you started yourself now reaches its backend from the phone; a dev server just started could be
   missing from the next scan.
-  Tested: `tune-test.ts` 33/33, and 4/4 with `--claude`; `preview-test.ts` 28/28; `phone/test/tune_test.dart`;
-  `tune-phone-test.ts` 11/11 on an Android 14 emulator. In the Mac app: opening, live changes, "Keep this" and Preview were
-  checked by script, with the screen locked. Not seen yet: the real phone, and the Mac app with a mouse.
+  Tested: `tune-test.ts` 34/34, and 4/4 with `--claude`; `preview-test.ts` 28/28; `phone/test/tune_test.dart`;
+  `tune-phone-test.ts` 12/12 on the real phone (Galaxy A16). In the Mac app: opening, live changes, "Keep this" and
+  Preview were checked by script. Not seen yet: the Mac app on screen or with a mouse (macOS lets the test take neither
+  screenshots of it nor send it clicks).

@@ -26,6 +26,7 @@
   #note:empty { display:none; }
 
   #panel { background:var(--panel); border-radius:22px 22px 0 0; box-shadow:0 -2px 14px #0003; display:flex; flex-direction:column; max-height:62%; z-index:1; padding-bottom:env(safe-area-inset-bottom); }
+  .in-app #panel { padding-bottom:0; }   /* the app keeps the view above the system bars itself (web_page.dart) */
   #fold { height:22px; min-height:22px; padding:0; width:100%; display:grid; place-items:center; }
   #fold::before { content:""; width:38px; height:4px; border-radius:2px; background:var(--line); }
   #title { display:none; }
@@ -122,6 +123,7 @@
 <div id="done" role="status"><b></b><p></p></div>
 <script id="tuning" type="application/json">"__TUNING__"</script>
 <script>
+if (window.DevOS) document.documentElement.classList.add('in-app');
 'use strict';
 const T = JSON.parse(document.getElementById('tuning').textContent), $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(props)) k in e && k !== 'style' ? e[k] = v : e.setAttribute(k, v); e.append(...kids); return e; };
@@ -351,7 +353,8 @@ const KINDS = {
         else if (o?.media === 'image') card.append(el('img', { src: o.file, alt: '' }));
         if (o?.font) { const w = el('div', { className: 'words', textContent: c.sample || 'The quick brown fox 0123' }); w.style.fontFamily = fontCss(o); card.append(w); }
         card.append(el('small', { textContent: o ? `${o.label}${o.id === c.value ? ' (in use now)' : ''}` : 'As it is now' }));
-        chips.children[at]?.scrollIntoView({ block: 'nearest', inline: 'center' });
+        const chip = chips.children[at];   // only the row of chips moves: scrollIntoView took the whole side panel down with it
+        if (chip) chips.scrollLeft += chip.getBoundingClientRect().left - chips.getBoundingClientRect().left - (chips.clientWidth - chip.offsetWidth) / 2;
       }
       like.classList.toggle('on', !!o && liked.has(o.id)); like.disabled = skip.disabled = !o;
       c.options.forEach((x, i) => { const b = chips.children[i]; b.className = `${i === at ? 'on' : ''} ${skipped.has(x.id) ? 'no' : ''}`; b.textContent = `${liked.has(x.id) ? '♥ ' : ''}${x.label}`; });

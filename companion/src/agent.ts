@@ -12,7 +12,7 @@ import { claudeChoice, learnModel, modelLabel, AUTO, type Effort } from './claud
 import { buildPick, deployPick } from './auto.ts';
 import { db, now, getTask, pendingApprovals, updateTask, type Task } from './db.ts';
 import { emit } from './events.ts';
-import { currentBranch, snapshot } from './review.ts';
+import { bringIn, changes, currentBranch, snapshot, takeBack, type startPoint } from './review.ts';
 import { canReachApi, looksOffline } from './net.ts';
 import { setBusy, setOnline, asleepMsSince } from './power.ts';
 import { guardFor, label, danger, withoutExclusions, remote, OUTWARD } from './memory.ts';
@@ -27,7 +27,7 @@ import { notify } from './push.ts';
 import { homedir, tmpdir } from 'node:os';
 import { resolve, relative, isAbsolute, dirname } from 'node:path';
 import { batchGoing, inBatch, refusedRules } from './db.ts';
-import { answerUnwatched, BATCH_RULES, mergeGuard } from './batchrules.ts';
+import { answerUnwatched, BATCH_RULES, fitMessage, mergeGuard } from './batchrules.ts';
 
 const id = () => randomBytes(4).toString('hex');
 // turnOpen: Claude is working on a message (false once its result is in). bg: background commands still running. After
@@ -57,18 +57,19 @@ export function startTask(project: string, prompt: string, queue = false): Task 
   return startQueued(tid, []);
 }
 
-/** Make the task's worktree from the project's current branch and run it, with `rules` allowed without asking (ADR 0008). */
-export function startQueued(taskId: string, rules: string[]): Task {
+/** Make the task's worktree from the project's current branch and run it, with `rules` allowed without asking (ADR 0008).
+ *  `from`: start on top of finished builds that aren't merged yet (a batch, ADR 0025). */
+export function startQueued(taskId: string, rules: string[], from: ReturnType<typeof startPoint> = null): Task {
   const q = getTask(taskId);
   if (!q || q.status !== 'queued') throw new Error('task is not queued');
   const worktree = `${WORKTREES_DIR}/${q.project}-${q.id}`;
   const repo = repoDir(q.project);
   if (!repo) throw new Error(`${q.project} has no folder tasks can work in`);
-  const base = currentBranch(repo);
+  const { branch, commit } = currentBranch(repo), base = { branch, commit: from?.commit ?? commit };
   mkdirSync(WORKTREES_DIR, { recursive: true });
   execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', '-b', q.branch!, worktree, base.commit], { stdio: 'pipe' });
   syncEnv(q.project, worktree);
-  const task = updateTask(taskId, { status: 'running', worktree, base_branch: base.branch, base_commit: base.commit, allowed_rules: JSON.stringify(rules) });
+  const task = updateTask(taskId, { status: 'running', worktree, base_branch: base.branch, base_commit: base.commit, builds_on: JSON.stringify(from?.builds_on ?? []), allowed_rules: JSON.stringify(rules) });
   emit(taskId, 'task', task);
   if (rules.length) emit(taskId, 'preapproved', { rules, labels: rules.map(label) });
   void run(task, task.prompt);
@@ -159,6 +160,18 @@ export function resume(taskId: string, message = 'continue', auto = false): Task
   emit(taskId, 'task', task);
   void run(task, message, sessionId, !auto);
   return task;
+}
+
+/** "Fit it in" (ADR 0025): a finished build that conflicts with its base branch. DevOS brings the branch into the build's copy,
+ *  and its own session settles what both changed. Nothing is merged: that is still the developer's tap. */
+export function fitToBase(taskId: string): Task {
+  const c = changes(taskId), t = getTask(taskId)!;
+  if (!['done', 'failed', 'interrupted'].includes(t.status)) throw new Error(`task is ${t.status}`);
+  if (c.merge !== 'conflict') throw new Error(`it has no conflicts with ${c.base}`);
+  if (!t.session_id || !t.worktree || !existsSync(t.worktree)) throw new Error('its conversation or its copy of the project is gone');
+  const before = bringIn(t, []);
+  try { return resume(taskId, fitMessage([], c.base, before.files.length ? before.files : c.conflicts), false); }
+  catch (e) { takeBack(t, before); throw e; }
 }
 
 /** A merged build's copy was removed with its branch. A follow-up on it ("it's still not fixed", asked 2026-12-23) gets a
@@ -449,7 +462,8 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
     settingSources: ['user', 'project', 'local'], permissionMode: dontAskOn ? 'auto' : 'default',
     ...(resumeId ? { resume: resumeId } : {}), ...(fork ? { forkSession: true } : {}),
     // This task's pre-approvals, plus edits inside its own worktree (it's on its own branch; nothing merges unreviewed).
-    allowedTools: [...JSON.parse(getTask(task.id)!.allowed_rules ?? '[]'), `Edit(/${dir}/**)`, ...NEED_TOOLS],
+    allowedTools: [...JSON.parse(getTask(task.id)!.allowed_rules ?? '[]'), `Edit(/${dir}/**)`, ...NEED_TOOLS,
+      ...(going ? [`Read(/${WORKTREES_DIR}/${task.project}-*/**)`] : [])],   // the batch's other notes in this project, to fit in with (ADR 0025)
     ...(batched ? { disallowedTools: refusedRules(task.id) } : {}),
     // Asking the developer for what only they can do, while it keeps working (needs.ts); their answers reach it at its
     // next step, or before it stops.

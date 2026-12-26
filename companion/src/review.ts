@@ -107,15 +107,120 @@ const baseOf = (t: Task) => (t.base_branch ?? currentBranch(repoOf(t)).branch);
 const FINISHED = ['done', 'failed', 'interrupted'];
 
 export type FileChange = { path: string; status: string; additions: number | null; deletions: number | null; patch: string; truncated_lines: number };
+/** builds_on: builds it stands on that aren't merged yet, which go first. */
 export type Changes = { task_id: string; branch: string; base: string; merge: 'nothing' | 'fast-forward' | 'clean' | 'conflict';
-  conflicts: string[]; commits: number; files: FileChange[] };
+  conflicts: string[]; commits: number; files: FileChange[]; builds_on: { id: string; title: string }[] };
 
 const MAX_FILE_LINES = 400, MAX_TOTAL_LINES = 3000;
+
+// ---- Builds that stand on each other's work, and whether finished ones fit together (ADR 0025) ----
+
+type Under = { id: string; commit: string };
+const within = (repo: string, a: string, b: string) => run(repo, ['merge-base', '--is-ancestor', a, b]).ok;
+const tipOf = (repo: string, ref: string) => git(repo, ['rev-parse', '--verify', `${ref}^{commit}`]).trim();
+/** A build in the developer's words: its note's title, else the first line of what it was asked. */
+const nameOf = (t: Task) => (db.prepare('select title from batch_notes where task_id = ? order by rowid desc limit 1').get(t.id) as { title: string } | undefined)?.title ?? subject(t);
+
+/** Two commits as one tree, without touching a checkout; or the files both changed in ways git can't bring together. */
+function tryMerge(repo: string, a: string, b: string): { tree: string } | { conflicts: string[] } {
+  const r = run(repo, ['merge-tree', '--write-tree', '--name-only', a, b]);
+  if (r.ok) return { tree: r.out.split('\n')[0].trim() };
+  if (r.code === 1) return { conflicts: r.out.split('\n\n')[0].split('\n').slice(1).filter(Boolean) };
+  throw new Error(`git merge-tree: ${r.err.slice(0, 300)}`);
+}
+/** One commit holding all of these, or null when they don't go together. */
+function joined(repo: string, commits: string[]): string | null {
+  let at = commits[0];
+  for (const c of commits.slice(1)) {
+    if (within(repo, c, at)) continue;
+    if (within(repo, at, c)) { at = c; continue; }
+    const m = tryMerge(repo, at, c); if (!('tree' in m)) return null;
+    at = git(repo, ['commit-tree', m.tree, '-p', at, '-p', c, '-m', 'DevOS: finished notes together, to build on'], identityEnv(repo)).trim();
+  }
+  return at;
+}
+
+/** Where the build's own work starts: after what it was started on, or, once that is merged, where it left the base branch. */
+function startOf(repo: string, t: Task, base: string): string {
+  const mb = git(repo, ['merge-base', base, t.branch!]).trim();
+  return t.base_commit && t.base_commit !== mb && within(repo, mb, t.base_commit) ? t.base_commit : mb;
+}
+/** The files a build changed itself. */
+export function ownFiles(t: Task): string[] {
+  const repo = repoOf(t); if (FINISHED.includes(t.status)) snapshot(t);
+  return git(repo, ['diff', '--name-only', startOf(repo, t, baseOf(t)), t.branch!]).split('\n').filter(Boolean);
+}
+/** The builds it stands on whose work isn't in the base branch yet: merging it would bring that in unreviewed. */
+function waitsOn(repo: string, t: Task): { id: string; title: string }[] {
+  const base = baseOf(t);
+  return (JSON.parse(t.builds_on ?? '[]') as Under[]).filter(u => run(repo, ['cat-file', '-e', u.commit]).ok && !within(repo, u.commit, base))
+    .map(u => { const x = getTask(u.id); return { id: u.id, title: x ? nameOf(x) : 'a build that is gone' }; });
+}
+/** Open builds that stand on this one's unmerged work. */
+const standOn = (t: Task) => (db.prepare(`select * from tasks where project = ? and status not in ('merged', 'discarded') and builds_on != '[]'`).all(t.project) as Task[])
+  .filter(x => x.id !== t.id && waitsOn(repoOf(t), x).some(u => u.id === t.id));
+
+/** Where a build that continues these finished ones starts: the base branch with their work in it. Null when that can't be made. */
+export function startPoint(project: string, on: Task[]): { commit: string; builds_on: Under[] } | null {
+  const repo = repoDir(project); if (!repo || !on.length) return null;
+  const base = currentBranch(repo);
+  for (const t of on) snapshot(t);
+  const under = on.filter(t => baseOf(t) === base.branch).map(t => ({ id: t.id, commit: tipOf(repo, t.branch!) })).filter(u => !within(repo, u.commit, base.commit));
+  const commit = under.length ? joined(repo, [base.commit, ...under.map(u => u.commit)]) : null;
+  return commit ? { commit, builds_on: under } : null;
+}
+
+/** Whether a finished build still goes together with the base branch and these other finished ones (which already do with each
+ *  other). Null when it does; else the ones it clashes with, and the files. */
+export function clashOf(t: Task, others: Task[]): { with: Task[]; base: boolean; files: string[] } | null {
+  const repo = repoOf(t), base = baseOf(t); snapshot(t);
+  const tips = others.filter(o => baseOf(o) === base).map(o => { snapshot(o); return { o, tip: tipOf(repo, o.branch!) }; });
+  const mine = tipOf(repo, t.branch!), main = tipOf(repo, base);
+  const against = (c: string) => { const m = tryMerge(repo, c, mine); return 'tree' in m ? [] : m.conflicts; };
+  const all = joined(repo, [main, ...tips.map(x => x.tip)]);
+  const files = all ? against(all) : [];
+  if (all && !files.length) return null;
+  const withBase = against(main), clash = tips.map(x => ({ o: x.o, files: against(x.tip) })).filter(x => x.files.length);
+  if (!all && !withBase.length && !clash.length) return null;   // the others don't go together, which isn't this one's doing
+  // Only all of them at once clash with it, none by itself: it takes them all in.
+  const them = clash.length || withBase.length ? clash.map(x => x.o) : tips.map(x => x.o);
+  return { with: them, base: withBase.length > 0, files: [...new Set([...files, ...withBase, ...clash.flatMap(x => x.files)])] };
+}
+
+/** How a build's branch stood before others were brought in, to go back to. */
+export type Before = { tip: string; base_commit: string | null; builds_on: string; files: string[]; onto: string };
+/** Bring the base branch and these finished builds into a build's own copy, as a merge that isn't concluded: files both changed
+ *  have git's conflict marks, for the build to settle. DevOS's next snapshot concludes it. */
+export function bringIn(t: Task, others: Task[]): Before {
+  const repo = repoOf(t); snapshot(t);
+  const under = others.map(o => { snapshot(o); return { id: o.id, commit: tipOf(repo, o.branch!) }; });
+  const before = { tip: tipOf(repo, t.branch!), base_commit: t.base_commit, builds_on: t.builds_on ?? '[]' };
+  // What it was started on goes in too, so its own changes stay apart from theirs in the review.
+  const onto = joined(repo, [...(t.base_commit ? [t.base_commit] : []), tipOf(repo, baseOf(t)), ...under.map(u => u.commit)]);
+  if (!onto) throw new Error('the finished notes no longer go together');
+  const r = run(t.worktree!, ['merge', '--no-commit', '--no-ff', '-q', onto], identityEnv(repo));
+  const files = run(t.worktree!, ['diff', '--name-only', '--diff-filter=U']).out.split('\n').filter(Boolean);
+  if (!r.ok && !files.length) { run(t.worktree!, ['merge', '--abort']); throw new Error(r.err.slice(0, 300) || 'git could not bring them together'); }
+  const have = JSON.parse(before.builds_on) as Under[];
+  updateTask(t.id, { base_commit: onto, builds_on: JSON.stringify([...have.filter(h => !under.some(u => u.id === h.id)), ...under]) });
+  return { ...before, files, onto };
+}
+/** Whether the build settled it: the others are in its branch, and no conflict marks are left. */
+export function broughtIn(t: Task, b: Before): boolean {
+  const repo = repoOf(t); snapshot(t);
+  if (!within(repo, b.onto, t.branch!)) return false;
+  return !b.files.length || !run(repo, ['grep', '-qE', '^(<<<<<<< |>>>>>>> )', t.branch!, '--', ...b.files.map(f => `:(literal)${f}`)]).ok;
+}
+/** It didn't work out: the build's own work as it was before (what was tried stays in git's reflog). */
+export function takeBack(t: Task, b: Before) {
+  snapshot(t); git(t.worktree!, ['reset', '-q', '--hard', b.tip]);
+  updateTask(t.id, { base_commit: b.base_commit, builds_on: b.builds_on });
+}
 
 export function changes(id: string): Changes {
   const t = need(id); const repo = repoOf(t); const base = baseOf(t); const branch = t.branch!;
   if (FINISHED.includes(t.status)) snapshot(t);
-  const mb = git(repo, ['merge-base', base, branch]).trim();
+  const mb = startOf(repo, t, base);
   const commits = Number(git(repo, ['rev-list', '--count', `${mb}..${branch}`]).trim());
   const statuses = new Map<string, string>(), stats = new Map<string, [number | null, number | null]>();
   for (const l of git(repo, ['diff', '--name-status', '-M', mb, branch]).split('\n').filter(Boolean)) {
@@ -144,13 +249,14 @@ export function changes(id: string): Changes {
   if (commits > 0) {
     if (run(repo, ['merge-base', '--is-ancestor', base, branch]).ok) merge = 'fast-forward';
     else {
-      const r = run(repo, ['merge-tree', '--write-tree', '--name-only', base, branch]);
-      if (r.ok) merge = 'clean';
-      else if (r.code === 1) { merge = 'conflict'; conflicts = r.out.split('\n\n')[0].split('\n').slice(1).filter(Boolean); }
-      else throw new Error(`git merge-tree: ${r.err.slice(0, 300)}`);
+      const r = tryMerge(repo, base, branch);
+      if ('tree' in r) merge = 'clean'; else { merge = 'conflict'; conflicts = r.conflicts; }
     }
   }
-  return { task_id: t.id, branch, base, merge, conflicts, commits, files };
+  // Conflict marks a build left behind when it fitted its work to other work: not something to merge.
+  const marked = [...patches].filter(([, p]) => /^\+<<<<<<< /m.test(p) && /^\+=======$/m.test(p) && /^\+>>>>>>> /m.test(p)).map(([f]) => f);
+  if (marked.length) { merge = 'conflict'; conflicts = [...new Set([...conflicts, ...marked])]; }
+  return { task_id: t.id, branch, base, merge, conflicts, commits, files, builds_on: waitsOn(repo, t) };
 }
 
 let queue: Promise<unknown> = Promise.resolve();
@@ -163,7 +269,8 @@ export const merge = (id: string) => serial(() => {
   snapshot(t);
   const c = changes(id);
   if (c.merge === 'nothing') throw new Error('nothing to merge: discard this task instead');
-  if (c.merge === 'conflict') throw new Error(`conflicts with ${base} in ${c.conflicts.join(', ')}: resolving them is not built yet`);
+  if (c.merge === 'conflict') throw new Error(`conflicts with ${base} in ${c.conflicts.join(', ')}: ask the build to bring ${base} in and settle them, then merge`);
+  if (c.builds_on.length) throw new Error(`it builds on ${c.builds_on.map(u => `"${u.title}"`).join(' and ')}: merge that first`);
   const oldTip = git(repo, ['rev-parse', base]).trim();
   let target = git(repo, ['rev-parse', branch]).trim();
   if (c.merge === 'clean') {
@@ -188,6 +295,8 @@ export const merge = (id: string) => serial(() => {
 export const discard = (id: string) => serial(() => {
   const t = need(id);
   if (![...FINISHED, 'queued'].includes(t.status)) throw new Error(`task is ${t.status}`);
+  const on = standOn(t);   // its work is in theirs already, so throwing away only this branch wouldn't take it out
+  if (on.length) throw new Error(`${on.map(x => `"${nameOf(x)}"`).join(' and ')} ${on.length === 1 ? 'was' : 'were'} built on top of it: discard ${on.length === 1 ? 'that' : 'those'} first, or tell ${on.length === 1 ? 'that build' : 'those builds'} to take this out`);
   cleanup(t);
   emit(t.id, 'discarded', { branch: t.branch });
   const done = updateTask(t.id, { status: 'discarded' });

@@ -52,6 +52,19 @@ class _Store extends Store {
 
   @override
   Future<Json?> batchReport(String id) async => earlier;
+
+  @override
+  Future<Json> batchMerge(String batchId, String project) async {
+    calls.add('merge $batchId $project');
+    return {'merged': ['Note a'], 'left': left};
+  }
+  List<Json> left = [];
+
+  late Json shown;
+  @override
+  Future<Json> changes(String taskId) async => shown;
+  @override
+  Future<void> finish(String taskId, String action) async => calls.add('$taskId $action');
 }
 
 Json _q(String question, List<String> options, {bool multi = false}) => {
@@ -285,6 +298,58 @@ void main() {
     expect(find.text('Your weekly usage ran out.'), findsOneWidget);
     await _tap(tester, find.text('Review'));
     expect(find.byType(TaskScreen), findsOneWidget);
+  });
+
+  testWidgets('notes of one project: which goes after which, before the start and while it runs', (tester) async {
+    final after = {'after': {'title': 'Note a', 'files': ['lib/home.dart']}};
+    final s = _with(_batch('draft', [_note('a', 'ready'), _note('b', 'ready', more: after)]));
+    await _open(tester, BatchScreen(store: s));
+    expect(find.text('Built after "Note a", on top of it: both change lib/home.dart'), findsOneWidget);
+    s.setBatch({'batch': _batch('running', [_note('a', 'running', more: {'task_id': 't1'}), _note('b', 'queued', more: after)]), 'earlier': []});
+    await _settle(tester);
+    expect(find.text('Built after "Note a", on top of it: both change lib/home.dart'), findsOneWidget);
+  });
+
+  testWidgets('a note added while it runs: its questions are answered there, or it is built without the rest', (tester) async {
+    final s = _with(_batch('running', [_note('a', 'running', more: {'task_id': 't1'}), _note('b', 'ready', asks: asks())]));
+    await _open(tester, BatchScreen(store: s));
+    expect(find.text('1 building · 1 just added'), findsOneWidget);
+    expect(find.text('Add notes'), findsOneWidget);
+    await _tap(tester, find.text('Day first'));
+    expect(s.batchDrafts, isNotEmpty);
+    await _tap(tester, find.text('Build it, Claude decides the rest'));
+    expect(s.calls, ['q allow {"Which format?":"Day first"}', '/note {"note":"b","action":"go"}']);
+    expect(pickable(s, {'id': 'b', 'status': 'idea'}), isFalse);
+    expect(pickable(s, {'id': 'c', 'status': 'idea'}), isTrue);
+  });
+
+  testWidgets('the report: one tap merges a project, after asking, and says what stayed out', (tester) async {
+    Json done(String id, [Json more = const {}]) => _note(id, 'done', more: {'task_id': 't$id', 'fit': 'ok', ...more});
+    final s = _with(_batch('done', [done('a'), done('b', {'builds_on': ['Note a']}), _note('c', 'done', more: {'project': 'shop', 'task_id': 'tc'})]))
+      ..left = [{'title': 'Note b', 'why': 'conflicts with main in x.dart'}];
+    await _open(tester, BatchScreen(store: s));
+    expect(find.textContaining('They go together without conflicts'), findsOneWidget);   // not for shop, which has only one
+    expect(find.text('Stands on "Note a": merged after it'), findsOneWidget);
+    await _tap(tester, find.text('Merge all 2'));
+    expect(find.text('• Note a\n• Note b\n\nTheir changes go into your project on the Mac. Nothing is pushed or deployed.'), findsOneWidget);
+    expect(s.calls, isEmpty);
+    await _tap(tester, find.text('Merge all'));
+    expect(s.calls, ['merge b1 demo']);
+    expect(find.text('Merged 1, 1 left'), findsOneWidget);
+    expect(find.text('Note b: conflicts with main in x.dart'), findsOneWidget);
+  });
+
+  testWidgets('changes: one that stands on another waits for it; one with conflicts can be fitted in', (tester) async {
+    final s = _with(null);
+    Json changes(String merge, List<Json> on) => {'merge': merge, 'base': 'main', 'branch': 'devos/t1', 'conflicts': ['x.dart'], 'files': <Json>[], 'builds_on': on};
+    s.shown = changes('clean', [{'id': 't0', 'title': 'Note a'}]);
+    await _open(tester, ChangesScreen(store: s, taskId: 't1'));
+    expect(find.textContaining('Built on top of "Note a". Merge that first'), findsOneWidget);
+    expect(tester.widget<BusyButton>(find.widgetWithText(BusyButton, 'Merge')).onPressed, isNull);
+    s.shown = changes('conflict', []);
+    await _open(tester, ChangesScreen(key: UniqueKey(), store: s, taskId: 't1'));
+    await _tap(tester, find.text('Fit it in'));
+    expect(s.calls, ['t1 fit']);
   });
 
   testWidgets('an earlier report opens at any time, also while the next batch is prepared', (tester) async {

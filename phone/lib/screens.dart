@@ -1030,16 +1030,26 @@ class _ChangesScreenState extends State<ChangesScreen> {
                         ),
                         const SizedBox(width: 12),
                         Expanded(
-                          child: BusyButton(
-                            onPressed: _busy || !const {'fast-forward', 'clean'}.contains(c['merge']) ? null : () => _confirm('merge', c),
-                            label: Text(_busy ? 'Working…' : 'Merge'),
-                          ),
+                          child: c['merge'] == 'conflict'
+                              ? BusyButton(onPressed: _busy ? null : _fit, label: const Text('Fit it in'))
+                              : BusyButton(
+                                  onPressed: _busy || !const {'fast-forward', 'clean'}.contains(c['merge']) || _under(c).isNotEmpty ? null : () => _confirm('merge', c),
+                                  label: Text(_busy ? 'Working…' : 'Merge'),
+                                ),
                         ),
                       ]),
                     ),
                   ),
                 ]),
     );
+  }
+
+  /// Its own build settles the conflicts (ADR 0025); nothing is merged by this.
+  Future<void> _fit() async {
+    final m = ScaffoldMessenger.of(context), nav = Navigator.of(context);
+    await widget.store.finish(widget.taskId, 'fit');
+    m.showSnackBar(const SnackBar(content: Text('Its build is fitting it in. Review it again when it has finished.')));
+    if (mounted) nav.pop();
   }
 
   Future<void> _confirm(String action, Json c) async {
@@ -1079,6 +1089,9 @@ class _ChangesScreenState extends State<ChangesScreen> {
   }
 }
 
+/// Builds this one stands on that aren't merged yet (ADR 0025).
+List<Json> _under(Json c) => ((c['builds_on'] as List?) ?? const []).cast<Json>();
+
 class _Summary extends StatelessWidget {
   const _Summary({required this.c});
   final Json c;
@@ -1090,9 +1103,11 @@ class _Summary extends StatelessWidget {
     final dels = files.fold<int>(0, (s, f) => s + ((f['deletions'] as int?) ?? 0));
     final base = c['base'];
     final (IconData icon, Color color, String text) = switch (c['merge']) {
+      'fast-forward' || 'clean' when _under(c).isNotEmpty => (Icons.layers_outlined, Colors.orange,
+          'Built on top of ${_under(c).map((u) => '"${u['title']}"').join(' and ')}. Merge that first, then this one. Below is only what this one changed.'),
       'fast-forward' || 'clean' => (Icons.check_circle, Colors.green, 'Merges cleanly into $base'),
       'conflict' => (Icons.warning, Colors.orange,
-          'Conflicts with $base in ${(c['conflicts'] as List).join(', ')}. Resolving conflicts from the phone isn\'t built yet: resolve on the Mac, or discard.'),
+          'Conflicts with $base in ${(c['conflicts'] as List).join(', ')}. "Fit it in" lets its build bring the two together; you merge afterwards.'),
       _ => (Icons.info, Colors.grey, 'No changes. Nothing to merge.'),
     };
     return Card(

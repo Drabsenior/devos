@@ -19,6 +19,7 @@ The real DevOS code. Plan: `docs/BUILD_PLAN.md`. Decisions: `docs/adr/` (follow 
 - Inbox and router: `npx tsx scripts/inbox-test.ts <scratch dir>` (six Haiku router calls, no agent runs).
 - Full access (chats and builds as at the Mac): `npx tsx scripts/access-test.ts <scratch dir>` (about ten small Haiku turns, 40 s); on the phone, in a separate "DevOS test" app beside the real one, `scripts/access-phone-test.ts` (its header says how to build that app). The assessments' fence: `ONLY=fence npx tsx scripts/code-chat-test.ts <scratch dir>` (no Claude calls).
 - Buttons (the push/deploy card in chats and builds, answers to closing questions, ADR 0019): `npx tsx scripts/go-ahead-test.ts <scratch dir>` (small Haiku turns).
+- Every choice has buttons (several questions, requests for information, forgotten ones added, ADR 0024): `npx tsx scripts/buttons-test.ts <scratch dir>` (no Claude calls; `--claude` instead checks what Haiku finds, seven short calls).
 - Stop for a chat reply (ADR 0020): `npx tsx scripts/chat-stop-test.ts <scratch dir>` (small Haiku turns).
 - What every chat and build knows (`src/knowledge.ts`: notes, reminders, activities, builds, threads, and where each stands, ADR 0021): `npx tsx scripts/knowledge-test.ts <scratch dir>` (no Claude calls; `--claude` adds five small Haiku turns).
 - Permission memory and guard: `npx tsx scripts/memory-test.ts <scratch dir>` (no Claude calls); end to end `npx tsx scripts/leave-test.ts <scratch dir>` (two tiny Haiku tasks).

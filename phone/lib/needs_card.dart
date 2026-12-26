@@ -1,9 +1,13 @@
 // What Claude asked you for while it works (companion/src/needs.ts): something only you can do, a value for the
 // project's .env, or a short answer. Do it while the code is being written; your answer reaches Claude at its next step.
+// An answer that can be chosen has buttons, with the box for your own words under them (ADR 0024).
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import 'busy.dart';
+import 'choices.dart';
 import 'store.dart';
 
 /// Typing in a card scrolls its buttons into view too, not only the line you're on: send without closing the keyboard.
@@ -26,7 +30,16 @@ class _NeedCardState extends State<NeedCard> with AutomaticKeepAliveClientMixin 
   bool get wantKeepAlive => n['status'] == 'open';
 
   final _text = TextEditingController();
+  final _picked = <int>{};
   bool _show = false;
+
+  @override
+  void didUpdateWidget(NeedCard old) {
+    super.didUpdateWidget(old);
+    if (jsonEncode(old.need['options']) != jsonEncode(n['options'])) _picked.clear();
+  }
+
+  List<Json> get _options => ((n['options'] as List?) ?? const []).cast<Json>();
 
   @override
   void dispose() {
@@ -124,14 +137,19 @@ class _NeedCardState extends State<NeedCard> with AutomaticKeepAliveClientMixin 
                 ),
               ),
             ),
-          ] else
+          ] else ...[
+            if (_options.isNotEmpty) ...[
+              AnswerChips(options: _options, picked: _picked, onPick: (i, on) => setState(() => on ? _picked.add(i) : _picked.remove(i))),
+              const SizedBox(height: 8),
+            ],
             TextField(
               controller: _text,
               minLines: 1,
               maxLines: 4,
               scrollPadding: kAnswerScrollPadding,
-              decoration: InputDecoration(isDense: true, border: const OutlineInputBorder(), hintText: kind == 'info' ? 'Your answer' : 'A note for Claude (optional)'),
+              decoration: InputDecoration(isDense: true, border: const OutlineInputBorder(), hintText: _options.isNotEmpty ? 'Or say something else…' : kind == 'info' ? 'Your answer' : 'A note for Claude (optional)'),
             ),
+          ],
           const SizedBox(height: 8),
           Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
             if (kind == 'env') ...[
@@ -147,8 +165,10 @@ class _NeedCardState extends State<NeedCard> with AutomaticKeepAliveClientMixin 
             ] else if (kind == 'info')
               BusyButton(
                 onPressed: () async {
-                  if (_text.text.trim().isEmpty) throw Exception('Type your answer first');
-                  await _answer('answer', note: _text.text.trim());
+                  // What's picked, then anything typed beside it.
+                  final said = [if (_picked.isNotEmpty) pickedAnswers(_options, _picked), if (_text.text.trim().isNotEmpty) _text.text.trim()].join('\n');
+                  if (said.isEmpty) throw Exception(_options.isEmpty ? 'Type your answer first' : 'Pick an answer first, or type your own');
+                  await _answer('answer', note: said);
                 },
                 icon: Icons.send,
                 label: const Text('Send'),

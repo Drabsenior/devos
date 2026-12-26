@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import 'choices.dart';
 import 'inbox_screen.dart' show CaptureBar;
+import 'needs_card.dart';
 import 'note_screen.dart' show ChatBubble;
 import 'run_status.dart';
 import 'screens.dart' show TaskEntry, ApprovalCard, workingLine, withoutRepeat, DontAskSwitch, EnvSwitch, ChangesScreen, TaskScreen;
@@ -63,6 +64,10 @@ List<Widget> sessionTimeline(BuildContext context, Store store,
   if (taskId != null) {
     for (final ap in store.pending(taskId)) {
       out.add(Padding(padding: const EdgeInsets.only(top: 6), child: ApprovalCard(key: ValueKey('s-approval-${ap['id']}'), store: store, approval: ap)));
+    }
+    // What the build asked you for: answered here too, not only on its own page and Home.
+    for (final n in store.needsFor(taskId).where((n) => n['status'] == 'open')) {
+      out.add(NeedCard(key: ValueKey('s-need-${n['id']}'), store: store, need: n));
     }
   }
   for (final ap in store.pendingChat(chatId)) {

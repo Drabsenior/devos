@@ -416,9 +416,17 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     await _sendStop(taskId);
   }
 
+  /// How a chat reply's Stop is kept beside the builds' (a task's id has no slash): the same button, the same wait for
+  /// the Mac if the connection is down.
+  static String replyKey(String chatId, String messageId) => '$chatId/$messageId';
+
   Future<void> _sendStop(String id) async {
     try {
-      final j = await _post('/api/tasks/$id/stop');
+      final slash = id.indexOf('/');
+      final j = slash < 0
+          ? await _post('/api/tasks/$id/stop')
+          : await _post('/api/chats/${id.substring(0, slash)}/stop', {'message_id': id.substring(slash + 1)});
+      if (j['message'] != null) _applyChat(j);   // the stopped reply, without waiting for the event
       if (j['state'] == 'stopping') {
         if (stopState[id] != 'sent') _stopSentAt[id] = DateTime.now();
         stopState[id] = 'sent';
@@ -1323,8 +1331,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// The one box's "Build" for an activity or a note: 'started', 'sent', or 'queued' (sent when the build finishes).
-  Future<String> sessionBuild(String kind, String id, String text) async {
-    final j = await _post('/api/session/$kind/${Uri.encodeComponent(id)}/build', {'text': text});
+  Future<String> sessionBuild(String kind, String id, String text, {Json where = const {}}) async {
+    final j = await _post('/api/session/$kind/${Uri.encodeComponent(id)}/build', {'text': text, ...where});
     return '${j['how']}';
   }
 
@@ -1534,6 +1542,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
         l.add({...m});
       }
       if ((m['text'] as String).isNotEmpty) chats[id]!['last'] = {'role': m['role'], 'text': m['text']};
+      if (m['status'] != 'writing') _ended(replyKey(id, '${m['id']}'));   // its Stop has nothing left to do
     }
   }
 
@@ -1653,8 +1662,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     await refreshAutorun();
   }
 
-  Future<String> ideaToTask(String id, {bool queue = false, bool auto = false, String when = 'leftover'}) async {
-    final j = await _post('/api/ideas/$id/task', {'queue': queue, 'auto': auto, 'when': when});
+  Future<String> ideaToTask(String id, {bool queue = false, bool auto = false, String when = 'leftover', Json where = const {}}) async {
+    final j = await _post('/api/ideas/$id/task', {...where, 'queue': queue, 'auto': auto, 'when': when});
     _upsertIdea(j);
     final t = j['task'] as Json;
     tasks[t['id'] as String] = t;

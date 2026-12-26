@@ -12,6 +12,7 @@ import 'ideas_screen.dart';
 import 'screens.dart';
 import 'note_screen.dart' show showNote, NoteScreen;
 import 'busy.dart';
+import 'start_where.dart';
 import 'store.dart';
 
 /// How every memo is recorded: AAC at 32 kbit/s, 16 kHz mono. Clear speech at about 240 KB a minute (WAV was 2 MB),
@@ -456,7 +457,16 @@ class _ThoughtCardState extends State<ThoughtCard> {
         ];
       case 'new_task':
         return [
-          BusyButton(onPressed: () => _act({'action': 'start', 'project': project}, open: true), label: Text(lastInFolder ? 'Start in your folder' : 'Start in a copy')),
+          if (unsureWhere(s))
+            BusyButton(
+              onPressed: () async {
+                final c = await askWhere(context, widget.store, guess: project, newName: newNameOf(s), basedOn: basedOnOf(s));
+                if (c != null && mounted) await _act(c, open: true);
+              },
+              label: const Text('Start…'),
+            )
+          else
+            BusyButton(onPressed: () => _act({'action': 'start', 'project': project}, open: true), label: Text(lastInFolder ? 'Start in your folder' : 'Start in a copy')),
           BusyButton.outlined(onPressed: () => _act({'action': 'queue', 'project': project}), label: const Text('Queue')),
         ];
       case 'follow_up':
@@ -469,8 +479,11 @@ class _ThoughtCardState extends State<ThoughtCard> {
       case 'new_project':
         return [
           BusyButton(
-            onPressed: () => _act({'action': 'new_project', 'project': project}, open: true),
-            label: const Text('Create and start'),
+            onPressed: () async {
+              final c = await askNewProject(context, widget.store, name: project, basedOn: basedOnOf(s));
+              if (c != null && mounted) await _act(c, open: true);
+            },
+            label: Text('${newProjectLabel(s)}…'),
           ),
         ];
       default:
@@ -559,7 +572,7 @@ class _ChooseSheet extends StatefulWidget {
 class _ChooseSheetState extends State<_ChooseSheet> {
   String? _project;
   String? _ideaProject;
-  late final TextEditingController _name;
+  Json? _s;
 
   @override
   void initState() {
@@ -567,15 +580,9 @@ class _ChooseSheetState extends State<_ChooseSheet> {
     final s = widget.item['suggestion'] == null ? null : Store.decode(widget.item['suggestion'] as String);
     final p = s?['project'] as String?;
     _project = widget.store.projects.contains(p) ? p : (widget.store.projects.isEmpty ? null : widget.store.projects.first);
-    _name = TextEditingController(text: s?['decision'] == 'new_project' ? p : '');
+    _s = s;
     final all = widget.store.allProjects;
     _ideaProject = all.contains(p) ? p : (all.isEmpty ? null : all.first);
-  }
-
-  @override
-  void dispose() {
-    _name.dispose();
-    super.dispose();
   }
 
   @override
@@ -583,8 +590,6 @@ class _ChooseSheetState extends State<_ChooseSheet> {
     final store = widget.store;
     final theme = Theme.of(context);
     final recent = store.sortedTasks.where((t) => _followable.contains(t['status'])).take(5).toList();
-    final name = _name.text.trim();
-    final nameOk = RegExp(r'^[a-z0-9][a-z0-9-]{1,39}$').hasMatch(name) && !store.projects.contains(name);
     final pad = MediaQuery.of(context);
     return Padding(
       padding: EdgeInsets.fromLTRB(
@@ -653,22 +658,13 @@ class _ChooseSheetState extends State<_ChooseSheet> {
                 ),
             ],
             const Divider(height: 24),
-            Text('New project', style: theme.textTheme.titleSmall),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _name,
-                    onChanged: (_) => setState(() {}),
-                    decoration: const InputDecoration(hintText: 'folder-name', helperText: 'lowercase letters, digits and dashes'),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                BusyButton(
-                  onPressed: nameOk ? () => widget.onChoice({'action': 'new_project', 'project': name}, true) : null,
-                  label: const Text('Create and start'),
-                ),
-              ],
+            BusyButton.tonal(
+              onPressed: () async {
+                final c = await askNewProject(context, store, name: newNameOf(_s), basedOn: basedOnOf(_s));
+                if (c != null && mounted) await widget.onChoice(c, true);
+              },
+              icon: Icons.create_new_folder_outlined,
+              label: Text('${newProjectLabel(_s)}…'),
             ),
             const Divider(height: 24),
             BusyButton.text(onPressed: () => widget.onChoice({'action': 'dismiss'}, false), label: const Text('Dismiss')),

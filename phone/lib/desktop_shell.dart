@@ -12,6 +12,7 @@ import 'due_screen.dart' show DueScreen;
 import 'reminders_screen.dart';
 import 'home.dart';
 import 'ideas_screen.dart';
+import 'jobs_screen.dart';
 import 'notices.dart';
 import 'prompts_screen.dart';
 import 'run_status.dart' show modelLabel, showClaudePicker;
@@ -36,6 +37,8 @@ class _Section {
 final _sections = <_Section>[
   _Section(Icons.code, 'Workspace', (s) => Workspace(store: s), split: false),
   _Section(Icons.dashboard_outlined, 'Overview', (s) => HomeScreen(store: s), split: false),
+  // Builds and investigations, working and finished (asked 2026-12-24: "I'm not seeing active jobs going on").
+  _Section(Icons.work_outline, 'Jobs', (s) => JobsScreen(store: s), empty: 'Pick a job to see it'),
   _Section(Icons.account_tree_outlined, 'Threads', (s) => ThreadsScreen(store: s), empty: 'Pick a thread to see where it stands'),
   _Section(Icons.notes, 'Notes', (s) => NotesScreen(store: s), empty: 'Pick a note'),
   _Section(Icons.checklist, 'Reminders', (s) => RemindersScreen(store: s), split: false),
@@ -135,6 +138,9 @@ class _Rail extends StatelessWidget {
   int _badge(String label) => switch (label) {
         'Overview' => store.pending().length + store.openNeeds.length,
         'Notifications' => store.unseenNotices,
+        'Jobs' => jobsWorking(store),
+        // Investigated and waiting for your word, and builds to review.
+        'Activities' => store.activities.values.where((a) => waitsForWord(a) || a['status'] == 'built').length,
         _ => 0,
       };
 

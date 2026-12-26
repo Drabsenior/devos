@@ -9,6 +9,7 @@ import 'ideas_screen.dart' show projectLabel;
 import 'inbox_screen.dart' show kMemoConfig;
 import 'screens.dart' show TaskScreen, WhereChoice;
 import 'note_screen.dart';
+import 'start_where.dart';
 import 'live_memo.dart';
 import 'store.dart';
 
@@ -345,18 +346,6 @@ class _ComposeState extends State<_Compose> {
     }
   }
 
-  /// Pick the project for a task when DevOS didn't name one that has code.
-  Future<String?> _pickProject(String? guess) async {
-    final projects = widget.store.projects;
-    if (guess != null && projects.contains(guess)) return guess;
-    return showDialog<String>(
-      context: context,
-      builder: (ctx) => SimpleDialog(title: const Text('Start it in'), children: [
-        for (final p in projects) SimpleDialogOption(onPressed: () => Navigator.pop(ctx, p), child: Text(projectLabel(p))),
-      ]),
-    );
-  }
-
   Widget _heldView(ThemeData theme) {
     final item = widget.store.inbox[_held!];
     final status = item?['status'] as String? ?? 'transcribing';
@@ -377,21 +366,30 @@ class _ComposeState extends State<_Compose> {
     final chatFirst = s?['answer_now'] == true || kind == 'question';
     // The button for what it looks like comes first and filled; the others follow.
     final taskLabel = kind == 'fix' ? 'Fix it' : 'Start task';
-    final onProject = project != null && widget.store.projects.contains(project) ? ' · ${projectLabel(project)}' : '';
+    // A sure guess starts there; otherwise Start asks where (2026-12-25).
+    final sure = !unsureWhere(s) && widget.store.projects.contains(project);
+    final onProject = sure ? ' · ${projectLabel(project!)}' : '…';
     Future<void> start() async {
-      final p = await _pickProject(project);
-      if (p != null) await _act({'action': 'start', 'project': p});
+      final c = sure
+          ? <String, dynamic>{'action': 'start', 'project': project}
+          : await askWhere(context, widget.store, guess: project, newName: newNameOf(s), basedOn: basedOnOf(s));
+      if (c != null && mounted) await _act(c);
+    }
+    Future<void> startNew() async {
+      final c = await askNewProject(context, widget.store, name: newNameOf(s), basedOn: basedOnOf(s));
+      if (c != null && mounted) await _act(c);
     }
     final buttons = <(String, IconData, Future<void> Function())>[
       if (decision == 'follow_up' && (s?['task_id'] as String? ?? '').isNotEmpty)
         ('Continue task', Icons.replay, () => _act({'action': 'follow_up', 'project': project, 'task_id': s!['task_id']})),
-      if (decision == 'new_project') ('Start new project', Icons.create_new_folder_outlined, () => _act({'action': 'new_project', 'project': project})),
+      if (decision == 'new_project') (newProjectLabel(s), Icons.create_new_folder_outlined, startNew),
       if (decision == 'new_task' && !chatFirst) ('$taskLabel$onProject', kind == 'fix' ? Icons.build_outlined : Icons.play_arrow, start),
       if (chatFirst) ('Chat', Icons.forum_outlined, () => _act({'action': 'chat'})),
       if (!chatFirst && decision != 'new_task' && decision != 'follow_up' && decision != 'new_project') ('Keep as note', Icons.sticky_note_2_outlined, () => _act({'action': 'idea'})),
     ];
     final labels = buttons.map((b) => b.$1).toSet();
     final more = <(String, IconData, Future<void> Function())>[
+      if (newNameOf(s).isNotEmpty && decision != 'new_project') (newProjectLabel(s), Icons.create_new_folder_outlined, startNew),
       if (!labels.any((l) => l.startsWith('Start task') || l.startsWith('Fix it'))) ('$taskLabel$onProject', kind == 'fix' ? Icons.build_outlined : Icons.play_arrow, start),
       if (!labels.contains('Chat')) ('Chat', Icons.forum_outlined, () => _act({'action': 'chat'})),
       if (!labels.contains('Keep as note')) ('Keep as note', Icons.sticky_note_2_outlined, () => _act({'action': 'idea'})),

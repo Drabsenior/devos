@@ -30,7 +30,7 @@ import { currentBranch, discard } from './review.ts';
 
 const env = (name: string, otherwise: number) => Number(process.env[name] ?? otherwise);
 const AT_ONCE = 2;                                                  // notes built at once; the Mac may have room for fewer (capacity.ts)
-const READ_AT_ONCE = 2, READ_MS = env('DEVOS_BATCH_READ_MS', 6 * 60_000), MAX_NOTES = 20, MAX_QUESTIONS = 5, MAX_COMMANDS = 6, MAX_RESTARTS = 3;
+const READ_AT_ONCE = 2, READ_MS = env('DEVOS_BATCH_READ_MS', 6 * 60_000), MAX_NOTES = 20, MAX_QUESTIONS = 5, MAX_COMMANDS = 6, MAX_FILES = 8, MAX_RESTARTS = 3;
 const TICK_MS = env('DEVOS_BATCH_TICK_MS', 15_000);
 const BACKGROUND_MS = env('DEVOS_BATCH_BACKGROUND_MS', 15 * 60_000);   // a finished build's background commands get this long
 const SILENT_MS = env('DEVOS_BATCH_SILENT_MS', 25 * 60_000);           // …and a silent build this long, after it was flagged as stuck
@@ -43,13 +43,15 @@ type Batch = { id: string; status: 'draft' | 'running' | 'done' | 'dropped'; cre
 /** Before the start: waiting (to be read), reading, ready, unread (reading it failed), blocked. After: queued, started,
  *  parked (DevOS stopped it), failed (it couldn't start), cut_off (by the usage limit, for longer than a batch waits), not_started. */
 type Note = { batch_id: string; idea_id: string; position: number; title: string; project: string; state: string; why: string | null;
-  understood: string | null; warning: string | null; asks: string; cost_usd: number | null; task_id: string | null;
+  understood: string | null; warning: string | null; files: string; asks: string; cost_usd: number | null; task_id: string | null;
   quiet: number; refused: string; carry_on: 'limit' | 'restart' | 'answered' | null; restarts: number };
 type Wait = { kind: 'limit' | 'offline' | 'restart'; from: string; to: string | null; why: string };
 
 const latest = () => db.prepare("select * from batches where status != 'dropped' order by created_at desc, rowid desc limit 1").get() as Batch | undefined;
 const withStatus = (s: Batch['status']) => db.prepare('select * from batches where status = ? order by created_at desc, rowid desc limit 1').get(s) as Batch | undefined;
-const notesOf = (id: string) => db.prepare('select * from batch_notes where batch_id = ? order by position').all(id) as Note[];
+/** In the order they run: project by project, as each project was first picked, and in a project as they were picked. */
+const notesOf = (id: string) => db.prepare(`select * from batch_notes n where batch_id = ?
+  order by (select min(position) from batch_notes p where p.batch_id = n.batch_id and p.project = n.project), position`).all(id) as Note[];
 const noteOf = (batch: string, idea: string) => db.prepare('select * from batch_notes where batch_id = ? and idea_id = ?').get(batch, idea) as Note | undefined;
 const byTask = (taskId: string) => db.prepare('select * from batch_notes where task_id = ? order by rowid desc limit 1').get(taskId) as Note | undefined;
 function setBatchRow(id: string, f: Partial<Batch>) {
@@ -146,7 +148,7 @@ function askAgain(n: Note, which: (a: Approval) => boolean) {
 
 function readAgain(n: Note) {
   readers.get(n.idea_id)?.abort(); unask(n);
-  setNote(n, { state: 'waiting', why: null, understood: null, warning: null, asks: '[]' });
+  setNote(n, { state: 'waiting', why: null, understood: null, warning: null, files: '[]', asks: '[]' });
   setBatchRow(n.batch_id, { told_at: null });
 }
 
@@ -182,12 +184,16 @@ The build never pushes, deploys, publishes, merges or runs commands on servers: 
 one of them, or a step on real data that can't be undone, or a person or a device, say in "warning" which part will be left for
 them. Never ask for a password, a key or any other secret.
 
-They answer on a phone, without the code in front of them: each question is short, in plain words, and stands on its own. Give 2 to
-4 options when it can be answered by choosing (the one you'd pick first; a label of 1 to 5 words, and what it means in one line), or
-none when only their own words will do. Leave out "other" and "you decide": they can always write their own answer or skip.
+"files": the files or folders it will change or add, as paths in the project (at most ${MAX_FILES}, the ones that matter; a folder
+when there are many). They need no permission, as the build works in its own copy: the developer sees them to know what is touched.
+
+They answer on a phone by tapping, without the code in front of them: each question is short, in plain words, stands on its own, and
+always has 2 to 4 options that together cover the likely answers (the one you'd pick first; a label of 1 to 5 words, and what it
+means in one line). When you would ask for free text (a name, a wording), offer concrete proposals to choose from. Leave out
+"other" and "you decide": they can always add their own words or skip.
 
 End your answer with exactly one JSON object between <questions> and </questions>:
-{"understood": "one or two plain sentences: what will be built, as you understand the note", "warning": "or empty",
+{"understood": "one or two plain sentences: what will be built, as you understand the note", "warning": "or empty", "files": ["src/…"],
  "questions": [{"header": "1 or 2 words", "question": "…?", "multi": false, "options": [{"label": "…", "description": "…"}]}],
  "permissions": [{"command": "…", "why": "what it is for, in a few plain words"}]}`;
 
@@ -205,8 +211,11 @@ export function allowable(command: string): boolean {
 /** Commands it may run without asking, from the permission memory (ADR 0008): every Allow they ever tapped, unless they said no later. */
 const remembered = (copy: string) => proposeRules(copy).allow.map(p => p.rule).filter(r => !danger(r));
 
+/** Every question can be answered with a tap (ADR 0019), also one that came without enough to choose from. */
+const TAPS = [{ label: 'Claude decides', description: 'It picks something sensible and tells you what' }, { label: 'Leave that part out', description: "It isn't built, and stays for you" }];
+
 /** What the reading said, made safe to show and to act on. */
-export function parseReading(text: string): { understood: string; warning: string; questions: Question[]; permissions: { command: string; why: string }[] } {
+export function parseReading(text: string): { understood: string; warning: string; files: string[]; questions: Question[]; permissions: { command: string; why: string }[] } {
   const json = text.match(/<questions>\s*([\s\S]*?)\s*<\/questions>/)?.[1];
   if (!json) throw new Error('the reading came back without its questions');
   const r = JSON.parse(json.replace(/^```(?:json)?\s*|\s*```$/g, ''));
@@ -215,11 +224,12 @@ export function parseReading(text: string): { understood: string; warning: strin
   const questions = list(r.questions).map((q): Question => {
     const seen = new Set<string>();
     const options = list(q?.options).map(o => ({ label: s(o?.label ?? o, 80), description: s(o?.description, 300) })).filter(o => o.label && !seen.has(o.label) && !!seen.add(o.label)).slice(0, 4);
-    return { header: s(q?.header, 40), question: s(q?.question, 600), multiSelect: q?.multi === true, options: options.length > 1 ? options : [] };
+    return { header: s(q?.header, 40), question: s(q?.question, 600), multiSelect: q?.multi === true, options: options.length > 1 ? options : [...options, ...TAPS.filter(t => t.label !== options[0]?.label)] };
   }).filter(q => q.question && !asked.has(q.question) && !!asked.add(q.question)).slice(0, MAX_QUESTIONS);
   const permissions = list(r.permissions).map(p => ({ command: s(p?.command ?? p, 201), why: s(p?.why, 300) }))
     .filter(p => allowable(p.command) && !commands.has(p.command) && !!commands.add(p.command)).slice(0, MAX_COMMANDS);
-  return { understood: s(r.understood, 600), warning: s(r.warning, 600), questions, permissions };
+  const files = [...new Set(list(r.files).map(f => s(f, 200)).filter(f => f && !/[\n]/.test(f)))].slice(0, MAX_FILES);
+  return { understood: s(r.understood, 600), warning: s(r.warning, 600), files, questions, permissions };
 }
 
 async function read(n: Note, ac: AbortController): Promise<{ f: Partial<Note>; asks: Ask[] }> {
@@ -242,7 +252,7 @@ async function read(n: Note, ac: AbortController): Promise<{ f: Partial<Note>; a
         maxTurns: 30, settingSources: [], persistSession: false, env: agentEnv(), abortController: ac } as any })) if (m.type === 'result') res = m;
     if (!res || res.is_error || res.subtype !== 'success') throw new Error(String(res?.result ?? res?.errors?.join('; ') ?? 'the reading ended without an answer'));
     const r = parseReading(String(res.result ?? ''));
-    return { f: { state: 'ready', why: null, understood: r.understood, warning: r.warning || null, cost_usd: res.total_cost_usd ?? null },
+    return { f: { state: 'ready', why: null, understood: r.understood, warning: r.warning || null, files: JSON.stringify(r.files), cost_usd: res.total_cost_usd ?? null },
       asks: [...(r.questions.length ? [{ tool: 'AskUserQuestion' as const, input: { questions: r.questions }, reason: null, rules: [] }] : []),
         ...r.permissions.filter(p => !may.includes(`Bash(${p.command})`)).map(p => ({ tool: 'Bash' as const, input: { command: p.command }, reason: p.why || null, rules: [`Bash(${p.command})`] }))] };
   } catch (e) {
@@ -351,7 +361,8 @@ export function stopBatch(batchId: unknown) {
 // ---- Running it ----
 
 /** What was settled beforehand, for the build: their answers decide; what they left open it decides and says so. */
-export function settled(n: Pick<Note, 'asks' | 'understood' | 'warning'>): string {
+export function settled(n: Pick<Note, 'asks' | 'understood' | 'warning' | 'files'>): string {
+  const files = JSON.parse(n.files) as string[];
   const asks = asksOf(n);
   const questions = asks.filter(a => a.tool === 'AskUserQuestion').flatMap(a => {
     const given = a.status === 'answered' ? JSON.parse(a.message ?? '{}') as Record<string, string> : {};
@@ -359,6 +370,7 @@ export function settled(n: Pick<Note, 'asks' | 'understood' | 'warning'>): strin
   });
   const commands = asks.filter(a => a.tool === 'Bash').map(a => `- ${JSON.parse(a.input).command}: ${a.status === 'allowed' ? 'allowed' : a.status === 'denied' ? "not allowed. Do without it, or leave that part and say so" : "no answer, so it isn't allowed. Do without it, or leave that part and say so"}`);
   return [`this note runs in a batch with others, without the developer watching.${n.understood ? ` What DevOS told them it would build: ${n.understood}` : ''}`,
+    files.length ? `The files they were told it would change: ${files.join(', ')}. Others may be needed too; when the work turns out clearly bigger than that, say so in batch_report.` : '',
     questions.length ? `They were asked beforehand, and their answers decide:\n${questions.join('\n')}` : '',
     commands.length ? `Commands they were asked about:\n${commands.join('\n')}` : '',
     n.warning ? `To leave for them: ${n.warning}` : ''].filter(Boolean).join('\n\n');
@@ -514,7 +526,7 @@ function noteView(n: Note) {
   const t = n.task_id ? getTask(n.task_id) : undefined, r = t ? reportOf(t.id) : null;
   const unasked = t ? (db.prepare("select data from events where task_id = ? and kind = 'batch_unasked' order by id").all(t.id) as { data: string }[]).flatMap(e => JSON.parse(e.data).questions as string[]) : [];
   const state = stateOf(n);
-  return { id: n.idea_id, title: n.title, project: n.project, state, understood: n.understood, warning: n.warning,
+  return { id: n.idea_id, title: n.title, project: n.project, state, understood: n.understood, warning: n.warning, files: JSON.parse(n.files) as string[],
     why: n.why ?? (n.carry_on === 'limit' ? 'Cut off by your limit. It goes on when that resets.' : n.carry_on === 'restart' ? 'DevOS restarted. It goes on.' : n.carry_on === 'answered' ? 'You answered. It goes on as soon as there is a place.'
       : t?.status === 'needs_you' ? "It couldn't go on after the Mac was offline." : state === 'failed' ? String(t?.result ?? '').slice(0, 300) : null),
     asks: asksOf(n).map(approvalView),

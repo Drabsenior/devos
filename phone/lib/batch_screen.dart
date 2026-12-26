@@ -556,6 +556,7 @@ class _PrepCard extends StatelessWidget {
             ),
           ]),
           if ('${note['understood'] ?? ''}'.isNotEmpty) _line(theme, Icons.construction, 'Will build: ${note['understood']}'),
+          if (((note['files'] as List?) ?? const []).isNotEmpty) _line(theme, Icons.description_outlined, 'Will change: ${(note['files'] as List).join(', ')}'),
           if ('${note['warning'] ?? ''}'.isNotEmpty) _line(theme, Icons.pan_tool_outlined, 'Left for you: ${note['warning']}', color: Colors.orange),
           if (state == 'unread') _line(theme, Icons.info_outline, "DevOS couldn't read it for questions (${note['why']}). It can still run, or read it again from the menu.", color: Colors.orange),
           if (state == 'blocked') ...[

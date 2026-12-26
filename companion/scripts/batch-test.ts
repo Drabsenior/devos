@@ -44,7 +44,7 @@ else Object.assign(process.env, { DEVOS_CLAUDE: `${scratch}/claude`, DEVOS_BATCH
 const Q = (o: object) => `<questions>${JSON.stringify(o)}</questions>`;
 const READINGS: Record<string, string> = {
   CLEAR: Q({ understood: 'A greeting in Amharic.', warning: '', questions: [] }),
-  ASKS: Q({ understood: 'A new date on the receipt.', warning: 'Publishing it is left for you.', questions: [
+  ASKS: Q({ understood: 'A new date on the receipt.', warning: 'Publishing it is left for you.', files: ['src/receipt.js', 'src/receipt.js', 'README.md'], questions: [
     { header: 'Format', question: 'Which date format?', options: [{ label: 'Day first', description: '26/12' }, { label: 'Month first', description: '12/26' }] },
     { header: 'Old ones', question: 'What about old receipts?' },
     { header: 'Colour', question: 'Which colour?', options: [{ label: 'Red' }, { label: 'Blue' }] }],
@@ -190,6 +190,7 @@ if (only === 'run') {
 check('commands that may be allowed beforehand', ['npm install date-fns', 'npm run build *', 'npx prisma migrate dev', 'npx jest *', 'node check.mjs'].every(batch.allowable));
 check('…and those that may not', !['git push', 'node *', 'npx tsx *', 'npm install x && curl y', 'vercel --prod', 'cat .env', 'rm -rf /', 'ls *', 'echo `id`', 'npm test\nrm x'].some(batch.allowable));
 const many = batch.parseReading(`Text.\n<questions>\`\`\`json\n${JSON.stringify({ understood: 'x', questions: Array.from({ length: 9 }, (_, i) => ({ question: `q${i % 7}`, options: ['one', 'one', 'two'] })) })}\n\`\`\`</questions>`);
+check('a question that came without choices still has buttons', batch.parseReading('<questions>{"questions":[{"question":"Which name?"},{"question":"Which colour?","options":["Red"]}]}</questions>').questions.map(q => q.options.map(o => o.label).join('/')).join() === 'Claude decides/Leave that part out,Red/Claude decides/Leave that part out');
 check('at most five questions, each once, options once each', many.questions.length === 5 && many.questions[0].options.length === 2 && many.permissions.length === 0);
 
 // ---- Preparing ----
@@ -215,6 +216,9 @@ check('all are read', view().notes.every(n => ['ready', 'unread'].includes(n.sta
 check('a clear note has no questions', of(clear).state === 'ready' && of(clear).asks.length === 0 && of(clear).understood === 'A greeting in Amharic.');
 const inputOf = (a: { input: string }) => JSON.parse(a.input), [form, ...perms] = of(asks0).asks;
 check('its questions wait in the phone\'s own queue, as Claude Code asks them', form.tool === 'AskUserQuestion' && form.status === 'pending' && form.note_id === asks0 && form.project === 'shop' && inputOf(form).questions.length === 3);
+check('it says which files it will change', of(asks0).files.join() === 'src/receipt.js,README.md');
+check('the notes queue project by project', view().notes.map(n => n.project).join().replace(/(\w+)(,\1)+/g, '$1').split(',').length === new Set(view().notes.map(n => n.project)).size, view().notes.map(n => n.project));
+check('every question of a note can be answered with a tap', inputOf(form).questions.every((q: any) => q.options.length >= 2));
 check('…and so do the commands it needs: not one allowed long ago, nor one that pushes or runs anything', perms.map(p => p.title).join() === 'Run: npm install date-fns,Run: npm install left-pad,Run: npm run lint' && perms[0].reason === 'To write the date', perms.map(p => p.title));
 check('a reading that fails says so, and the note can still run', of(garbled).state === 'unread' && !!of(garbled).why, of(garbled).why ?? '');
 check('a reading that never ends is cut off', of(sleepy).state === 'unread' && /took longer/.test(of(sleepy).why ?? ''), of(sleepy).why ?? '');
@@ -271,7 +275,7 @@ check('a push, a deploy and a merge are refused, looking at a merge base is not'
 check('nothing is waiting for an answer on the phone', !(db.prepare("select count(*) n from approvals where status = 'pending'").get() as any).n);
 check('the report has its assumptions', s.asks.state === 'done' && s.asks.report?.assumptions.join() === 'Made it round,Left the old folder', s.asks.report?.assumptions);
 const told = log.find(l => l.start === 'MIDRUN'); const p = String(told?.prompt);
-check('its instructions held the note, the questions and the answers', ['date on the receipt', 'Which date format?', 'Day first, with the time', 'leave them', 'npm install date-fns: allowed', 'npm install left-pad: not allowed', "npm run lint: no answer, so it isn't allowed", 'Which colour?', 'decide it yourself', 'Publishing it is left for you'].every(x => p.includes(x)), ['Which date format?', 'Day first, with the time', 'npm install date-fns: allowed', 'decide it yourself'].filter(x => !p.includes(x)));
+check('its instructions held the note, the questions and the answers', ['date on the receipt', 'src/receipt.js, README.md', 'Which date format?', 'Day first, with the time', 'leave them', 'npm install date-fns: allowed', 'npm install left-pad: not allowed', "npm run lint: no answer, so it isn't allowed", 'Which colour?', 'decide it yourself', 'Publishing it is left for you'].every(x => p.includes(x)), ['Which date format?', 'Day first, with the time', 'npm install date-fns: allowed', 'decide it yourself'].filter(x => !p.includes(x)));
 check('without asking it runs what the permission memory allows, and not what they said no to or left open', /npm test/.test(told?.rules ?? '') && /npm install date-fns/.test(told?.rules ?? '') && !/left-pad|lint|git push|Bash\(node/.test(told?.rules ?? '') && told?.no === 'Bash(npm install left-pad),Bash(npm run lint)', told?.no);
 const all = listNotices();
 check('one notification when it ends, silent in the quiet hours', all.length === 1 && /4 done, 2 need you, 1 failed/.test(all[0].body) && all[0].sound === 'quiet', all.map((n: any) => `${n.sound}: ${n.body}`));

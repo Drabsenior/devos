@@ -105,8 +105,9 @@ void main() {
       (option == 'Day first' || option == 'Month first' ? Icons.radio_button_checked : Icons.check_box);
 
   testWidgets("questions and commands are answered on their usual cards; some may stay open, and all can be changed", (tester) async {
-    final s = _with(_batch('draft', [_note('a', 'ready', asks: asks())]));
+    final s = _with(_batch('draft', [_note('a', 'ready', asks: asks(), more: {'files': ['lib/receipt.dart', 'README.md']})]));
     await _open(tester, BatchScreen(store: s));
+    expect(find.text('Will change: lib/receipt.dart, README.md'), findsOneWidget);
     expect(find.byType(ClaudeAsksCard), findsOneWidget);
     expect(find.byType(ApprovalCard), findsOneWidget);
     expect(find.text('demo · 4 still open'), findsOneWidget);

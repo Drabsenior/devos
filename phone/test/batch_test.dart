@@ -267,7 +267,7 @@ void main() {
   testWidgets('the report: what needs you first, the assumptions, and a tap opens the build', (tester) async {
     final report = {'finished': 'yes', 'summary': 'The date shows.', 'assumptions': ['Kept the old colours'], 'left': ''};
     final s = _with(_batch('done', [
-      _note('a', 'done', more: {'task_id': 't1', 'report': report}),
+      _note('a', 'done', more: {'task_id': 't1', 'report': report, 'unread': 'Tried twice. No answer'}),
       _note('b', 'failed', more: {'task_id': 't2', 'why': 'The tests do not pass'}),
       _note('c', 'needs_you', more: {'task_id': 't3', 'needs': ['Create the shop account'], 'report': {...report, 'finished': 'partly', 'assumptions': [], 'left': 'The account'}}),
       _note('d', 'not_started', more: {'why': 'Your weekly usage ran out.'}),
@@ -277,6 +277,7 @@ void main() {
     await _open(tester, BatchScreen(store: s));
     expect(find.text('1 done · 1 needs you · 1 failed · 1 cut off by your limit · 1 not started'), findsOneWidget);
     expect(find.textContaining('Your session limit is reached: waited from'), findsOneWidget);
+    expect(find.text("Built without questions, DevOS couldn't read it: Tried twice. No answer"), findsOneWidget);
     double y(String t) => tester.getTopLeft(find.text(t)).dy;
     expect(y('Note c') < y('Note b') && y('Note b') < y('Note e') && y('Note e') < y('Note a') && y('Note a') < y('Note d'), isTrue);
     expect(find.text('• Kept the old colours'), findsOneWidget);

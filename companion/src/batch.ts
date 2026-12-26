@@ -43,7 +43,7 @@ type Batch = { id: string; status: 'draft' | 'running' | 'done' | 'dropped'; cre
 /** Before the start: waiting (to be read), reading, ready, unread (reading it failed), blocked. After: queued, started,
  *  parked (DevOS stopped it), failed (it couldn't start), cut_off (by the usage limit, for longer than a batch waits), not_started. */
 type Note = { batch_id: string; idea_id: string; position: number; title: string; project: string; state: string; why: string | null;
-  understood: string | null; warning: string | null; files: string; asks: string; cost_usd: number | null; task_id: string | null;
+  understood: string | null; warning: string | null; files: string; asks: string; cost_usd: number | null; unread: string | null; task_id: string | null;
   quiet: number; refused: string; carry_on: 'limit' | 'restart' | 'answered' | null; restarts: number };
 type Wait = { kind: 'limit' | 'offline' | 'restart'; from: string; to: string | null; why: string };
 
@@ -148,7 +148,7 @@ function askAgain(n: Note, which: (a: Approval) => boolean) {
 
 function readAgain(n: Note) {
   readers.get(n.idea_id)?.abort(); unask(n);
-  setNote(n, { state: 'waiting', why: null, understood: null, warning: null, files: '[]', asks: '[]' });
+  setNote(n, { state: 'waiting', why: null, understood: null, warning: null, unread: null, files: '[]', asks: '[]' });
   setBatchRow(n.batch_id, { told_at: null });
 }
 
@@ -159,7 +159,7 @@ function readNext() {
     if (n.state !== 'waiting' || readers.has(n.idea_id)) continue;   // has: an aborted reading of it is still ending
     const ac = new AbortController(); readers.set(n.idea_id, ac);
     setNote(n, { state: 'reading' });
-    void read(n, ac).catch(e => ({ f: { state: 'unread', why: (e as Error).message.slice(0, 300) } as Partial<Note>, asks: [] as Ask[] })).then(({ f, asks }) => {
+    void read(n, ac).catch(e => unreadable((e as Error).message)).then(({ f, asks }) => {
       readers.delete(n.idea_id);
       if (noteOf(n.batch_id, n.idea_id)?.state === 'reading') setNote(n, { ...f, asks: JSON.stringify(ask(n, asks)) });   // else dropped, moved or to be read again meanwhile
       readNext(); tellReady(); publish();
@@ -232,6 +232,9 @@ export function parseReading(text: string): { understood: string; warning: strin
   return { understood: s(r.understood, 600), warning: s(r.warning, 600), files, questions, permissions };
 }
 
+/** It can still be built, without questions. `unread` stays for the report; `why` is cleared when it starts. */
+const unreadable = (why: string) => ({ f: { state: 'unread', why: why.slice(0, 300), unread: why.slice(0, 300) } as Partial<Note>, asks: [] as Ask[] });
+
 async function read(n: Note, ac: AbortController): Promise<{ f: Partial<Note>; asks: Ask[] }> {
   const root = repoDir(n.project)!;
   const guard = codeGuard(root);   // the assessments' fence: it runs by itself, so it only reads, and no secrets
@@ -243,22 +246,33 @@ async function read(n: Note, ac: AbortController): Promise<{ f: Partial<Note>; a
   const allowed = bypassOn(n.project) ? 'What it may run: ordinary commands (tests, the app, reading), without asking. So list under "permissions" only what changes more than the code: a new dependency, the structure of a database, a slow or costly run.'
     : `What it may run: reading files and git, and ${may.length ? `these: ${may.map(x => x.slice(5, -1)).slice(0, 60).join('; ')}` : 'nothing else'}. Everything else is refused, so list what it needs to install, run and test its work.`;
   const system = [READ, `Their projects on this Mac:\n${projectFolders()}`, known && `What this project's own instructions and memory say:\n${known}`, allowed].filter(Boolean).join('\n\n');
-  const timer = setTimeout(() => ac.abort(new Error('timeout')), READ_MS);
-  let res: any = null;
-  try {
+  // One reading: its own time limit, and stopped too when the note is dropped or moved.
+  const once = async (): Promise<{ f: Partial<Note>; asks: Ask[] }> => {
+    const own = new AbortController(), stopped = () => own.abort(ac.signal.reason);
+    ac.signal.addEventListener('abort', stopped);
+    const timer = setTimeout(() => own.abort(new Error('timeout')), READ_MS);
+    let res: any = null;
+    try {
     for await (const m of query({ prompt: `The note, in their project "${n.project}":\n\n${notePrompt(n.idea_id)}\n\nRead the project in this folder and give the questions to settle before it is built.`,
       options: { pathToClaudeCodeExecutable: CLAUDE_BIN, model: process.env.DEVOS_BATCH_MODEL ?? 'sonnet', effort: 'medium', systemPrompt: system, cwd: root,
         tools: ['Read', 'Grep', 'Glob', 'Bash'], canUseTool: guard, hooks: { PreToolUse: [{ hooks: [hook] }] }, permissionMode: 'default',
-        maxTurns: 30, settingSources: [], persistSession: false, env: agentEnv(), abortController: ac } as any })) if (m.type === 'result') res = m;
+        maxTurns: 30, settingSources: [], persistSession: false, env: agentEnv(), abortController: own } as any })) if (m.type === 'result') res = m;
     if (!res || res.is_error || res.subtype !== 'success') throw new Error(String(res?.result ?? res?.errors?.join('; ') ?? 'the reading ended without an answer'));
     const r = parseReading(String(res.result ?? ''));
-    return { f: { state: 'ready', why: null, understood: r.understood, warning: r.warning || null, files: JSON.stringify(r.files), cost_usd: res.total_cost_usd ?? null },
+    return { f: { state: 'ready', why: null, unread: null, understood: r.understood, warning: r.warning || null, files: JSON.stringify(r.files), cost_usd: res.total_cost_usd ?? null },
       asks: [...(r.questions.length ? [{ tool: 'AskUserQuestion' as const, input: { questions: r.questions }, reason: null, rules: [] }] : []),
         ...r.permissions.filter(p => !may.includes(`Bash(${p.command})`)).map(p => ({ tool: 'Bash' as const, input: { command: p.command }, reason: p.why || null, rules: [`Bash(${p.command})`] }))] };
-  } catch (e) {
-    if (ac.signal.aborted && (ac.signal.reason as Error)?.message === 'timeout') return { f: { state: 'unread', why: `Reading it took longer than ${Math.ceil(READ_MS / 60_000)} minutes.` }, asks: [] };
-    throw e;
-  } finally { clearTimeout(timer); }
+    } catch (e) {
+      if ((own.signal.reason as Error)?.message === 'timeout') throw new Error(`Reading it took longer than ${Math.ceil(READ_MS / 60_000)} minutes.`);
+      throw e;
+    } finally { clearTimeout(timer); ac.signal.removeEventListener('abort', stopped); }
+  };
+  // Some readings fail now and then (seen 2026-12-26: one note of three, then fine three times over), so once more.
+  try { return await once(); } catch (e) {
+    if (ac.signal.aborted) throw e;
+    console.log(`[batch] reading ${n.idea_id} again: ${(e as Error).message.slice(0, 300)}`);
+  }
+  try { return await once(); } catch (e) { return unreadable(`Tried twice. ${(e as Error).message}`); }
 }
 
 /** Still open in the phone's queue: a question counts one by one, a permission is one. */
@@ -526,7 +540,7 @@ function noteView(n: Note) {
   const t = n.task_id ? getTask(n.task_id) : undefined, r = t ? reportOf(t.id) : null;
   const unasked = t ? (db.prepare("select data from events where task_id = ? and kind = 'batch_unasked' order by id").all(t.id) as { data: string }[]).flatMap(e => JSON.parse(e.data).questions as string[]) : [];
   const state = stateOf(n);
-  return { id: n.idea_id, title: n.title, project: n.project, state, understood: n.understood, warning: n.warning, files: JSON.parse(n.files) as string[],
+  return { id: n.idea_id, title: n.title, project: n.project, state, understood: n.understood, warning: n.warning, unread: n.unread, files: JSON.parse(n.files) as string[],
     why: n.why ?? (n.carry_on === 'limit' ? 'Cut off by your limit. It goes on when that resets.' : n.carry_on === 'restart' ? 'DevOS restarted. It goes on.' : n.carry_on === 'answered' ? 'You answered. It goes on as soon as there is a place.'
       : t?.status === 'needs_you' ? "It couldn't go on after the Mac was offline." : state === 'failed' ? String(t?.result ?? '').slice(0, 300) : null),
     asks: asksOf(n).map(approvalView),

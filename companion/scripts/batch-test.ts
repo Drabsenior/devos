@@ -70,6 +70,7 @@ async function turn(prompt) {
   say({ type: 'system', subtype: 'init', session_id: session, model: 'claude-haiku-stand-in', permissionMode: 'default', cwd: process.cwd(), tools: [], mcp_servers: [] });
   if (prompt.includes('give the questions')) {
     const k = Object.keys(READINGS).find(x => prompt.includes(x)); note({ read: k || 'other' });
+    if (prompt.includes('FLAKY') && !fs.existsSync(S + '/flaky')) { fs.writeFileSync(S + '/flaky', '1'); return end('Nothing came of it.'); }
     if (prompt.includes('SLEEPY')) return;                       // never answers
     await sleep(300); return end(READINGS[k] || READINGS.CLEAR);
   }
@@ -195,7 +196,7 @@ check('at most five questions, each once, options once each', many.questions.len
 
 // ---- Preparing ----
 ideas.addIdeaProject('no-code');
-const clear = add('demo', 'CLEAR KIND-CLEAR add a greeting'), asks0 = add('shop', 'ASKS KIND-MIDRUN date on the receipt'), garbled = add('demo', 'GARBLED KIND-PARTLY two screens'),
+const clear = add('demo', 'FLAKY CLEAR KIND-CLEAR add a greeting'), asks0 = add('shop', 'ASKS KIND-MIDRUN date on the receipt'), garbled = add('demo', 'GARBLED KIND-PARTLY two screens'),
   sleepy = add('demo', 'SLEEPY KIND-FAIL it fails'), homeless = add('no-code', 'KIND-NEED a shop account'), limit = add('shop', 'KIND-LIMIT long work'), idle = add('demo', 'KIND-IDLE with a server'),
   dropped = add('demo', 'KIND-CLEAR not this time'), built = add('demo', 'already built'), other = add('demo', 'KIND-CLEAR not picked');
 ideas.updateIdea(built, { status: 'built' });
@@ -221,6 +222,9 @@ check('the notes queue project by project', view().notes.map(n => n.project).joi
 check('every question of a note can be answered with a tap', inputOf(form).questions.every((q: any) => q.options.length >= 2));
 check('…and so do the commands it needs: not one allowed long ago, nor one that pushes or runs anything', perms.map(p => p.title).join() === 'Run: npm install date-fns,Run: npm install left-pad,Run: npm run lint' && perms[0].reason === 'To write the date', perms.map(p => p.title));
 check('a reading that fails says so, and the note can still run', of(garbled).state === 'unread' && !!of(garbled).why, of(garbled).why ?? '');
+const reads = (k: string) => readFileSync(`${scratch}/log.jsonl`, 'utf8').split('\n').filter(l => l.includes(`"read":"${k}"`)).length;
+check('a reading that fails once is tried again, and then counts', reads('CLEAR') === 2 && of(clear).state === 'ready' && !(of(clear) as any).unread, [reads('CLEAR'), of(clear).state]);
+check('one that fails twice was tried twice, no more', reads('GARBLED') === 2 && /^Tried twice\. Reading it took longer/.test(of(sleepy).why ?? '') && /^Tried twice\./.test(of(garbled).why ?? ''), [reads('GARBLED'), of(sleepy).why, of(garbled).why]);
 check('a reading that never ends is cut off', of(sleepy).state === 'unread' && /took longer/.test(of(sleepy).why ?? ''), of(sleepy).why ?? '');
 check('one notification: the questions are ready', listNotices().length === 1 && /6 questions/.test(listNotices()[0].body), listNotices().map((n: any) => n.body));
 check('nothing has started, and no branch was made', !(db.prepare('select count(*) n from tasks').get() as any).n && git('demo', 'branch', '--list', 'devos/*') === '');
@@ -264,6 +268,7 @@ check('never more than two builds at once', most === 2, most);
 const s = Object.fromEntries(Object.entries({ clear, asks: asks0, garbled, sleepy, homeless, limit, idle }).map(([k, id]) => [k, of(id)]));
 check('done: the clear note', s.clear.state === 'done' && s.clear.report?.finished === 'yes');
 check('needs you: one that asked for something only they can do, the others went on', s.homeless.state === 'needs_you' && s.homeless.needs.join() === 'Create the shop account', s.homeless.needs);
+check('the report still says why a note was built without questions', s.garbled.why !== (s.garbled as any).unread && /^Tried twice\./.test((s.garbled as any).unread ?? '') && /took longer/.test((s.sleepy as any).unread ?? ''), [(s.garbled as any).unread, (s.sleepy as any).unread]);
 check('needs you: one that finished only a part', s.garbled.state === 'needs_you' && s.garbled.report?.left === 'The second screen');
 check('failed: one that failed, with its reason', s.sleepy.state === 'failed' && /tests do not pass/.test(s.sleepy.why ?? ''), s.sleepy.why ?? '');
 check('done: the one the limit cut off, in the same session', s.limit.state === 'done' && log.some(l => l.start === 'LIMIT' && l.again) && view().waits.some(w => w.kind === 'limit' && w.to), view().waits);

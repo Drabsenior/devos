@@ -101,7 +101,7 @@ db.exec(`
 create table if not exists batches (id text primary key, status text not null, created_at text not null, updated_at text not null,
   told_at text, start_at text, started_at text, ended_at text, limit_until text, stopped integer not null default 0, log text not null default '[]');
 create table if not exists batch_notes (batch_id text not null, idea_id text not null, position integer not null, title text not null, project text not null,
-  state text not null, why text, understood text, warning text, files text not null default '[]', asks text not null default '[]', cost_usd real,
+  state text not null, why text, understood text, warning text, files text not null default '[]', asks text not null default '[]', cost_usd real, unread text,
   task_id text, quiet integer not null default 0, refused text not null default '[]', carry_on text, restarts integer not null default 0, primary key (batch_id, idea_id));
 create index if not exists batch_notes_task on batch_notes (task_id);
 `);

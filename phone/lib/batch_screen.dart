@@ -759,6 +759,7 @@ class _NoteResult extends StatelessWidget {
               const Icon(Icons.chevron_right),
             ]),
             if ('${note['why'] ?? ''}'.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text('${note['why']}')),
+            if ('${note['unread'] ?? ''}'.isNotEmpty) _line(theme, Icons.info_outline, 'Built without questions, DevOS couldn\'t read it: ${note['unread']}', color: Colors.orange),
             for (final n in (note['needs'] as List? ?? const [])) _line(theme, Icons.handyman, 'It asks you: $n', color: Colors.orange),
             if (!live && r != null) ...[
               if ('${r['summary'] ?? ''}'.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text('${r['summary']}', maxLines: 6, overflow: TextOverflow.ellipsis)),

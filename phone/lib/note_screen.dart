@@ -833,7 +833,7 @@ class _StyleLineState extends State<StyleLine> {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      '$by · ${styles.isEmpty ? 'default style' : styles.take(2).join(', ') + (styles.length > 2 ? ' +${styles.length - 2}' : '')}',
+                      '$by · ${styles.isEmpty ? 'short, plain words' : styles.take(2).join(', ') + (styles.length > 2 ? ' +${styles.length - 2}' : '')}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodySmall,
@@ -932,6 +932,7 @@ class _ChatPrefsSheetState extends State<ChatPrefsSheet> {
           ),
           const SizedBox(height: 20),
           Text('Everywhere', style: theme.textTheme.titleSmall),
+          Text('Short and in plain words unless you pick otherwise. Builds follow this too.', style: theme.textTheme.bodySmall),
           const SizedBox(height: 8),
           _styles('everywhere', p['everywhere'] as Json?, _every),
           if (widget.project != null) ...[

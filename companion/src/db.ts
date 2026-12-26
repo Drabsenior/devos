@@ -56,6 +56,24 @@ if (!new Set((db.prepare('pragma table_info(tasks)').all() as { name: string }[]
 { const c = new Set((db.prepare('pragma table_info(tasks)').all() as { name: string }[]).map(c => c.name));
   // What the latest run used (asked 2026-12-18: show which Claude a build runs on): model id, effort, permission mode.
   for (const k of ['run_model', 'run_effort', 'run_mode']) if (!c.has(k)) db.exec(`alter table tasks add column ${k} text`); }
+// Batches of notes built unattended (batch.ts, ADR 0021). Made here because tasks and notifications ask about them.
+// batches.status: draft (being read, or its questions answered), running, done, dropped. A note's `state` is where it stands
+// in the batch; once it has a build (task_id), the build's own status says the rest. quiet: nobody watches its build.
+db.exec(`
+create table if not exists batches (id text primary key, status text not null, created_at text not null, updated_at text not null,
+  told_at text, started_at text, ended_at text, limit_until text, stopped integer not null default 0, log text not null default '[]');
+create table if not exists batch_notes (batch_id text not null, idea_id text not null, position integer not null, title text not null, project text not null,
+  state text not null, why text, understood text, warning text, questions text not null default '[]', extra text, cost_usd real,
+  task_id text, quiet integer not null default 0, commands integer not null default 0, carry_on text, restarts integer not null default 0, primary key (batch_id, idea_id));
+create index if not exists batch_notes_task on batch_notes (task_id);
+`);
+/** This build runs unattended in a batch that is still going: it can't ask anyone, and nobody is told about it one by one. */
+export const inBatch = (taskId: string) => !!db.prepare(`select 1 from batch_notes n join batches b on b.id = n.batch_id
+  where n.task_id = ? and n.quiet = 1 and b.status = 'running'`).get(taskId);
+
+/** …and they allowed it beforehand to run commands without asking, though its project isn't on "Don't ask". */
+export const mayRunCommands = (taskId: string) => !!db.prepare('select 1 from batch_notes where task_id = ? and commands = 1').get(taskId);
+
 export type Task = { id: string; project: string; prompt: string; status: string; branch: string | null; worktree: string | null;
   session_id: string | null; result: string | null; cost_usd: number | null; created_at: string; updated_at: string;
   base_branch: string | null; base_commit: string | null; merged_commit: string | null; resume_failures: number; allowed_rules: string | null;

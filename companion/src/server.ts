@@ -35,6 +35,7 @@ import { devServers, startable, startDev, stopDev, devLog, openPreview, PREVIEW_
 import { claudeInfo, setClaudeChoice } from './claude.ts';
 import { phoneLink, linkPhone, flutterProjects, phoneRun, runLog, startRun, reload, stopRun, setReloadOnSave, logForClaude } from './phonerun.ts';
 import { listIdeas, createIdea, updateIdea, ideaToTask, addIdeaProject, checkReminders, mergeIdea, addToIdea, deleteIdea, orderIdeas, GENERAL, REMINDER } from './ideas.ts';
+import { addToBatch, answerNote, batchView, noteAction, startBatch, stopBatch } from './batch.ts';
 import { listPlans, scanPlans, mergePlan, dismissPlan, unmergePlan } from './plans.ts';
 import { dueView, answerDue } from './due.ts';
 import { openTerminal, listTerminals, closeTerminal, screenText, attachViewer } from './terminal.ts';
@@ -136,6 +137,16 @@ export function makeServer(token: string) {
         return send(res, 200, { idea: createIdea({ project: b.kind === REMINDER ? GENERAL : String(b.project || GENERAL), text: String(b.text ?? ''), urgency: b.urgency ?? 'month',
           kind: b.kind === REMINDER ? REMINDER : null }) }); }
       if (req.method === 'POST' && url.pathname === '/api/ideas/check') return send(res, 200, { due: await checkReminders() });
+      // Notes built overnight as one batch (batch.ts): pick them, answer their questions, start, and the report.
+      if (url.pathname === '/api/batch' && req.method === 'GET') return send(res, 200, batchView());
+      const bm = url.pathname.match(/^\/api\/batch(?:\/(answer|note|start|stop))?$/);
+      if (bm && req.method === 'POST') {
+        const b = await body(req);
+        try {
+          return send(res, 200, bm[1] === 'answer' ? answerNote(b.batch, String(b.note ?? ''), b.answers, b.extra) : bm[1] === 'note' ? noteAction(b.batch, String(b.note ?? ''), String(b.action ?? ''))
+            : bm[1] === 'start' ? startBatch(b.batch) : bm[1] === 'stop' ? stopBatch(b.batch) : addToBatch(b.ids));
+        } catch (e) { return send(res, 422, { error: (e as Error).message }); }
+      }
       // Your priority lists: the order within one (top to bottom); and plans DevOS found to merge.
       if (req.method === 'POST' && url.pathname === '/api/ideas/order') { const b = await body(req); return send(res, 200, orderIdeas(b.priority, b.ids)); }
       if (req.method === 'GET' && url.pathname === '/api/plans') return send(res, 200, listPlans());

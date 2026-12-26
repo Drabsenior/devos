@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'autorun_screen.dart';
+import 'batch_screen.dart' show BatchCard, BatchScreen, batchLine, inRunningBatch;
 import 'compose.dart';
 import 'reminders_screen.dart';
 import 'ideas_screen.dart'
@@ -335,7 +336,7 @@ class HomeScreen extends StatelessWidget {
                 ),
               )
             : onMac
-            ? _columns([needs], [..._active(context, store), ..._recent(context, store)], today)
+            ? _columns([BatchCard(store: store), needs], [..._active(context, store), ..._recent(context, store)], today)
             : ListView(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
           children: [
@@ -351,6 +352,7 @@ class HomeScreen extends StatelessWidget {
               childAspectRatio: 1.45,
               children: tiles,
             ),
+            BatchCard(store: store),
             needs,
             ..._active(context, store),
             ..._recent(context, store),
@@ -375,7 +377,8 @@ class HomeScreen extends StatelessWidget {
     // Only the most recent few of each kind (asked 2026-12-16): the rest are on their own pages.
     // Waiting for you first, then working, then queued.
     const order = ['waiting_approval', 'waiting_you', 'running', 'paused_offline', 'queued'];   // waiting_you: done its part, waits for what it asked you
-    final allRunning = store.sortedTasks.where((t) => order.contains(t['status'])).toList()
+    // A running batch's builds are in its own card.
+    final allRunning = store.sortedTasks.where((t) => order.contains(t['status']) && !inRunningBatch(store, t['id'] as String)).toList()
       ..sort((a, b) => order.indexOf(a['status'] as String).compareTo(order.indexOf(b['status'] as String)));
     final running = allRunning.take(3).toList();
     final allTalks = store.ideas.values.where((i) => i['chat_id'] != null && within(i['touched_at'], const Duration(days: 1))).toList()
@@ -822,6 +825,12 @@ class AppMenu extends StatelessWidget {
           'Ideas and plans, by project',
           () => go(NotesScreen(store: store)),
           badge: store.ideasDue + store.inboxWaiting,
+        ),
+        item(
+          Icons.nightlight_outlined,
+          'Overnight batch',
+          store.batch == null ? 'Notes built while you sleep' : batchLine(store.batch!),
+          () => go(BatchScreen(store: store)),
         ),
         item(
           Icons.checklist,

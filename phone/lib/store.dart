@@ -194,6 +194,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     for (final id in prefs.getStringList('pending_stops') ?? const <String>[]) {
       stopState[id] = 'pending';
     }
+    _loadBatchDrafts(prefs);
     loaded = true;
     notifyListeners();
     if (pairing != null) _start();
@@ -228,6 +229,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     stuck.clear();
     inbox.clear();
     usage = null;
+    batch = lastBatch = null;
     mac = null;
     lastId = 0;
     _seenIds.clear();
@@ -381,7 +383,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _hydrate() async {
     await Future.wait([
       refreshNotices(), refreshUsage(), refreshIdeas(), refreshInbox(), refreshAutorun(), refreshPrompts(), refreshChats(),
-      refreshThreads(), refreshPlans(), refreshDue(), refreshLive(), refreshTasks(), refreshActivities(), refreshMac(), refreshClaude(), refreshFlutterProjects(),
+      refreshThreads(), refreshPlans(), refreshDue(), refreshLive(), refreshTasks(), refreshActivities(), refreshMac(), refreshClaude(), refreshFlutterProjects(), refreshBatch(),
     ].map((f) => f.catchError((_) {})));
     synced = true;
     notifyListeners();
@@ -532,6 +534,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       case 'threads':
         refreshThreads().catchError((_) {});
         _dueSoon();
+      case 'batch':
+        refreshBatch().catchError((_) {});
       case 'plans':
         refreshPlans().catchError((_) {});
       case 'notice':
@@ -1090,6 +1094,95 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       ..clear()
       ..addEntries(items.map((i) => MapEntry((i as Json)['id'] as String, i)));
     notifyListeners();
+  }
+
+  // ---- Notes built overnight as one batch (ADR 0021) ----
+  Json? batch;       // the one being prepared or running, else the last one
+  Json? lastBatch;   // the last one that ended, beside a newer one
+  /// Notes being picked for a batch on the Notes page; null: not picking.
+  Set<String>? picking;
+  /// Answers picked or written but not sent yet, by [batchKey]: kept on this phone, also when the app is closed.
+  final Map<String, Json> batchDrafts = {};
+  static const _extra = {'id': 'extra', 'question': ''};   // what they add to the note itself
+  String batchKey(String noteId, [Json q = _extra]) => '${batch?['id']}/$noteId/${q['id']}/${q['question']}';
+
+  void setPicking(Set<String>? ids) {
+    picking = ids;
+    notifyListeners();
+  }
+
+  void _loadBatchDrafts(SharedPreferences prefs) {
+    try {
+      batchDrafts.addAll({for (final e in (jsonDecode(prefs.getString('batch_drafts') ?? '{}') as Json).entries) e.key: e.value as Json});
+    } catch (_) {}
+  }
+
+  Future<void> _saveBatchDrafts() async => (await SharedPreferences.getInstance()).setString('batch_drafts', jsonEncode(batchDrafts));
+
+  /// `d`: {picked, text, skipped}; null forgets it.
+  void setBatchDraft(String key, Json? d) {
+    d == null ? batchDrafts.remove(key) : batchDrafts[key] = d;
+    _saveBatchDrafts();
+    notifyListeners();
+  }
+
+  void setBatch(Json j) {
+    batch = j['batch'] as Json?;
+    lastBatch = j['previous'] as Json?;
+    // Answers to questions that are gone (the note was dropped or read again, the batch started) are of no use.
+    final open = batch?['status'] != 'draft' ? const <String>{} : {
+      for (final n in batchNotes(batch)) ...[
+        batchKey(n['id'] as String),
+        for (final q in (n['questions'] as List).cast<Json>()) batchKey(n['id'] as String, q),
+      ],
+    };
+    final had = batchDrafts.length;
+    batchDrafts.removeWhere((k, _) => !open.contains(k));
+    if (batchDrafts.length != had) _saveBatchDrafts();
+    notifyListeners();
+  }
+
+  Future<void> refreshBatch() async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/batch'), headers: _headers).timeout(const Duration(seconds: 15));
+    if (r.statusCode == 200) setBatch(jsonDecode(r.body) as Json);
+  }
+
+  Future<void> batchCall(String path, Json body) async => setBatch(await _post('/api/batch$path', body));
+  /// Put notes in the batch being prepared (a new one when there is none): DevOS reads them for questions.
+  Future<void> batchAdd(Iterable<String> ids) => batchCall('', {'ids': ids.toList()});
+  /// 'drop': take it out; 'read': read it again.
+  Future<void> batchNote(String noteId, String action) => batchCall('/note', {'batch': batch?['id'], 'note': noteId, 'action': action});
+  Future<void> batchStop() => batchCall('/stop', {'batch': batch?['id']});
+
+  bool batchUnsent(Json note) => batchDrafts.keys.any((k) => k.startsWith('${batch?['id']}/${note['id']}/'));
+
+  /// Send what was picked and written for one note.
+  Future<void> batchAnswer(Json note) async {
+    final id = note['id'] as String, answers = <String, Json?>{}, sent = <String, Json>{};
+    for (final q in (note['questions'] as List).cast<Json>()) {
+      final d = batchDrafts[batchKey(id, q)];
+      if (d == null) continue;
+      sent[batchKey(id, q)] = d;
+      final empty = d['skipped'] != true && (d['picked'] as List).isEmpty && '${d['text']}'.trim().isEmpty;
+      answers[q['id'] as String] = empty ? null : d;   // null takes an answer back
+    }
+    final extra = batchDrafts[batchKey(id)];
+    if (extra != null) sent[batchKey(id)] = extra;
+    if (sent.isEmpty) return;
+    await batchCall('/answer', {'batch': batch?['id'], 'note': id, 'answers': answers, if (extra != null) 'extra': extra['text']});
+    sent.forEach((k, d) {
+      if (identical(batchDrafts[k], d)) batchDrafts.remove(k);   // unless they changed it meanwhile
+    });
+    _saveBatchDrafts();
+    notifyListeners();
+  }
+
+  /// Start it: answers picked but not sent go first.
+  Future<void> batchStart() async {
+    for (final n in batchNotes(batch)) {
+      if (batchUnsent(n)) await batchAnswer(n);
+    }
+    await batchCall('/start', {'batch': batch?['id']});
   }
 
   // ---- Ideas (milestone 6) ----
@@ -1733,3 +1826,6 @@ class _Refused implements Exception {
   @override
   String toString() => message;
 }
+
+/// The notes of a batch, in the order they run.
+List<Json> batchNotes(Json? batch) => ((batch?['notes'] as List?) ?? const []).cast<Json>();

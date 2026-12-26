@@ -271,6 +271,14 @@ export function deleteIdea(id: string) {
 export function ideaToTask(id: string, queue = false, auto = false, when: 'leftover' | 'reset' = 'leftover', extra = '') {
   const i = getRow(id); if (!i) throw new Error('no such note');
   if (!hasCode(i.project)) throw new Error(`${i.project} is notes only: DevOS has no code for it on this Mac`);
+  let t = startTask(i.project, notePrompt(id) + (extra.trim() ? `\n\nThe developer's instruction for this build: ${extra.trim()}` : ''), queue || auto);
+  if (auto) t = setAutoRun(t.id, true, when);
+  return { idea: save(id, { status: 'building', task_id: t.id }), task: t };
+}
+
+/** A note as a build gets it: its words, what was worked out in its chat, and what it refers to. */
+export function notePrompt(id: string): string {
+  const i = getRow(id); if (!i) throw new Error('no such note');
   let prompt = i.transcript && i.transcript !== i.text ? `${i.text}\n\n(From a voice memo. Exact words: "${i.transcript}")` : i.text;
   // What was worked out in the note's chat goes with it: the task builds what was agreed, not only the first words.
   const msgs = db.prepare(`select m.role, m.text from chat_messages m join chats c on c.id = m.chat_id where c.idea_id = ? order by m.at desc limit 12`)
@@ -282,10 +290,7 @@ export function ideaToTask(id: string, queue = false, auto = false, when: 'lefto
   let refs: Ref[] = []; try { refs = JSON.parse(i.refs ?? '[]'); } catch {}
   const related = refsText(refs, projectFolder(i.project));
   if (related) prompt += `\n\nWhat the note refers to (found by DevOS from its words; read these first):\n${related}`;
-  if (extra.trim()) prompt += `\n\nThe developer's instruction for this build: ${extra.trim()}`;
-  let t = startTask(i.project, prompt, queue || auto);
-  if (auto) t = setAutoRun(t.id, true, when);
-  return { idea: save(id, { status: 'building', task_id: t.id }), task: t };
+  return prompt;
 }
 
 /** Send what has come due as one push, and schedule each idea's next reminder. Returns the ideas that came due. */

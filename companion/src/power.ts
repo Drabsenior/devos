@@ -13,7 +13,7 @@ import { embeddedTailnet, missingTools } from './config.ts';
 const missing = missingTools();
 
 let child: ChildProcess | null = null;
-let busy = false;
+let busy = false, batch = false;
 let away: { since: string; sawLocked: boolean; warned: boolean; source: string } | null = null;
 /** Away mode on battery (asked 2026-12-16): it keeps working with the lid open, warns at WARN_AT and ends at STOP_AT.
  *  With the lid closed on battery macOS sleeps whatever DevOS asks, so that's said, not attempted. */
@@ -22,7 +22,7 @@ const sleeps: { from: number; to: number }[] = [];
 let lastTick = Date.now();
 
 function apply() {
-  const want = busy || !!away;
+  const want = busy || batch || !!away;
   if (want && !child) {
     child = spawn('/usr/bin/caffeinate', ['-s', '-i', '-w', String(process.pid)], { stdio: 'ignore' });
     child.on('exit', () => { child = null; });
@@ -31,6 +31,9 @@ function apply() {
 
 /** Called whenever the set of working tasks changes. */
 export function setBusy(b: boolean) { if (b !== busy) { busy = b; apply(); publish(); } }
+
+/** A batch of notes is running (batch.ts): awake for all of it, also between builds and while it waits for a usage reset. */
+export function setBatch(b: boolean) { if (b !== batch) { batch = b; apply(); publish(); } }
 
 export function setAway(on: boolean, why: string) {
   if (on === !!away) return;
@@ -71,6 +74,8 @@ export type MacStatus = { power: string; battery: number | null; keeping_awake: 
   online: boolean | null; last_sleep: { from: string; to: string } | null; missing_tools: string[];
   tailnet: { state: string; host: string | null; dns: string | null } | null };
 let online: boolean | null = null;
+/** null: not checked yet. */
+export const isOnline = () => online;
 export function setOnline(o: boolean) { if (o !== online) { online = o; publish(); } }
 
 export function status(): MacStatus {

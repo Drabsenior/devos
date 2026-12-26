@@ -17,6 +17,7 @@ import { startTerminals } from './terminal.ts';
 import { startIdeas } from './ideas.ts';
 import { reconcileMerged } from './review.ts';
 import { startAutorun } from './autorun.ts';
+import { startBatches } from './batch.ts';
 import { startPrompts } from './prompts.ts';
 import { startThreads } from './threads.ts';
 import { startPlans } from './plans.ts';
@@ -38,6 +39,7 @@ startIdeas();   // its listener first, so a build found merged by hand also mark
 const merged = () => { try { const f = reconcileMerged(); if (f.length) console.log(`[review] merged outside DevOS: ${f.join(', ')}`); } catch (e) { console.error('[review] reconcile:', e); } };
 setTimeout(merged, 20_000).unref(); setInterval(merged, 30 * 60_000).unref();
 startAutorun();
+startBatches();   // notes built overnight as one batch (ADR 0021): goes on where a restart cut it off
 startPrompts();
 startThreads();   // replaces Unfinished work (sessions.ts) and its daily push
 startPlans();     // finds plans in notes and suggests merging a project's parts of one plan

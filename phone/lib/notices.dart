@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'activities_screen.dart';
+import 'batch_screen.dart' show BatchScreen;
 import 'busy.dart';
 import 'ideas_screen.dart';
 import 'note_screen.dart' show NoteScreen;
@@ -29,6 +30,7 @@ void openNotice(NavigatorState nav, Store store, Json data) {
     'due' => DueScreen(store: store),
     'reminders' => RemindersScreen(store: store),
     'usage' => UsageScreen(store: store),
+    'batch' => BatchScreen(store: store),
     'activities' => data['project'] is String ? ActivitiesScreen(store: store, project: data['project'] as String) : null,
     'activity' => data['activity_id'] is String ? ActivityScreen(store: store, id: data['activity_id'] as String) : null,
     _ => data['task_id'] is String

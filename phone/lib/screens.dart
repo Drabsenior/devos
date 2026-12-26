@@ -678,8 +678,17 @@ class TaskEntry extends StatelessWidget {
           ? 'Background commands finished'
           : 'Still running in the background: ${(d['tasks'] as List).map((t) => t['description']).join(' · ')}',
           style: const TextStyle(fontSize: 12, color: Colors.grey, fontStyle: FontStyle.italic)),
-      'background_stopped' => Text('Ended background commands so your new message could run', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+      'background_stopped' => Text('Ended background commands so ${(d['why'] ?? 'your new message') == 'your new message' ? 'your new message could run' : '${d['why']}'}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
       'note' => Text('${d['text'] ?? ''}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+      // In a batch overnight (ADR 0021): how it says it went, and what it would have asked you.
+      'batch_report' => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(switch (d['finished']) { 'yes' => 'For your report: finished', 'partly' => 'For your report: partly finished', _ => 'For your report: not finished' },
+              style: const TextStyle(fontWeight: FontWeight.w600)),
+          for (final a in (d['assumptions'] as List? ?? const [])) Text('• Assumed: $a'),
+          if ('${d['left'] ?? ''}'.isNotEmpty) Text('Left: ${d['left']}'),
+        ]),
+      'batch_unasked' => Text('Would have asked you, and decided by itself: ${(d['questions'] as List).join(' ')}',
+          style: const TextStyle(fontStyle: FontStyle.italic)),
       'preapproved' => Text('Runs without asking: ${(d['labels'] as List).join(' · ')}',
           style: const TextStyle(fontSize: 12, color: Colors.grey)),
       'snapshot' => const Text('Saved the agent\'s changes to its branch', style: TextStyle(fontStyle: FontStyle.italic)),

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'batch_screen.dart' show BatchButton, PickBar, pickNote, pickable, stopPicking;
 import 'busy.dart';
 import 'due_screen.dart' show dueDay, daysUntil;
 import 'note_screen.dart' show NoteScreen, showNote;
@@ -191,6 +192,7 @@ class _NotesScreenState extends State<NotesScreen> {
 
   @override
   void dispose() {
+    if (widget.store.picking != null) Future.microtask(() => widget.store.setPicking(null));   // a page under this one may show it too
     _list.dispose();
     _q.dispose();
     super.dispose();
@@ -342,7 +344,7 @@ class _NotesScreenState extends State<NotesScreen> {
       'planning': 'Plans you are still thinking through.',
     };
     return [
-      if (store.planMerges.isNotEmpty) ...[
+      if (store.planMerges.isNotEmpty && store.picking == null) ...[
         header('One plan?', store.planMerges.length),
         for (final m in store.planMerges) PlanMergeCard(key: ValueKey('plan-${m['id']}'), store: store, merge: m),
       ],
@@ -437,7 +439,9 @@ class _NotesScreenState extends State<NotesScreen> {
       builder: (context, _) {
         final store = widget.store;
         final theme = Theme.of(context);
-        final all = store.ideas.values.toList();
+        final picking = store.picking != null;   // notes for a batch: only those that can still be built
+        if (picking && _tab == 'projects') _tab = 'days';
+        final all = store.ideas.values.where((i) => !picking || pickable(store, i)).toList();
         final byProject = <String, List<Json>>{};
         for (final i in all) {
           byProject.putIfAbsent(i['project'] as String, () => []).add(i);
@@ -462,8 +466,10 @@ class _NotesScreenState extends State<NotesScreen> {
         );
         return Scaffold(
           appBar: AppBar(
-            title: const Text('Notes'),
+            leading: picking ? CloseButton(onPressed: () => stopPicking(context, store)) : null,
+            title: Text(picking ? 'Pick notes for tonight' : 'Notes'),
             actions: [
+              if (!picking) BatchButton(store: store),
               IconButton(
                 tooltip: 'Projects',
                 icon: const Icon(Icons.folder_outlined),
@@ -472,7 +478,8 @@ class _NotesScreenState extends State<NotesScreen> {
               ConnectionChip(store: store),
             ],
           ),
-          floatingActionButton: AddFab(store: store, noteOnly: true),
+          floatingActionButton: picking ? null : AddFab(store: store, noteOnly: true),
+          bottomNavigationBar: picking ? PickBar(store: store) : null,
           body: Column(
             children: [
               Expanded(
@@ -488,10 +495,10 @@ class _NotesScreenState extends State<NotesScreen> {
                       Padding(
                         padding: const EdgeInsets.only(top: 4, bottom: 4),
                         child: SegmentedButton<String>(
-                          segments: const [
-                            ButtonSegment(value: 'lists', icon: Icon(Icons.low_priority), label: Text('Priorities')),
-                            ButtonSegment(value: 'days', icon: Icon(Icons.history), label: Text('By day')),
-                            ButtonSegment(value: 'projects', icon: Icon(Icons.folder_outlined), label: Text('By project')),
+                          segments: [
+                            const ButtonSegment(value: 'lists', icon: Icon(Icons.low_priority), label: Text('Priorities')),
+                            const ButtonSegment(value: 'days', icon: Icon(Icons.history), label: Text('By day')),
+                            if (!picking) const ButtonSegment(value: 'projects', icon: Icon(Icons.folder_outlined), label: Text('By project')),
                           ],
                           selected: {_tab},
                           showSelectedIcon: false,
@@ -507,8 +514,9 @@ class _NotesScreenState extends State<NotesScreen> {
                             child: Text('No notes match.', textAlign: TextAlign.center, style: theme.textTheme.bodyMedium),
                           ),
                       ] else ...[
-                        for (final i in onTheWay) ThoughtCard(store: store, item: i),
-                        if (decide.isNotEmpty) ...[
+                        if (!picking)
+                          for (final i in onTheWay) ThoughtCard(store: store, item: i),
+                        if (decide.isNotEmpty && !picking) ...[
                           header('Needs a decision', decide.length),
                           for (final i in decide) ThoughtCard(store: store, item: i),
                         ],
@@ -699,13 +707,18 @@ class NoteTile extends StatelessWidget {
     final theme = Theme.of(context);
     final u = idea['urgency'] as String?;
     final status = idea['status'] as String;
+    // Picking notes for a batch, on the Notes page: a tap ticks it.
+    final pick = store.picking != null && context.findAncestorWidgetOfExactType<NotesScreen>() != null;
+    final id = idea['id'] as String;
     final tile = Semantics(
       container: true,
       child: ListTile(
         // its own item for screen readers, not merged into the project card
         contentPadding: EdgeInsets.zero,
         dense: true,
-        leading: number != null
+        leading: pick
+            ? Checkbox(value: store.picking!.contains(id), onChanged: (_) => pickNote(store, id))
+            : number != null
             ? SizedBox(
                 width: 22,
                 child: Text(
@@ -739,9 +752,10 @@ class NoteTile extends StatelessWidget {
               idea['remind_by'] == 'you' ? dateLabel(idea['remind_at'] as String?) : whenLabel(idea['remind_at'] as String?),
           ].where((x) => x.isNotEmpty).join(' · '),
         ),
-        onLongPress: openStatuses.contains(status) ? () => showPriorityPicker(context, store, idea) : null,
-        trailing:
-            trailing ??
+        onLongPress: openStatuses.contains(status) && !pick ? () => showPriorityPicker(context, store, idea) : null,
+        trailing: pick
+            ? null
+            : trailing ??
             (idea['due'] == true
                 ? Icon(Icons.notifications_active, color: Colors.red.shade300, size: 20)
                 : (idea['replies'] as int? ?? 0) > 0
@@ -754,10 +768,10 @@ class NoteTile extends StatelessWidget {
                     ],
                   )
                 : null),
-        onTap: () => showNote(context, store, idea['id'] as String),
+        onTap: pick ? () => pickNote(store, id) : () => showNote(context, store, id),
       ),
     );
-    return swipe ? swipeNote(context, store, idea, tile) : tile;
+    return swipe && !pick ? swipeNote(context, store, idea, tile) : tile;
   }
 }
 

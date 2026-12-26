@@ -15,6 +15,7 @@ import 'inbox_screen.dart' show kMemoConfig;
 import 'live_screen.dart' show LiveSessionScreen, liveActive, liveStatus;
 import 'needs_card.dart';
 import 'choices.dart' show askerTitle;
+import 'folded.dart';
 import 'notices.dart' show openAsker;
 import 'note_screen.dart' show NoteScreen;
 import 'prompts_screen.dart' show ago;
@@ -350,9 +351,17 @@ class WorkspaceState extends State<Workspace> {
             for (final i in notes.take(12))
               _Line(priorityIcons[i['priority']] ?? Icons.notes, i['title'] as String,
                   [if (i['priority'] != null) '${i['priority']}', if (i['due'] == true) 'reminder'].join(' · '), () => _push(NoteScreen(store: store, ideaId: i['id'] as String))),
-            const _Sub('Due'),
-            if (due.isEmpty) const _Quiet('Nothing due.'),
-            for (final d in due.take(10)) _Line(Icons.alarm, d['title'] as String, _dueWord((d['days'] as num).toInt()), null, late: (d['days'] as num) < 0),
+            FoldedSection(
+              key: ValueKey('ws-due-$p'),
+              total: due.length,
+              limit: FoldedSection.firstDue,
+              builder: (open) => [
+                const _Sub('Due'),
+                if (due.isEmpty) const _Quiet('Nothing due.'),
+                for (final d in open ? due : due.take(FoldedSection.firstDue))
+                  _Line(Icons.alarm, d['title'] as String, _dueWord((d['days'] as num).toInt()), null, late: (d['days'] as num) < 0),
+              ],
+            ),
           ],
         ),
       if (p != null)

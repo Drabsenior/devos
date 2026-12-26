@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'activities_screen.dart' show ActivityScreen;
 import 'busy.dart';
+import 'folded.dart';
 import 'ideas_screen.dart' show projectLabel;
 import 'inbox_screen.dart' show showError;
 import 'note_screen.dart' show showNote;
@@ -194,7 +195,7 @@ class DueCard extends StatelessWidget {
     final items = (store.due?['items'] as List? ?? const []).cast<Json>().where((i) => (i['days'] as num) <= 7).toList();
     if (items.isEmpty) return const SizedBox.shrink();
     final crmLate = items.where((i) => i['source'] == 'activity' && (i['days'] as num) < 0).length;
-    final shown = items.where((i) => !(i['source'] == 'activity' && (i['days'] as num) < 0) && (i['days'] as num) <= 1).take(4).toList();
+    final urgent = items.where((i) => !(i['source'] == 'activity' && (i['days'] as num) < 0) && (i['days'] as num) <= 1).toList();
     final late = items.where((i) => (i['days'] as num) < 0).length, today = items.where((i) => i['days'] == 0).length;
     final week = items.where((i) => (i['days'] as num) > 0).length;
     void all() => Navigator.push(context, MaterialPageRoute(builder: (_) => DueScreen(store: store)));
@@ -213,7 +214,11 @@ class DueCard extends StatelessWidget {
             ),
             TextButton(onPressed: all, child: const Text('All')),
           ]),
-          for (final i in shown) DueRow(store: store, item: i),
+          FoldedSection(
+            total: urgent.length,
+            limit: FoldedSection.firstDue,
+            builder: (open) => [for (final i in open ? urgent : urgent.take(FoldedSection.firstDue)) DueRow(store: store, item: i)],
+          ),
           if (crmLate > 0)
             ListTile(
               contentPadding: EdgeInsets.zero,
@@ -224,7 +229,7 @@ class DueCard extends StatelessWidget {
               trailing: const Icon(Icons.chevron_right),
               onTap: all,
             ),
-          if (shown.isEmpty && crmLate == 0)
+          if (urgent.isEmpty && crmLate == 0)
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: Text('Nothing late, today or tomorrow. ${items.length} due later this week.', style: theme.textTheme.bodySmall),
@@ -266,11 +271,20 @@ class _DueScreenState extends State<DueScreen> {
         if (xs.isEmpty) return const [];
         final crm = xs.where((i) => i['source'] == 'activity').toList();
         final mine = xs.where((i) => i['source'] != 'activity').toList();
+        // Many CRM ones together fold into one row of their own (they have their own page).
+        final grouped = crm.length > 3;
+        final rows = [...mine, if (!grouped) ...crm];
         return [
-          header(t, xs.length, c),
-          for (final i in mine) DueRow(store: store, item: i),
-          // Many CRM ones together fold into one row (they have their own page).
-          if (crm.length > 3)
+          FoldedSection(
+            key: ValueKey('due-$t'),
+            total: rows.length,
+            limit: FoldedSection.firstDue,
+            builder: (open) => [
+              header(t, xs.length, c),
+              for (final i in open ? rows : rows.take(FoldedSection.firstDue)) DueRow(store: store, item: i),
+            ],
+          ),
+          if (grouped)
             Theme(
               data: theme.copyWith(dividerColor: Colors.transparent),
               child: ExpansionTile(
@@ -279,9 +293,7 @@ class _DueScreenState extends State<DueScreen> {
                 title: Text('${crm.length} CRM activities'),
                 children: [for (final i in crm) DueRow(store: store, item: i)],
               ),
-            )
-          else
-            for (final i in crm) DueRow(store: store, item: i),
+            ),
         ];
       }
 

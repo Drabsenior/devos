@@ -15,7 +15,8 @@ import 'store.dart';
 import 'threads_screen.dart' show showThread;
 import 'project_picker.dart';
 import 'scroll_down.dart';
-import 'run_status.dart' show ClaudeChip;
+import 'start_where.dart' show askWhere;
+import 'run_status.dart' show ClaudeChip, StopControl;
 
 /// Open a note: its words, its reminder, where it stands, and its conversation with Claude.
 void showNote(BuildContext context, Store store, String ideaId) =>
@@ -185,10 +186,23 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
     });
   }
 
+  /// Where the note's first build starts. Asked once, when DevOS only guessed the project and wasn't sure, or the note
+  /// reads like an app of its own (2026-12-25). Null: they closed the question, so nothing starts.
+  Future<Json?> _where() async {
+    final idea = store.ideas[_ideaId];
+    final hint = idea?['start_hint'] as Json?;
+    if (hint?['unsure'] != true || idea?['task_id'] != null) return const {};
+    final c = await askWhere(context, store, guess: idea?['project'] as String?, newName: '${hint!['new_name'] ?? ''}', basedOn: '${hint['based_on'] ?? ''}', where: false);
+    if (c == null) return null;
+    return c['action'] == 'new_project' ? {'new_project': c['project'], 'based_on': c['based_on']} : {'project': c['project']};
+  }
+
   Future<void> _build({bool queue = false, String? auto}) async {
     final nav = Navigator.of(context);
+    final where = await _where();
+    if (where == null || !mounted) return;
     await _do(() async {
-      final taskId = await store.ideaToTask(_ideaId!, queue: queue || auto != null, auto: auto != null, when: auto ?? 'leftover');
+      final taskId = await store.ideaToTask(_ideaId!, queue: queue || auto != null, auto: auto != null, when: auto ?? 'leftover', where: where);
       // Built from a conversation: stay in it and watch the work below the messages (asked 2026-12-16).
       // Without one, the task's own page.
       if (!queue && auto == null && _chatId == null) nav.push(MaterialPageRoute(builder: (_) => TaskScreen(store: store, taskId: taskId)));
@@ -327,15 +341,10 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
                 if (chatId != null) Expanded(child: StyleLine(store: store, project: idea['project'] as String?, code: _code)),
               ]),
             ),
-          // Before a conversation, the box adds to the note itself (keep talking it out); after "Chat", it talks to Claude.
-          if (idea != null && chatId == null)
-            CaptureBar(
-              store: store,
-              hint: 'Add more…',
-              onText: (t) => store.noteAdd(_ideaId!, t),
-              onVoice: (path) => store.sendRecording(path, toNote: _ideaId!, add: true),
-            )
-          else if (idea != null && idea['has_code'] == true)
+          // The box always talks to Claude, even before a conversation (2026-12-24: "fix it" typed under a new note was only
+          // added to its text, and nothing happened). Claude answers, or builds; a note filed under a project without code
+          // is moved to the right one first (chat.ts).
+          if (idea != null && idea['has_code'] == true)
             // One box: Ask talks about it, Build does it (starts the build, or tells the one there is).
             SessionComposer(
               store: store,
@@ -353,7 +362,7 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
           else if (idea != null)
             CaptureBar(
               store: store,
-              hint: store.pendingChat(chatId).isNotEmpty ? 'Tap a button above, or say something else…' : writing ? 'Claude is writing…' : _code ? 'Ask, or tell Claude what to do…' : 'Reply…',
+              hint: store.pendingChat(chatId).isNotEmpty ? 'Tap a button above, or say something else…' : writing ? 'Claude is writing…' : 'Ask, or say what to fix or build…',
               onText: (t) => store.noteSay(_ideaId!, t, code: _code),
               onVoice: (path) => store.sendRecording(path, toNote: _ideaId!, code: _code),
             ),
@@ -695,9 +704,11 @@ String _looked(Json m) {
 
 /// One message of a conversation; Claude's finished replies can be added to the note.
 class ChatBubble extends StatelessWidget {
-  const ChatBubble({super.key, required this.m, this.onKeep});
+  const ChatBubble({super.key, required this.m, this.store, this.onKeep});
   final Json m;
   final Future<void> Function(String id)? onKeep;
+  /// With it, a reply being written has a Stop button.
+  final Store? store;
 
   @override
   Widget build(BuildContext context) {
@@ -740,6 +751,8 @@ class ChatBubble extends StatelessWidget {
                 if (u != null) launchUrl(u, mode: LaunchMode.externalApplication);
               },
             ),
+          if (!you && writing && store != null)
+            StopControl(store: store!, taskId: Store.replyKey('${m['chat_id']}', '${m['id']}'), compact: true),
           if (!you && m['status'] == 'done' && (_looked(m).isNotEmpty || '${m['engine'] ?? ''}'.isNotEmpty))
             Padding(
               padding: const EdgeInsets.only(top: 8),

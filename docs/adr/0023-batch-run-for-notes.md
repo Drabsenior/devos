@@ -1,4 +1,4 @@
-# ADR 0021: Several notes built as one batch, at any time, with their questions asked first
+# ADR 0023: Several notes built as one batch, at any time, with their questions asked first
 
 ## Status
 Proposed (2026-12-26). Builds on ADR 0005 to 0009 and 0019. Changes nothing for builds outside a batch.

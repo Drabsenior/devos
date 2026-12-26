@@ -1,4 +1,4 @@
-// Several notes built as one batch (ADR 0021), on their own data and projects folder. No Claude calls: the agent is a small
+// Several notes built as one batch (ADR 0023), on their own data and projects folder. No Claude calls: the agent is a small
 // stand-in program that speaks Claude Code's protocol and does what each made-up note says (finishes, asks, gets stuck, fails,
 // runs into the limit, goes silent). Under a minute: its parts run side by side, each on its own data. Checked: questions and
 // permissions asked before the start through the phone's own queue (asks.ts) and the permission memory, their answers in the

@@ -1,5 +1,5 @@
 // Several notes built as one batch, at any time (asked 2026-12-26: "an option where [it] asks me for clarification beforehand
-// about … each of my notes before I start", and "it doesn't have to be overnight"; ADR 0021). Pick notes on the Notes page;
+// about … each of my notes before I start", and "it doesn't have to be overnight"; ADR 0023). Pick notes on the Notes page;
 // DevOS reads them and asks what only you can answer, with the cards every question and permission has; "Start batch" builds
 // them, now or at a time you pick; this page is the report, while it runs and after. Companion side: batch.ts.
 import 'dart:async';

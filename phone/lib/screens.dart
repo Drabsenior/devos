@@ -66,8 +66,11 @@ class _PairScreenState extends State<PairScreen> {
 
 /// "live", "offline" or "connecting": one word in the top bar. Tap for what's going on and what to check.
 class ConnectionChip extends StatelessWidget {
-  const ConnectionChip({super.key, required this.store});
+  const ConnectionChip({super.key, required this.store, this.home = true});
   final Store store;
+
+  /// Off on Notes (asked 2026-12-24): Back is enough there.
+  final bool home;
 
   @override
   Widget build(BuildContext context) {
@@ -76,7 +79,7 @@ class ConnectionChip extends StatelessWidget {
     final (color, word) = store.live ? (Colors.green, 'live') : (store.lostSince != null ? (Colors.red, 'offline') : (Colors.amber, 'connecting'));
     // The bell sits beside it on every page that shows the connection, and Home on every page but Home.
     return Row(mainAxisSize: MainAxisSize.min, children: [
-      if (Navigator.of(context).canPop()) const HomeButton(),
+      if (home && Navigator.of(context).canPop()) const HomeButton(),
       NoticeBell(store: store),
       Padding(
         padding: const EdgeInsets.only(right: 4),
@@ -156,7 +159,7 @@ const _statusLabels = {
   'waiting_approval': 'Needs you',
   'done': 'Done',
   'failed': 'Failed',
-  'interrupted': 'Interrupted',
+  'interrupted': 'Stopped',
   'merged': 'Merged',
   'discarded': 'Discarded',
   'queued': 'Queued for before you leave',
@@ -165,7 +168,7 @@ const _statusLabels = {
   'waiting_you': 'Waiting for you',
 };
 
-const _reviewable = {'done', 'failed', 'interrupted'};
+const _reviewable = {'done', 'failed'};
 
 /// A task's state in words; an automatic run says so (its work still waits for your review).
 String statusLabel(Json t) {
@@ -250,10 +253,12 @@ class TasksScreen extends StatelessWidget {
     final active = n((s) => _active.contains(s));
     final queued = n((s) => s == 'queued');
     final review = n((s) => _reviewable.contains(s));
+    final stopped = n((s) => s == 'interrupted');
     final parts = [
       if (active > 0) '$active active',
       if (queued > 0) '$queued queued',
       if (review > 0) '$review to review',
+      if (stopped > 0) '$stopped stopped',
     ];
     return parts.isEmpty ? 'Nothing open · ${ts.length} finished' : parts.join(' · ');
   }
@@ -363,6 +368,7 @@ Widget taskStatusIcon(String status) => switch (status) {
       'waiting_approval' => const Icon(Icons.front_hand, color: Colors.orange),
       'done' => const Icon(Icons.check_circle, color: Colors.green),
       'failed' => const Icon(Icons.error, color: Colors.red),
+      'interrupted' => const Icon(Icons.stop_circle_outlined, color: Colors.orange),
       'merged' => const Icon(Icons.merge, color: Colors.green),
       'paused_offline' => const Icon(Icons.cloud_off, color: Colors.orange),
       'queued' => const Icon(Icons.schedule),
@@ -525,7 +531,7 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
               padding: const EdgeInsets.symmetric(horizontal: 12),
               child: Align(
                 alignment: Alignment.centerLeft,
-                child: OptionButtons(key: ValueKey('options-$taskId-${store.log[taskId]?.length}'), options: buildOptions(store, taskId), onPick: (s) => store.resume(taskId, s)),
+                child: OptionButtons(key: ValueKey('options-$taskId'), options: buildOptions(store, taskId), onSend: (s) => store.resume(taskId, s)),
               ),
             ),
         ];
@@ -680,7 +686,7 @@ class TaskEntry extends StatelessWidget {
           style: const TextStyle(fontSize: 12, color: Colors.grey, fontStyle: FontStyle.italic)),
       'background_stopped' => Text('Ended background commands so ${(d['why'] ?? 'your new message') == 'your new message' ? 'your new message could run' : '${d['why']}'}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
       'note' => Text('${d['text'] ?? ''}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
-      // In a batch (ADR 0021): how it says it went, and what it would have asked you.
+      // In a batch (ADR 0023): how it says it went, and what it would have asked you.
       'batch_report' => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(switch (d['finished']) { 'yes' => 'For your report: finished', 'partly' => 'For your report: partly finished', _ => 'For your report: not finished' },
               style: const TextStyle(fontWeight: FontWeight.w600)),

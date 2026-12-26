@@ -12,6 +12,7 @@ import { listProjects, startTask } from './agent.ts';
 import { setAutoRun } from './autorun.ts';
 import { notify } from './push.ts';
 import { linkedFolder } from './folders.ts';
+import { SURE, basedOnText, createProject } from './newproject.ts';
 
 db.exec(`
   create table if not exists projects (name text primary key, description text not null, updated_at text not null);
@@ -30,6 +31,7 @@ for (const c of ['urgency_by', 'project_by', 'similar_to', 'chat_id', 'remind_by
 // the planning phase … I mark things manually"): today, next or planning, in an order they drag; null = not sorted.
 // merged_into: the plan this note was merged into (plans.ts); hidden, and back as it was on "unmerge".
 for (const c of ['priority', 'priority_at', 'merged_into']) if (!icols.has(c)) db.exec(`alter table ideas add column ${c} text`);
+if (!icols.has('based_on')) db.exec('alter table ideas add column based_on text');   // the project a new one takes after
 if (!icols.has('priority_rank')) db.exec('alter table ideas add column priority_rank real');
 // Due dates, as on threads (due.ts): found in the note (due_by 'ai', unconfirmed until due_ok = 'yes') or set by the
 // developer ('you'). due_seen: looked for one; cleared when the note's words change, so it's looked at again.
@@ -42,7 +44,8 @@ export const GENERAL = 'general';   // notes about no particular project
 /** What a note is, as DevOS reads it (2026-12-14): shown on the note, and tasks and fixes wait under "Ready to start". */
 export const KINDS = ['brainstorm', 'idea', 'plan', 'task', 'fix', 'question', 'reminder'];
 /** A reminder (asked 2026-12-24: "a separate reminder place"): kept with the notes' reminding and dates, but it belongs to no
- *  project and shows on its own page, not among the notes or in what chats and plans read. */
+ *  project and shows on its own page, not among the notes or in what plans read. Chats and builds find it when they look
+ *  (knowledge.ts, asked 2026-12-25). */
 export const REMINDER = 'reminder';
 export const PRIORITY = ['today', 'next', 'planning'] as const;
 type Priority = typeof PRIORITY[number];
@@ -117,7 +120,7 @@ export function view(i: Idea) {
   const replies = i.chat_id ? (db.prepare("select count(*) n from chat_messages where chat_id = ? and role = 'claude'").get(i.chat_id) as { n: number } | undefined)?.n ?? 0 : 0;
   const from = db.prepare('select id, title, text, created_at from ideas where merged_into = ? order by created_at').all(i.id) as { id: string; title: string; text: string; created_at: string }[];
   let refs: Ref[] | null = null; try { refs = i.refs ? JSON.parse(i.refs) : null; } catch {}
-  return { ...i, refs, build: buildState(i), has_code: hasCode(i.project), can_read: hasCode(i.project) || !!linkedFolder(i.project), replies, merged_from: from.length ? from : null,
+  return { ...i, refs, build: buildState(i), start_hint: startHint(i), has_code: hasCode(i.project), can_read: hasCode(i.project) || !!linkedFolder(i.project), replies, merged_from: from.length ? from : null,
     due_sure: !!i.due_at && (i.due_by === 'you' || i.due_ok === 'yes'),
     due: OPEN.includes(i.status) && !!i.reminded_at && (!i.touched_at || i.touched_at <= i.reminded_at) };
 }
@@ -195,7 +198,7 @@ export function updateIdea(id: string, b: { urgency?: unknown; status?: unknown;
   if (b.status !== undefined) { if (!STATUS.includes(b.status as Status)) throw new Error('unknown status'); f.status = b.status as Status; }
   if (b.project !== undefined) {
     const p = String(b.project); f.project = allProjects().includes(p) ? p : addIdeaProject(p); f.project_by = 'you';
-    if (f.project !== i.project) { f.refs = null; f.refs_at = null; }   // its links are found again, in the new project
+    if (f.project !== i.project) { f.refs = null; f.refs_at = null; (f as any).based_on = null; }   // its links are found again, in the new project
   }
   if (b.title !== undefined) { const t = String(b.title).trim(); if (!t) throw new Error('empty title'); f.title = t.slice(0, 120); }
   if (b.text !== undefined) { const t = String(b.text).trim(); if (!t) throw new Error('empty note'); f.text = t.slice(0, 8000); f.due_seen = null; f.refs_at = null; }
@@ -266,6 +269,30 @@ export function deleteIdea(id: string) {
   emit(null, 'idea_removed', { id });
 }
 
+/** Where to start a note whose project DevOS only guessed: a new project it reads like, and whether the guess is unsure.
+ *  Null once the developer chose the project, so they are asked once. */
+function startHint(i: Idea): { new_name: string; based_on: string; unsure: boolean } | null {
+  if (i.project_by !== 'ai' || !i.inbox_id) return null;
+  try {
+    const r = db.prepare('select suggestion from inbox where id = ?').get(i.inbox_id) as { suggestion: string | null } | undefined;
+    const s = JSON.parse(r?.suggestion ?? 'null'); if (!s) return null;
+    const name = s.new_name && !hasCode(s.new_name) ? String(s.new_name) : '';
+    return { new_name: name, based_on: name ? s.based_on ?? '' : '', unsure: !!name || Number(s.confidence) < SURE };
+  } catch { return null; }
+}
+
+/** The developer said where a note starts: in a project, or in a new one (made now), based on another. The note moves there. */
+export function placeIdea(id: string, to: { project?: unknown; new_project?: unknown; based_on?: unknown }) {
+  const i = getRow(id); if (!i) throw new Error('no such note');
+  if (to.new_project) {
+    const name = String(to.new_project), from = to.based_on ? String(to.based_on) : null;
+    createProject(name, i.title, from);
+    updateIdea(id, { project: name });
+    return save(id, { based_on: from } as any);
+  }
+  return to.project ? updateIdea(id, { project: String(to.project) }) : view(i);
+}
+
 /** Start building an idea now (projects with code only): it becomes a task, and the idea shows "building". */
 /** `auto`: queue it in the "run before usage resets" list (the developer's explicit choice; notes never run by themselves). */
 export function ideaToTask(id: string, queue = false, auto = false, when: 'leftover' | 'reset' = 'leftover', extra = '') {
@@ -280,6 +307,7 @@ export function ideaToTask(id: string, queue = false, auto = false, when: 'lefto
 export function notePrompt(id: string): string {
   const i = getRow(id); if (!i) throw new Error('no such note');
   let prompt = i.transcript && i.transcript !== i.text ? `${i.text}\n\n(From a voice memo. Exact words: "${i.transcript}")` : i.text;
+  prompt += basedOnText((i as any).based_on);
   // What was worked out in the note's chat goes with it: the task builds what was agreed, not only the first words.
   const msgs = db.prepare(`select m.role, m.text from chat_messages m join chats c on c.id = m.chat_id where c.idea_id = ? order by m.at desc limit 12`)
     .all(id) as { role: string; text: string }[];

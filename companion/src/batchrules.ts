@@ -1,4 +1,4 @@
-// What a build is told, and may ask, when it runs in a batch of notes (batch.ts, ADR 0021). The developer answered beforehand
+// What a build is told, and may ask, when it runs in a batch of notes (batch.ts, ADR 0023). The developer answered beforehand
 // and may be anywhere now, so nothing waits for them: a question gets "decide, and say what you assumed" or "ask for it and end
 // your turn", a permission is refused, and the build says how it went with batch_report.
 import { tool, type PermissionResult } from '@anthropic-ai/claude-agent-sdk';

@@ -93,7 +93,7 @@ export function markInterrupted() {
   db.prepare("update chat_messages set status = 'error', error = 'DevOS restarted while this was being written. Ask again.' where status = 'writing'").run();
 }
 
-// ---- Batches of notes (batch.ts, ADR 0021). Here because tasks, requests and notifications ask about them. ----
+// ---- Batches of notes (batch.ts, ADR 0023). Here because tasks, requests and notifications ask about them. ----
 // batches.status: draft (being read, or its questions answered), running, done, dropped. A note's `state` is where it stands
 // in the batch; once it has a build (task_id), the build's own status says the rest. asks: its questions and permission
 // requests (ids in approvals, which has the answers). quiet: nobody watches its build. refused: rules they said no to.

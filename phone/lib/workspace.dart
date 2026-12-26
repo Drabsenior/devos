@@ -8,7 +8,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:record/record.dart';
 
+import 'activities_screen.dart' show ActivityScreen, ActivitiesScreen;
 import 'ideas_screen.dart' show openStatuses, priorityIcons, projectLabel;
+import 'jobs_screen.dart' show investigationQueue;
 import 'inbox_screen.dart' show kMemoConfig;
 import 'live_screen.dart' show LiveSessionScreen, liveActive, liveStatus;
 import 'needs_card.dart';
@@ -292,6 +294,7 @@ class WorkspaceState extends State<Workspace> {
           ..sort((a, b) => _prio(a).compareTo(_prio(b))));
     final due = p == null ? const <Json>[] : ((store.due?['items'] as List?) ?? const []).cast<Json>().where((i) => i['project'] == p).toList();
     final running = store.tasks.values.where((t) => const {'running', 'waiting_approval', 'waiting_you', 'paused_offline'}.contains(t['status'])).toList();
+    final investigating = store.activities.values.where((a) => a['investigate'] == 'running').toList(), inLine = investigationQueue(store);
     final ws = (store.usage?['windows'] as List?)?.cast<Json>() ?? const [];
     Json? w(String n) => ws.where((x) => x['window'] == n).firstOrNull;
     final openTask = _open != null && _open!.startsWith('task:') ? store.tasks[_open!.substring(5)] : null;
@@ -364,7 +367,7 @@ class WorkspaceState extends State<Workspace> {
         ),
       _Fold(
         title: 'Running everywhere',
-        count: running.length + store.liveSessions.where(liveActive).length,
+        count: running.length + store.liveSessions.where(liveActive).length + investigating.length + inLine.length,
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
@@ -377,7 +380,12 @@ class WorkspaceState extends State<Workspace> {
                 ),
             ]),
           ),
-          if (running.isEmpty && !store.liveSessions.any(liveActive)) const _Quiet('Nothing running.'),
+          if (running.isEmpty && !store.liveSessions.any(liveActive) && investigating.isEmpty && inLine.isEmpty) const _Quiet('Nothing running.'),
+          for (final a in investigating)
+            _Line(Icons.manage_search, 'Investigating: ${a['title']}', '${a['project']} · answers in its conversation', () => _push(ActivityScreen(store: store, id: a['id'] as String))),
+          if (inLine.isNotEmpty)
+            _Line(Icons.hourglass_top, '${inLine.length} investigation${inLine.length == 1 ? '' : 's'} in line', 'next: ${inLine.first['title']}',
+                () => _push(ActivitiesScreen(store: store))),
           for (final t in running)
             _Line(Icons.play_circle_outline, t['prompt'] as String, '${t['project']} · ${statusLabel(t)}', () => _select('task:${t['id']}', project: t['project'] as String?)),
           for (final l in store.liveSessions.where(liveActive))

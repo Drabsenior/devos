@@ -21,7 +21,7 @@ import { addToken, notify, pushConfigured, listNotices, removeNotice, clearNotic
 import { startQueued } from './agent.ts';
 import { autoStatus, setAutoSettings, setAutoRun } from './autorun.ts';
 import { recentPrompts, promptProjects, promptsOf } from './prompts.ts';
-import { chatPrefs, setChatPrefs, chatView, deleteChat, keepAsNote, listChats, say, setChatProject, noteSay, askNote } from './chat.ts';
+import { chatPrefs, setChatPrefs, chatView, deleteChat, keepAsNote, listChats, say, setChatProject, noteSay, askNote, stopReply } from './chat.ts';
 import { addVoiceMemo, transcribe, geminiKey, speechToText } from './voice.ts';
 import { forgetFix, learn, learnFromEdit, learnFromMessage, listFixes, spokenNames } from './heard.ts';
 import { startLive, addPcm, endLive } from './voicelive.ts';
@@ -34,7 +34,7 @@ import { phoneModel } from './phonemodel.ts';
 import { devServers, startable, startDev, stopDev, devLog, openPreview, PREVIEW_PORTS } from './preview.ts';
 import { claudeInfo, setClaudeChoice } from './claude.ts';
 import { phoneLink, linkPhone, flutterProjects, phoneRun, runLog, startRun, reload, stopRun, setReloadOnSave, logForClaude } from './phonerun.ts';
-import { listIdeas, createIdea, updateIdea, ideaToTask, addIdeaProject, checkReminders, mergeIdea, addToIdea, deleteIdea, orderIdeas, GENERAL, REMINDER } from './ideas.ts';
+import { listIdeas, createIdea, updateIdea, ideaToTask, placeIdea, addIdeaProject, checkReminders, mergeIdea, addToIdea, deleteIdea, orderIdeas, GENERAL, REMINDER } from './ideas.ts';
 import { addToBatch, batchView, noteAction, startBatch, stopBatch } from './batch.ts';
 import { listPlans, scanPlans, mergePlan, dismissPlan, unmergePlan } from './plans.ts';
 import { dueView, answerDue } from './due.ts';
@@ -180,7 +180,7 @@ export function makeServer(token: string) {
       if (dm && req.method === 'POST' && dm[2] === '/delete') { deleteIdea(dm[1]); return send(res, 200, { ok: true }); }
       if (dm && req.method === 'POST' && dm[2] === '/unmerge') return send(res, 200, unmergePlan(dm[1]));
       if (dm && req.method === 'POST' && dm[2] === '/merge') { const b = await body(req); return send(res, 200, { idea: mergeIdea(dm[1], String(b.into ?? '')) }); }
-      if (dm && req.method === 'POST' && dm[2]) { const b = await body(req); return send(res, 200, ideaToTask(dm[1], !!b.queue, !!b.auto, b.when === 'reset' ? 'reset' : 'leftover')); }
+      if (dm && req.method === 'POST' && dm[2]) { const b = await body(req); placeIdea(dm[1], b); return send(res, 200, ideaToTask(dm[1], !!b.queue, !!b.auto, b.when === 'reset' ? 'reset' : 'leftover')); }
       if (req.method === 'POST' && url.pathname === '/api/transcribe') {   // words only: a spoken task goes into the field for you to check
         const r = await speechToText(await raw(req, 12 << 20), String(url.searchParams.get('ext') ?? 'wav'));
         return 'error' in r ? send(res, 422, { error: r.error }) : send(res, 200, { text: r.text });
@@ -193,7 +193,7 @@ export function makeServer(token: string) {
         if (req.method === 'GET') return send(res, 200, chatPrefs(url.searchParams.get('project')));
         if (req.method === 'POST') return send(res, 200, setChatPrefs(await body(req)));
       }
-      const cm = url.pathname.match(/^\/api\/chats(?:\/([0-9a-f]{8}))?(?:\/(say|voice|keep|project|delete))?$/);
+      const cm = url.pathname.match(/^\/api\/chats(?:\/([0-9a-f]{8}))?(?:\/(say|voice|keep|project|delete|stop))?$/);
       if (cm) {
         const [, cid, op] = cm;
         if (req.method === 'GET' && !cid) return send(res, 200, { chats: listChats() });
@@ -208,6 +208,7 @@ export function makeServer(token: string) {
         }
         if (req.method === 'POST' && cid && op === 'keep') return send(res, 200, await keepAsNote(cid, (await body(req)).message_id ?? null));
         if (req.method === 'POST' && cid && op === 'project') return send(res, 200, { chat: setChatProject(cid, (await body(req)).project ?? null) });
+        if (req.method === 'POST' && cid && op === 'stop') return send(res, 200, stopReply(cid, (await body(req)).message_id ?? null));
         if (req.method === 'POST' && cid && op === 'delete') { deleteChat(cid); return send(res, 200, { ok: true }); }
       }
       // Claude Code sessions running on the Mac now, and one session's activity (read-only).
@@ -368,7 +369,7 @@ export function makeServer(token: string) {
       // The one box's "Build" (session.ts), for an activity or a note.
       { let sp = url.pathname; try { sp = decodeURIComponent(sp); } catch {}
         const sb = sp.match(/^\/api\/session\/(activity|note)\/([a-z0-9-]+(?::[0-9a-zA-Z-]+)?)\/build$/);
-        if (sb && req.method === 'POST') { try { return send(res, 200, sessionBuild(sb[1], sb[2], String((await body(req)).text ?? ''))); } catch (e) { return send(res, 400, { error: (e as Error).message }); } } }
+        if (sb && req.method === 'POST') { try { const b = await body(req); if (sb[1] === 'note' && String(b.text ?? '').trim()) placeIdea(sb[2], b); return send(res, 200, sessionBuild(sb[1], sb[2], String(b.text ?? ''))); } catch (e) { return send(res, 400, { error: (e as Error).message }); } } }
       const am = apath.match(/^\/api\/activities\/([a-z0-9-]+:[0-9a-zA-Z-]+)(?:\/(assess|build|build-agreed|background|done|crm-done|say))?$/);
       if (am && req.method === 'GET' && !am[2]) { const a = getActivity(am[1]); return a ? send(res, 200, { activity: a }) : send(res, 404, { error: 'no such activity' }); }
       if (am && req.method === 'POST' && am[2]) {

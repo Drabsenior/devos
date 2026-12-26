@@ -31,7 +31,7 @@ void openNotice(NavigatorState nav, Store store, Json data) {
     'reminders' => RemindersScreen(store: store),
     'usage' => UsageScreen(store: store),
     'batch' => BatchScreen(store: store),
-    'activities' => data['project'] is String ? ActivitiesScreen(store: store, project: data['project'] as String) : null,
+    'activities' => ActivitiesScreen(store: store, project: data['project'] as String?, show: data['show'] as String? ?? 'open'),
     'activity' => data['activity_id'] is String ? ActivityScreen(store: store, id: data['activity_id'] as String) : null,
     _ => data['task_id'] is String
         ? TaskScreen(store: store, taskId: data['task_id'] as String)

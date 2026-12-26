@@ -1,4 +1,4 @@
-// Several notes built as one batch, at any time (2026-12-26, ADR 0021): picking notes, answering what they ask on the cards
+// Several notes built as one batch, at any time (2026-12-26, ADR 0023): picking notes, answering what they ask on the cards
 // every question and permission has (what isn't sent is kept), starting now or at a time, and the report, also of earlier ones.
 import 'dart:convert';
 

@@ -23,6 +23,7 @@ import 'threads_screen.dart';
 import 'live_screen.dart';
 import 'activities_screen.dart';
 import 'due_screen.dart' show DueCard, DueScreen;
+import 'jobs_screen.dart';
 
 /// The dashboard: status tiles (connection, Mac, session, week, tasks, automatic runs), then only what's due.
 /// The "+" adds a note or a task; everything else is in the menu.
@@ -45,8 +46,9 @@ class HomeScreen extends StatelessWidget {
           tasks.where((t) => f(t['status'] as String)).length;
       final running = count((s) => s == 'running' || s == 'paused_offline' || s == 'waiting_approval' || s == 'waiting_you');
       final review = count(
-        (s) => const {'done', 'failed', 'interrupted'}.contains(s),
+        (s) => const {'done', 'failed'}.contains(s),
       );
+      final stopped = count((s) => s == 'interrupted');
       final queued = count((s) => s == 'queued');
       final approvals = store.pending();
       final stuck = tasks.where((t) => t['status'] == 'needs_you').toList();
@@ -130,17 +132,18 @@ class HomeScreen extends StatelessWidget {
           label: 'Tasks',
           value: running > 0
               ? '$running running'
-              : (review > 0 ? '$review to review' : 'None'),
+              : (review > 0 ? '$review to review' : (stopped > 0 ? '$stopped stopped' : 'None')),
           sub:
               [
                     if (approvals.isNotEmpty) '${approvals.length} need you',
                     if (running > 0 && review > 0) '$review to review',
                     if (queued > 0) '$queued queued',
+                    if (stopped > 0 && running + review > 0) '$stopped stopped',
                     if (waiting > 0) '$waiting automatic',
                   ]
                   .join(' · ')
                   .ifEmpty(
-                    running + review > 0 ? 'By project' : 'Nothing open',
+                    running + review + stopped > 0 ? 'By project' : 'Nothing open',
                   ),
           warn: approvals.isNotEmpty,
           onTap: () => go(TasksScreen(store: store)),
@@ -363,6 +366,12 @@ class HomeScreen extends StatelessWidget {
     },
   );
 
+  /// The builds stopped in the last day, the latest two.
+  static List<Json> _justStopped(Store store) => stoppedBuilds(store).where((t) {
+        final at = DateTime.tryParse('${t['updated_at'] ?? t['created_at']}');
+        return at != null && DateTime.now().difference(at) < const Duration(days: 1);
+      }).take(2).toList();
+
   /// Work in progress, to open and carry on from the phone: Claude Code sessions open on the Mac now, running tasks,
   /// conversations from the last day, and projects you used Claude Code in on the Mac in the last 12 hours.
   List<Widget> _active(BuildContext context, Store store) {
@@ -381,6 +390,8 @@ class HomeScreen extends StatelessWidget {
     final allRunning = store.sortedTasks.where((t) => order.contains(t['status']) && !inRunningBatch(store, t['id'] as String)).toList()
       ..sort((a, b) => order.indexOf(a['status'] as String).compareTo(order.indexOf(b['status'] as String)));
     final running = allRunning.take(3).toList();
+    // Builds stopped in the last day stay in sight (asked 2026-12-25); older ones are in Jobs, Stopped.
+    final stopped = _justStopped(store);
     final allTalks = store.ideas.values.where((i) => i['chat_id'] != null && within(i['touched_at'], const Duration(days: 1))).toList()
       ..sort((a, b) => '${b['touched_at']}'.compareTo('${a['touched_at']}'));
     final talks = allTalks.take(2).toList();
@@ -396,7 +407,12 @@ class HomeScreen extends StatelessWidget {
         .where((i) => const {'task', 'fix'}.contains(i['kind']) && i['status'] == 'idea' && i['has_code'] == true)
         .toList()
       ..sort((a, b) => noteRank(a).compareTo(noteRank(b)));
-    if (running.isEmpty && live.isEmpty && talks.isEmpty && mac.isEmpty && ready.isEmpty) return const [];
+    // Investigations (asked 2026-12-24: "I don't know where it went"): the one working, how many are in line, and those
+    // finished that wait for your word.
+    final investigating = store.activities.values.where((a) => a['investigate'] == 'running').toList();
+    final inLine = investigationQueue(store);
+    final word = store.activities.values.where(waitsForWord).length;
+    if (running.isEmpty && stopped.isEmpty && live.isEmpty && talks.isEmpty && mac.isEmpty && ready.isEmpty && investigating.isEmpty && inLine.isEmpty && word == 0) return const [];
     Widget row(IconData icon, String title, String sub, VoidCallback onTap, {Widget? trailing}) => Card(
           margin: const EdgeInsets.only(bottom: 8),
           child: ListTile(
@@ -414,6 +430,21 @@ class HomeScreen extends StatelessWidget {
           for (final t in running)
             row(Icons.play_circle_outline, t['prompt'] as String, '${t['project']} · ${statusLabel(t)}',
                 () => go(TaskScreen(store: store, taskId: t['id'] as String)), trailing: taskStatusIcon(t['status'] as String)),
+          for (final t in stopped)
+            row(Icons.play_circle_outline, t['prompt'] as String, '${projectLabel(t['project'])} · ${statusLabel(t)} ${ago(t['updated_at'] as String?)} · open to continue',
+                () => go(TaskScreen(store: store, taskId: t['id'] as String)), trailing: taskStatusIcon('interrupted')),
+          for (final a in investigating)
+            row(Icons.manage_search, 'Investigating: ${a['title']}',
+                '${projectLabel(a['project'])}${inLine.isNotEmpty ? ' · ${inLine.length} more in line' : ''} · answers in its conversation',
+                () => go(ActivityScreen(store: store, id: a['id'] as String)),
+                trailing: const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))),
+          if (investigating.isEmpty && inLine.isNotEmpty)
+            row(Icons.hourglass_top, '${inLine.length} investigation${inLine.length == 1 ? '' : 's'} in line',
+                '${inLine.first['title']} is next${'${inLine.first['investigate_note'] ?? ''}'.startsWith('waiting for room') ? ' · ${'${inLine.first['investigate_note']}'.replaceFirst('waiting for room: ', 'waiting while ')}' : ''}',
+                () => go(JobsScreen(store: store))),
+          if (word > 0)
+            row(Icons.mark_chat_unread_outlined, '$word investigated, waiting for your word', 'Activities · read what Claude found, then build, answer or leave it',
+                () => go(ActivitiesScreen(store: store, show: 'word'))),
           for (final l in live) LiveRow(store: store, session: l),
           for (final i in talks)
             row(Icons.forum_outlined, i['title'] as String, '${projectLabel(i['project'])} · conversation · ${ago(i['touched_at'] as String?)}',
@@ -428,7 +459,7 @@ class HomeScreen extends StatelessWidget {
                 '${projectLabel(i['project'])} · ${i['kind']} · open to start it', () => showNote(context, store, i['id'] as String)),
         ],
         readyTotal: ready.length,
-        onAllTasks: shown < total ? () => go(TasksScreen(store: store)) : null,
+        onAllTasks: shown < total ? () => go(JobsScreen(store: store)) : null,
         onAllReady: () => go(NotesScreen(store: store)),
       ),
     ];
@@ -447,6 +478,7 @@ class HomeScreen extends StatelessWidget {
       return t != null && now.difference(t) < const Duration(days: 1);
     }
 
+    final stoppedInActive = _justStopped(store).map((t) => t['id']).toSet();
     // Active shows the two conversations touched most recently in the last day.
     final talksInActive = (store.ideas.values.where((i) => i['chat_id'] != null && today(i['touched_at'])).toList()
           ..sort((a, b) => '${b['touched_at']}'.compareTo('${a['touched_at']}')))
@@ -464,7 +496,7 @@ class HomeScreen extends StatelessWidget {
           ),
         );
     final items = <(String, Widget)>[
-      for (final t in store.tasks.values.where((t) => !inActive.contains(t['status'])))
+      for (final t in store.tasks.values.where((t) => !inActive.contains(t['status']) && !stoppedInActive.contains(t['id'])))
         (
           '${t['updated_at'] ?? t['created_at']}',
           row(Icons.play_circle_outline, '${t['prompt']}',
@@ -472,6 +504,14 @@ class HomeScreen extends StatelessWidget {
               () => go(TaskScreen(store: store, taskId: t['id'] as String)), trailing: taskStatusIcon(t['status'] as String))
         ),
       for (final l in store.liveSessions.where((l) => !liveActive(l))) ('${l['last_at']}', LiveRow(store: store, session: l)),
+      // Activities you talked about or had investigated, opening their conversation.
+      for (final a in store.activities.values.where((a) => a['chat_id'] != null && a['investigate'] != 'running' && a['investigate'] != 'queued'))
+        (
+          '${a['investigated_at'] ?? a['updated_at']}',
+          row(const ['done', 'failed'].contains(a['investigate']) ? Icons.manage_search : Icons.inbox_outlined, '${a['title']}',
+              '${projectLabel(a['project'])} · ${activityState(a)} · ${ago((a['investigated_at'] ?? a['updated_at']) as String?)}',
+              () => go(ActivityScreen(store: store, id: a['id'] as String)))
+        ),
       for (final i in store.ideas.values.where((i) => i['chat_id'] != null && !talksInActive.contains(i['id'])))
         (
           '${i['touched_at']}',
@@ -489,7 +529,7 @@ class HomeScreen extends StatelessWidget {
           Semantics(container: true, child: Row(children: [
             Text('Recent', style: theme.textTheme.titleLarge),
             const Spacer(),
-            TextButton(onPressed: () => go(TasksScreen(store: store)), child: const Text('All tasks')),
+            TextButton(onPressed: () => go(JobsScreen(store: store)), child: const Text('All jobs')),
           ])),
           const SizedBox(height: 8),
           ...(open ? rows : rows.take(FoldedSection.first)),
@@ -814,9 +854,9 @@ class AppMenu extends StatelessWidget {
         ),
         item(
           Icons.task_alt,
-          'Tasks',
-          'By project',
-          () => go(TasksScreen(store: store)),
+          'Jobs',
+          'Builds and investigations: now, stopped, finished',
+          () => go(JobsScreen(store: store)),
           badge: store.pending().length,
         ),
         item(

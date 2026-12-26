@@ -1,6 +1,6 @@
 // Several notes built as one batch, at any time of day (asked 2026-12-26: "an option where [it] asks me for clarification
 // beforehand about … each of my notes before I start", and "it doesn't have to be overnight, I should have an option to run it
-// any time"; ADR 0021).
+// any time"; ADR 0023).
 // 1. They pick notes. Each is read against its project's code, read-only, for the questions only they can answer and the
 //    commands it will need.
 // 2. They answer it all in one sitting. Both wait in the phone's own queue of questions and permission requests (asks.ts).
@@ -68,7 +68,7 @@ const asksOf = (n: Pick<Note, 'asks'>) => (JSON.parse(n.asks) as string[]).map(g
 // ---- Room on the Mac ----
 
 const buildingNow = (ns: Note[]) => ns.filter(n => n.quiet && n.task_id && getTask(n.task_id)?.status === 'running').length;
-/** Why another build can't start now, or null. Whether the Mac has room is the queue's to say (capacity.ts, ADR 0020), so
+/** Why another build can't start now, or null. Whether the Mac has room is the queue's to say (capacity.ts), so
  *  there is one answer: a note's build starts only when that queue would start it at once, after what already waits in it. */
 export function noRoom(ns: Note[] = []): string | null {
   const mine = buildingNow(ns);

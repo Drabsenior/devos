@@ -53,7 +53,7 @@ const CHANNEL: Record<Sound, string> = { quiet: 'updates', loud: 'reminders', do
 /** Keep it for the bell, then send to every registered phone. `tag` collapses notifications for the same task into one.
  *  Returns sends that worked. `loud`: true for 'loud' (older callers), or the sound by name. */
 export async function notify(title: string, body: string, data: Record<string, string> = {}, tag?: string, loud: boolean | Sound = false): Promise<number> {
-  if (data.task_id && inBatch(data.task_id)) return 0;   // the batch tells you once, when it ends (ADR 0021)
+  if (data.task_id && inBatch(data.task_id)) return 0;   // the batch tells you once, when it ends (ADR 0023)
   const sound: Sound = loud === true ? 'loud' : loud === false ? 'quiet' : loud;
   const at = now();
   const id = Number(db.prepare('insert into notices (title, body, data, sound, at) values (?, ?, ?, ?, ?)').run(title, body, JSON.stringify(data), sound, at).lastInsertRowid);

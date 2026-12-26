@@ -395,6 +395,7 @@ class _NewTaskSheetState extends State<NewTaskSheet> {
   late String? _project = widget.project;
   String? _error;
   bool _busy = false;
+  Json _pick = const {};   // the model and effort for this task
 
   @override
   Widget build(BuildContext context) {
@@ -426,6 +427,8 @@ class _NewTaskSheetState extends State<NewTaskSheet> {
               maxLines: 8,
               decoration: InputDecoration(labelText: 'What should the agent do?', errorText: _error),
             ),
+            const SizedBox(height: 8),
+            Align(alignment: Alignment.centerLeft, child: ClaudeChip(store: widget.store, draft: _pick, onDraft: (p) => setState(() => _pick = p))),
             const SizedBox(height: 12),
             Row(children: [
               Expanded(
@@ -454,7 +457,7 @@ class _NewTaskSheetState extends State<NewTaskSheet> {
   Future<void> _start({bool queue = false}) async {
     setState(() => _busy = true);
     try {
-      final id = await widget.store.startTask(_project!, _prompt.text, queue: queue, inFolder: inFolder && !queue);
+      final id = await widget.store.startTask(_project!, _prompt.text, queue: queue, inFolder: inFolder && !queue, pick: _pick);
       if (mounted) Navigator.of(context).pop(id);
     } catch (e) {
       setState(() {
@@ -1530,8 +1533,11 @@ class _TaskActionsState extends State<_TaskActions> {
                 ),
               ),
             ]),
-          if (canFollowUp)
-            Align(alignment: Alignment.centerLeft, child: Padding(padding: const EdgeInsets.only(top: 6), child: ClaudeChip(store: widget.store))),
+          if (canFollowUp || status == 'queued')
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Padding(padding: const EdgeInsets.only(top: 6), child: ClaudeChip(store: widget.store, scope: 'build:$id', auto: autoPickOfBuild(t))),
+            ),
           if (canFollowUp)
             Padding(
               padding: const EdgeInsets.only(top: 4),

@@ -16,7 +16,7 @@ import 'threads_screen.dart' show showThread;
 import 'project_picker.dart';
 import 'scroll_down.dart';
 import 'start_where.dart' show askWhere;
-import 'run_status.dart' show ClaudeChip, StopControl;
+import 'run_status.dart' show ClaudeChips, StopControl;
 
 /// Open a note: its words, its reminder, where it stands, and its conversation with Claude.
 void showNote(BuildContext context, Store store, String ideaId) =>
@@ -323,22 +323,26 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
             ),
           ),
           if (idea != null && (chatId != null || idea['has_code'] == true))
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+                child: ClaudeChips(store: store, owner: 'note:$_ideaId', chatId: chatId, taskId: idea['task_id'] as String?, builds: idea['has_code'] == true),
+              ),
+            ),
+          if (idea != null && chatId != null)
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 0),
               child: Row(children: [
-                ClaudeChip(store: store, ask: true, code: _code, project: idea['project'] as String?),
+                FilterChip(
+                  avatar: const Icon(Icons.laptop_mac, size: 18),
+                  label: const Text('Full access'),
+                  tooltip: 'On: Claude works as at the Mac, in every project, and can change and run things. Off: a quick answer from your notes and the web.',
+                  selected: _code,
+                  onSelected: (v) => setState(() => _codeChoice = v),
+                ),
                 const SizedBox(width: 8),
-                if (chatId != null) ...[
-                  FilterChip(
-                    avatar: const Icon(Icons.laptop_mac, size: 18),
-                    label: const Text('Full access'),
-                    tooltip: 'On: Claude works as at the Mac, in every project, and can change and run things. Off: a quick answer from your notes and the web.',
-                    selected: _code,
-                    onSelected: (v) => setState(() => _codeChoice = v),
-                  ),
-                  const SizedBox(width: 8),
-                ],
-                if (chatId != null) Expanded(child: StyleLine(store: store, project: idea['project'] as String?, code: _code)),
+                Expanded(child: StyleLine(store: store, project: idea['project'] as String?, code: _code)),
               ]),
             ),
           // The box always talks to Claude, even before a conversation (2026-12-24: "fix it" typed under a new note was only
@@ -813,7 +817,7 @@ class _StyleLineState extends State<StyleLine> {
         builder: (context, _) {
           final p = widget.store.chatPrefs[_project ?? ''];
           final theme = Theme.of(context);
-          final by = widget.code ? 'Claude (code)' : (p?['engine'] == 'gemini' ? 'Gemini' : 'Claude');
+          final by = widget.code ? 'Claude (code)' : 'Claude';   // a note's chat is always Claude (chat.ts)
           List<String> pick(Json? s) => [...List<String>.from(s?['presets'] ?? const []), if ('${s?['text'] ?? ''}'.isNotEmpty) 'your words'];
           final styles = [...pick(p?['everywhere'] as Json?), ...pick(p?['project'] as Json?)];
           return InkWell(

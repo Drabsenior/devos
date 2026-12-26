@@ -7,6 +7,7 @@ import 'package:record/record.dart';
 import 'busy.dart';
 import 'ideas_screen.dart' show projectLabel;
 import 'inbox_screen.dart' show kMemoConfig;
+import 'run_status.dart' show ClaudeChip;
 import 'screens.dart' show TaskScreen, WhereChoice;
 import 'note_screen.dart';
 import 'start_where.dart';
@@ -57,6 +58,7 @@ class _ComposeState extends State<_Compose> {
   final _focus = FocusNode();
   final _rec = AudioRecorder();
   LiveMemo? _live;
+  Json _pick = const {};   // the model and effort for the task it starts
   /// A voice memo sent "on hold": the sheet stays open with its words and what DevOS thinks it is, until you pick.
   String? _held;
   bool _chose = false;   // a button on the held memo was used
@@ -214,7 +216,7 @@ class _ComposeState extends State<_Compose> {
       if (_task) {
         if (_project == null) throw Exception('Pick a project first');
         _lastProject = _project;
-        final id = await widget.store.startTask(_project!, t, inFolder: lastInFolder);
+        final id = await widget.store.startTask(_project!, t, inFolder: lastInFolder, pick: _pick);
         if (!mounted) return;
         final nav = Navigator.of(context);
         nav.pop();
@@ -318,7 +320,7 @@ class _ComposeState extends State<_Compose> {
     try {
       // Your corrections are what it becomes, whichever button.
       if (_edited && choice['action'] != 'dismiss' && _words.text.trim().isNotEmpty) await store.editThought(_held!, _words.text.trim(), route: false);
-      await store.actOnThought(_held!, choice);
+      await store.actOnThought(_held!, const {'start', 'queue', 'new_project'}.contains(choice['action']) ? {...choice, 'pick': _pick} : choice);
       final item = store.inbox[_held!] ?? const {};
       nav.pop();
       switch (choice['action']) {
@@ -451,6 +453,8 @@ class _ComposeState extends State<_Compose> {
         if (words.isNotEmpty && decision == 'new_task' && !chatFirst) ...[
           const SizedBox(height: 12),
           WhereChoice(onChanged: () => setState(() {})),
+          const SizedBox(height: 4),
+          ClaudeChip(store: widget.store, draft: _pick, onDraft: (p) => setState(() => _pick = p)),
         ],
       ],
       if (_error != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_error!, style: TextStyle(color: theme.colorScheme.error))),
@@ -517,7 +521,9 @@ class _ComposeState extends State<_Compose> {
             ),
             const SizedBox(height: 8),
             WhereChoice(onChanged: () => setState(() {})),
-            const SizedBox(height: 12),
+            const SizedBox(height: 4),
+            ClaudeChip(store: widget.store, draft: _pick, onDraft: (p) => setState(() => _pick = p)),
+            const SizedBox(height: 8),
           ],
           Row(children: [
             Expanded(

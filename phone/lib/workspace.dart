@@ -436,6 +436,7 @@ class _NewChatState extends State<_NewChat> {
   final _text = TextEditingController();
   final _rec = AudioRecorder();
   bool _busy = false, _recording = false, _hearing = false;
+  Json _pick = const {};   // the model and effort for this chat
 
   @override
   void dispose() {
@@ -486,7 +487,7 @@ class _NewChatState extends State<_NewChat> {
     final m = ScaffoldMessenger.of(context);
     try {
       // No Ask/Agent switch (asked 2026-12-23): Claude answers a question, and starts the build when told to build.
-      final chat = await widget.store.chatSay(null, words, project: p);
+      final chat = await widget.store.chatSay(null, words, project: p, pick: _pick);
       final note = widget.store.chats[chat]?['idea_id'] as String?;
       if (note != null) widget.onStarted('note:$note');
     } catch (e) {
@@ -538,7 +539,7 @@ class _NewChatState extends State<_NewChat> {
             ),
             const SizedBox(height: 10),
             Row(children: [
-              ClaudeChip(store: widget.store, ask: true, project: p),
+              ClaudeChip(store: widget.store, chat: true, project: p, draft: _pick, onDraft: (x) => setState(() => _pick = x)),
               const SizedBox(width: 10),
               Text('⌘↵ to send · ⌘⇧D to talk', style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.outline)),
               const Spacer(),

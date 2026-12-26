@@ -1,10 +1,11 @@
 // Which Claude builds and chats run on (asked 2026-12-18: the phone did worse work than the Mac because every build ran
 // on Haiku at the default effort while the Mac runs Opus at xhigh). By default the same model and effort as Claude Code
-// on this Mac, read from ~/.claude/settings.json at each run; the phone can pick others. Background jobs (assessing
+// on this Mac, read from ~/.claude/settings.json at each run; the phone can pick others, for everything or for one chat or build. Background jobs (assessing
 // activities, sorting notes, summaries) keep the small MODEL from config.ts.
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { db } from './db.ts';
+import { flash } from './events.ts';
 
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export const MODELS = ['opus', 'sonnet', 'haiku'] as const;
@@ -42,8 +43,48 @@ export const AUTO = 'auto';
  *  apart, e.g. a quicker model for talking things through (asked 2026-12-23: "a separate configuration"). */
 export type Kind = 'agent' | 'chat';
 
-/** What the next build (agent) or chat message runs on. A chat follows the agent's choice unless it has its own. */
-export function claudeChoice(kind: Kind = 'agent'): Choice {
+// ---- A pick for one chat or one build (asked 2026-12-26: "a manual override of model and effort", lasting for "this chat
+// or build"; ADR 0024). It goes over the defaults below; '' for a part keeps the default for that part. Scopes:
+//   build:<task id>, or build:note:<id> and build:activity:<id> until that note or activity has a build, which takes it over;
+//   chat:note:<id>, chat:activity:<id>, or chat:<chat id> for a conversation with neither.
+db.exec('create table if not exists claude_picks (scope text primary key, model text not null, effort text not null, at text not null)');
+export type Own = { model: string; effort: Effort | '' };
+export const ownPick = (scope: string) => db.prepare('select model, effort from claude_picks where scope = ?').get(scope) as Own | undefined;
+const SCOPE = /^(build|chat):((note|activity):)?[\w:-]{1,80}$/;
+
+/** A pick as it arrives, checked: null when it picks nothing. */
+export function checkPick(p: { model?: unknown; effort?: unknown } | null | undefined): Own | null {
+  const model = String(p?.model ?? ''), effort = String(p?.effort ?? '');
+  if (model && model !== AUTO && !(MODELS as readonly string[]).includes(model) && !/^claude-[\w.-]+$/.test(model)) throw new Error(`unknown model: ${model}`);
+  if (effort && !EFFORTS.includes(effort as Effort)) throw new Error(`unknown effort: ${effort}`);
+  return model || effort ? { model, effort: effort as Effort | '' } : null;
+}
+/** Pick for one chat or build; nothing picked goes back to the default. With Auto the effort may be picked too: Auto then
+ *  picks only the model. */
+export function setOwnPick(scope: string, p: { model?: unknown; effort?: unknown } | null) {
+  if (!SCOPE.test(scope)) throw new Error('unknown chat or build');
+  const own = checkPick(p);
+  if (own) db.prepare('insert into claude_picks (scope, model, effort, at) values (?, ?, ?, ?) on conflict(scope) do update set model = excluded.model, effort = excluded.effort, at = excluded.at')
+    .run(scope, own.model, own.effort, new Date().toISOString());
+  else db.prepare('delete from claude_picks where scope = ?').run(scope);
+  return tell();
+}
+/** A note's pick goes to its build when that starts; a chat's to the note it's filed under. */
+export function movePick(from: string, to: string) { const p = ownPick(from); if (p) { setOwnPick(from, null); setOwnPick(to, p); } }
+/** A note is gone, and with it what was picked on it. */
+export function dropPicks(owner: string) { db.prepare('delete from claude_picks where scope in (?, ?)').run(`chat:${owner}`, `build:${owner}`); }
+
+/** What the next build (agent) or chat message runs on: this one's own pick (`scope`), else the default. */
+export function claudeChoice(kind: Kind = 'agent', scope?: string): Choice {
+  const d = defaultChoice(kind), own = scope ? ownPick(scope) : undefined;
+  if (!own) return d;
+  const model = own.model || d.model, inherited = own.model ? (own.model === AUTO ? null : macEffort(own.model)) : d.effort;
+  return { model, effort: own.effort || inherited, model_from: model === AUTO ? 'auto' : own.model ? 'phone' : d.model_from,
+    effort_from: own.effort ? 'phone' : model === AUTO ? 'auto' : own.model ? (inherited ? 'mac' : 'default') : d.effort_from };
+}
+
+/** The default for every build, and for every chat. A chat follows the agent's choice unless chats have their own. */
+function defaultChoice(kind: Kind): Choice {
   const pm = get('claude_model'), pe = get('claude_effort') as Effort | '';
   const model = pm || macSettings().model || 'opus';
   const inherited = macEffort(model);
@@ -59,13 +100,14 @@ export function claudeChoice(kind: Kind = 'agent'): Choice {
 
 /** A pick from the app: '' goes back to the default (the Mac's setting for the agent, the agent's for chats). */
 export function setClaudeChoice(model: string, effort: string, kind: Kind = 'agent') {
-  if (model && model !== AUTO && !(MODELS as readonly string[]).includes(model) && !/^claude-[\w.-]+$/.test(model)) throw new Error(`unknown model: ${model}`);
+  checkPick({ model, effort });
   if (model === AUTO) effort = '';   // Auto picks both
-  if (effort && !EFFORTS.includes(effort as Effort)) throw new Error(`unknown effort: ${effort}`);
   const k = kind === 'chat' ? 'chat' : 'claude';
   set(`${k}_model`, model); set(`${k}_effort`, effort);
-  return claudeInfo();
+  return tell();
 }
+/** Every open app shows the same choice (the phone and the Mac's). */
+function tell() { const info = claudeInfo(); flash('claude', info); return info; }
 
 /** "Opus 5.5" from "claude-opus-5-5" (or "Opus" from the alias). */
 export function modelLabel(m: string) {
@@ -81,5 +123,8 @@ export function claudeInfo() {
   const ch = claudeChoice('chat');
   return { ...c, model_label: modelLabel(c.model), mac_model: mac, mac_model_label: modelLabel(mac), mac_effort: macEffort(mac),
     phone_model: get('claude_model'), phone_effort: get('claude_effort'), models: [AUTO, ...MODELS], efforts: EFFORTS,
+    // Each model's name and the effort it gets when none is picked; and what is picked for single chats and builds.
+    known: Object.fromEntries(MODELS.map(m => [m, { label: modelLabel(m), effort: macEffort(m) }])),
+    picks: Object.fromEntries((db.prepare('select scope, model, effort from claude_picks').all() as (Own & { scope: string })[]).map(p => [p.scope, { model: p.model, effort: p.effort }])),
     chat: { ...ch, model_label: modelLabel(ch.model), pick_model: get('chat_model'), pick_effort: get('chat_effort') } };
 }

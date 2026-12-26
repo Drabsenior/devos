@@ -411,6 +411,12 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  /// Pick the model and effort for one chat or build only (`scope`: claude.ts); both '' goes back to the default.
+  Future<void> pickClaude(String scope, {required String model, required String effort}) async {
+    claude = await _post('/api/claude', {'scope': scope, 'model': model, 'effort': effort});
+    notifyListeners();
+  }
+
   /// Stop a build: kept on the phone until the Mac has it, so a dropped connection doesn't lose it.
   Future<void> stop(String taskId) async {
     stopState[taskId] = 'pending';
@@ -473,6 +479,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       if (m != null && m['status'] == 'writing') {
         m['text'] = d['text'];
         m['doing'] = d['doing'];   // "Reading src/fees.js" while it looks in the code
+        if (d['engine'] != null) m['engine'] = d['engine'];   // the model writing it, on the chat's button
       }
       return;
     }
@@ -540,6 +547,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
         _dueSoon();
       case 'projects':
         refreshProjects();
+      case 'claude':   // a model or effort picked, here or in the other app
+        claude = data as Json;
       case 'threads':
         refreshThreads().catchError((_) {});
         _dueSoon();
@@ -642,10 +651,11 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Returns the new task's id, or throws with the companion's error message. `queue`: wait for "before you leave".
   /// `inFolder`: a Claude Code session in your own checkout, as at the Mac; otherwise a build in its own copy.
-  Future<String> startTask(String project, String prompt, {bool queue = false, bool inFolder = false}) async {
+  /// `pick`: the model and effort for just this one.
+  Future<String> startTask(String project, String prompt, {bool queue = false, bool inFolder = false, Json? pick}) async {
     final r = await http
         .post(Uri.parse('${pairing!.base}/api/tasks'), headers: _headers,
-            body: jsonEncode({'project': project, 'prompt': prompt, 'queue': queue, if (inFolder && !queue) 'where': 'folder'}))
+            body: jsonEncode({'project': project, 'prompt': prompt, 'queue': queue, if (inFolder && !queue) 'where': 'folder', 'pick': ?pick}))
         .timeout(const Duration(seconds: 20));
     final j = jsonDecode(r.body) as Json;
     if (r.statusCode != 201) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
@@ -1672,9 +1682,10 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   /// Talk instead of typing, about a note.
 
 
-  /// Send a message (a new chat when `id` is null); Claude's answer streams in. Returns the chat's id.
-  Future<String> chatSay(String? id, String text, {String? project}) async {
-    final j = await _post(id == null ? '/api/chats' : '/api/chats/$id/say', {'text': text, 'project': ?project});
+  /// Send a message (a new chat when `id` is null); Claude's answer streams in. Returns the chat's id. `pick`: the model
+  /// and effort for a new chat.
+  Future<String> chatSay(String? id, String text, {String? project, Json? pick}) async {
+    final j = await _post(id == null ? '/api/chats' : '/api/chats/$id/say', {'text': text, 'project': ?project, 'pick': ?pick});
     _applyChat(j);
     notifyListeners();
     return (j['chat'] as Json)['id'] as String;

@@ -9,6 +9,7 @@ import { randomBytes } from 'node:crypto';
 import { db, now, getTask } from './db.ts';
 import { emit, subscribe } from './events.ts';
 import { listProjects, startTask } from './agent.ts';
+import { dropPicks } from './claude.ts';
 import { setAutoRun } from './autorun.ts';
 import { notify } from './push.ts';
 import { linkedFolder } from './folders.ts';
@@ -251,7 +252,7 @@ export function orderIdeas(priority: unknown, ids: unknown) {
 export function mergeIdea(id: string, into: string) {
   const a = getRow(id), b = getRow(into); if (!a || !b) throw new Error('no such note'); if (id === into) throw new Error('same note');
   const merged = appendToIdea(into, a.text, a.urgency ?? b.urgency ?? 'month');
-  db.prepare('delete from ideas where id = ?').run(id);
+  db.prepare('delete from ideas where id = ?').run(id); dropPicks(`note:${id}`);
   db.prepare('update ideas set similar_to = null where similar_to = ?').run(id);
   emit(null, 'idea_removed', { id });
   return merged;
@@ -264,7 +265,7 @@ export function deleteIdea(id: string) {
   const chat = (i as any).chat_id as string | null;
   if (chat) { db.prepare('delete from chat_messages where chat_id = ?').run(chat); db.prepare('delete from chats where id = ?').run(chat); emit(null, 'chat_deleted', { id: chat }); }
   db.prepare("update inbox set status = 'dismissed', updated_at = ? where idea_id = ?").run(now(), id);
-  db.prepare('delete from ideas where id = ?').run(id);
+  db.prepare('delete from ideas where id = ?').run(id); dropPicks(`note:${id}`);
   db.prepare('update ideas set similar_to = null where similar_to = ?').run(id);
   emit(null, 'idea_removed', { id });
 }
@@ -298,7 +299,7 @@ export function placeIdea(id: string, to: { project?: unknown; new_project?: unk
 export function ideaToTask(id: string, queue = false, auto = false, when: 'leftover' | 'reset' = 'leftover', extra = '') {
   const i = getRow(id); if (!i) throw new Error('no such note');
   if (!hasCode(i.project)) throw new Error(`${i.project} is notes only: DevOS has no code for it on this Mac`);
-  let t = startTask(i.project, notePrompt(id) + (extra.trim() ? `\n\nThe developer's instruction for this build: ${extra.trim()}` : ''), queue || auto);
+  let t = startTask(i.project, notePrompt(id) + (extra.trim() ? `\n\nThe developer's instruction for this build: ${extra.trim()}` : ''), queue || auto, `build:note:${id}`);
   if (auto) t = setAutoRun(t.id, true, when);
   return { idea: save(id, { status: 'building', task_id: t.id }), task: t };
 }

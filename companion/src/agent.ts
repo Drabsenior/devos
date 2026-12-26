@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import { existsSync, readdirSync, statSync, mkdirSync, readFileSync, copyFileSync, chmodSync, rmSync, appendFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { CLAUDE_BIN, PROJECTS_DIR, WORKTREES_DIR, STUCK_MS, agentEnv } from './config.ts';
-import { claudeChoice, learnModel, modelLabel, AUTO, type Effort } from './claude.ts';
+import { claudeChoice, checkPick, movePick, setOwnPick, learnModel, modelLabel, AUTO, type Effort } from './claude.ts';
 import { buildPick, deployPick } from './auto.ts';
 import { db, now, getTask, pendingApprovals, updateTask, type Task } from './db.ts';
 import { emit } from './events.ts';
@@ -46,13 +46,20 @@ export function listProjects(): string[] {
   return [...new Set([...sandbox, ...workingProjects()])].sort();
 }
 
+/** The model and effort picked for a new build: picked with it, or the scope they were picked under before it existed
+ *  (its note's or activity's, claude.ts). */
+type Picked = string | { model?: unknown; effort?: unknown } | null;
+function takePick(tid: string, pick: Picked) { if (typeof pick === 'string') movePick(pick, `build:${tid}`); else if (checkPick(pick)) setOwnPick(`build:${tid}`, pick); }
+
 /** Start a task now, or queue it for the "before you leave" check (its worktree is made when it starts). */
-export function startTask(project: string, prompt: string, queue = false): Task {
+export function startTask(project: string, prompt: string, queue = false, pick: Picked = null): Task {
   if (!listProjects().includes(project)) throw new Error(`unknown project: ${project}`);
   if (!prompt.trim()) throw new Error('empty prompt');
+  if (typeof pick !== 'string') checkPick(pick);
   const tid = id(); const t = now();
   db.prepare('insert into tasks (id, project, prompt, status, branch, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?)')
     .run(tid, project, prompt, 'queued', `devos/${tid}`, t, t);
+  takePick(tid, pick);
   if (queue) { const task = getTask(tid)!; emit(tid, 'task', task); return task; }
   return startQueued(tid, []);
 }
@@ -101,8 +108,9 @@ export function continuedFrom(sessionId: string): { id: string; status: string; 
 
 /** A new Claude Code session in the developer's own checkout, as when they type `claude` in it at the Mac (2026-12-22:
  *  their choice for sessions started from the phone; "Build it" keeps its own copy). */
-export function startInFolder(project: string, prompt: string): Task {
+export function startInFolder(project: string, prompt: string, pick: Picked = null): Task {
   if (!prompt.trim()) throw new Error('empty prompt');
+  if (typeof pick !== 'string') checkPick(pick);
   const folder = repoDir(project);
   if (!folder) throw new Error(`${project} has no folder on the Mac`);
   const why = whyNotContinue(folder);
@@ -112,6 +120,7 @@ export function startInFolder(project: string, prompt: string): Task {
   const tid = id(); const t = now();
   db.prepare('insert into tasks (id, project, prompt, status, folder, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?)')
     .run(tid, project, prompt, 'running', folder, t, t);
+  takePick(tid, pick);
   const task = getTask(tid)!;
   emit(tid, 'task', task);
   void run(task, prompt, undefined, true);
@@ -426,20 +435,25 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
     real || task.folder ? `The developer's projects on this Mac:\n${projectFolders()}` : ''].filter(Boolean).join('\n\n');
   // The same Claude Code as at the Mac (2026-12-18): its system prompt, the developer's settings and CLAUDE.md files
   // (user, project, local: permission rules, hooks, auto-mode rules), and the model and effort the Mac uses unless the
-  // phone picked others. "Don't ask" is Claude Code's auto mode, as at the Mac: its classifier approves or refuses each
-  // action and asks the phone only when it can't decide. DevOS's own hooks still run first and win: pushing, deploying
-  // and publishing ask the phone (and are refused in unattended runs). Everything else is as at the Mac, secrets included.
-  let choice = claudeChoice(); const strict = unattended || going; const dontAskOn = bypassOn(task.project);
+  // phone picked others, for this build or for all of them. "Don't ask" is Claude Code's auto mode, as at the Mac: its
+  // classifier approves or refuses each action and asks the phone only when it can't decide. DevOS's own hooks still run
+  // first and win: pushing, deploying and publishing ask the phone (and are refused in unattended runs). Everything else
+  // is as at the Mac, secrets included.
+  let choice = claudeChoice('agent', `build:${task.id}`), why: string | null = null; const strict = unattended || going; const dontAskOn = bypassOn(task.project);
   if (choice.model === AUTO) {
     const before = getTask(task.id)!;
-    if (resumeId && !byDeveloper && before.run_model) choice = { ...choice, model: before.run_model, effort: (before.run_effort as Effort | null) ?? null };   // resumed by itself
+    if (resumeId && !byDeveloper && before.run_model) {   // resumed by itself
+      choice = { ...choice, model: before.run_model, effort: choice.effort ?? (before.run_effort as Effort | null) ?? null }; why = before.run_why ?? null;
+    }
     else {
       const last = db.prepare("select data from events where task_id = ? and kind = 'result' order by id desc limit 1").get(task.id) as { data: string } | undefined;
       const lastOk = last ? JSON.parse(last.data)?.ok : null;
       const p = deployPick(prompt) ?? await buildPick({ prompt, project: task.project,
         previous: resumeId && before.run_model ? { model: modelLabel(before.run_model), effort: before.run_effort ?? null, status: lastOk === true ? 'finished' : lastOk === false ? 'without finishing' : 'stopped' } : undefined });
-      choice = { ...choice, model: p.model, effort: p.effort };
-      emit(task.id, 'note', { text: `Auto picked ${modelLabel(p.model)}${p.effort ? ` · ${p.effort}` : ''}: ${p.why}` });
+      const yours = choice.effort;   // an effort picked for this build stays: Auto picks only the model
+      choice = { ...choice, model: p.model, effort: yours ?? p.effort }; why = p.why;
+      emit(task.id, 'note', { text: `Auto picked ${modelLabel(p.model)}${choice.effort ? ` · ${choice.effort}${yours ? ' (your effort)' : ''}` : ''}: ${p.why}` });
+      emit(task.id, 'task', updateTask(task.id, { run_model: p.model, run_effort: choice.effort, run_why: why }));   // on the build's button right away
     }
   }
   const bashGuard = dontAskOn ? hardGuard(strict) : withEnv ? envGuard(guardFor(strict)) : guardFor(strict);
@@ -471,7 +485,7 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
       if (l.stuck) { l.stuck = false; emit(task.id, 'stuck_cleared', {}); }
       if (m.type === 'system' && m.subtype === 'init') {
         learnModel(choice.model, m.model);
-        const ran = updateTask(task.id, { session_id: m.session_id, run_model: m.model, run_effort: choice.effort, run_mode: m.permissionMode });
+        const ran = updateTask(task.id, { session_id: m.session_id, run_model: m.model, run_effort: choice.effort, run_mode: m.permissionMode, run_why: why });
         emit(task.id, 'session', { model: m.model, model_from: choice.model_from, effort: choice.effort, effort_from: choice.effort_from,
           permission_mode: m.permissionMode, claude_code: m.claude_code_version });
         emit(task.id, 'task', ran);

@@ -15,6 +15,7 @@ import 'inbox_screen.dart' show kMemoConfig;
 import 'live_screen.dart' show LiveSessionScreen, liveActive, liveStatus;
 import 'needs_card.dart';
 import 'choices.dart' show askerTitle;
+import 'diff_comments.dart';
 import 'notices.dart' show openAsker;
 import 'note_screen.dart' show NoteScreen;
 import 'prompts_screen.dart' show ago;
@@ -582,6 +583,7 @@ class _ChangesState extends State<_Changes> {
   Json? _data;
   String? _error;
   bool _loading = false;
+  String _view = 'auto';   // after line comments: what changed since them, or everything
 
   @override
   void initState() {
@@ -599,7 +601,9 @@ class _ChangesState extends State<_Changes> {
     if (!widget.hasCode) return;
     setState(() => _loading = true);
     try {
-      final d = widget.task != null ? await widget.store.changes(widget.task!['id'] as String) : await widget.store.projectChanges(widget.project);
+      final d = widget.task != null
+          ? await widget.store.changes(widget.task!['id'] as String, view: _view)
+          : await widget.store.projectChanges(widget.project);
       if (mounted) setState(() => (_data = d, _error = null));
     } catch (e) {
       if (mounted) setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
@@ -642,10 +646,20 @@ class _ChangesState extends State<_Changes> {
               style: theme.textTheme.bodySmall,
             ),
           ),
-          if (files.isEmpty) const _Quiet('Nothing changed.'),
+          if (t != null && _data!['comments_sent'] != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 12, 4),
+              child: SinceChoice(changes: _data!, onView: (v) {
+                _view = v;
+                _load();
+              }),
+            ),
+          if (files.isEmpty) _Quiet(_data!['since_comments'] == true ? 'Nothing changed since your comments.' : 'Nothing changed.'),
           for (final f in files.take(60))
             InkWell(
-              onTap: f['secret'] == true ? null : () => widget.open(_DiffPage(file: f)),
+              onTap: f['secret'] == true
+                  ? null
+                  : () => widget.open(_DiffPage(file: f, store: widget.store, taskId: takesComments(t) ? t!['id'] as String : null)),
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
                 child: Row(children: [
@@ -660,6 +674,23 @@ class _ChangesState extends State<_Changes> {
                     child: Text('${f['path']}${f['secret'] == true ? ' (secret: not shown)' : ''}',
                         style: theme.textTheme.bodySmall, maxLines: 1, overflow: TextOverflow.ellipsis),
                   ),
+                  if (t != null)
+                    ListenableBuilder(
+                      listenable: widget.store.diffComments,
+                      builder: (context, _) {
+                        final n = widget.store.diffComments.of(t['id'] as String).where((c) => c.path == f['path']).length;
+                        return n == 0
+                            ? const SizedBox.shrink()
+                            : Padding(
+                                padding: const EdgeInsets.only(right: 6),
+                                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                                  const Icon(Icons.mode_comment_outlined, size: 13),
+                                  const SizedBox(width: 2),
+                                  Text('$n', style: theme.textTheme.labelSmall),
+                                ]),
+                              );
+                      },
+                    ),
                   if (f['additions'] != null) Text('+${f['additions']}', style: theme.textTheme.labelSmall?.copyWith(color: Colors.green)),
                   if ((f['deletions'] ?? 0) != 0) ...[
                     const SizedBox(width: 4),
@@ -668,6 +699,7 @@ class _ChangesState extends State<_Changes> {
                 ]),
               ),
             ),
+          if (t != null) SendCommentsBar(store: widget.store, taskId: t['id'] as String),
           if (t != null)
             Align(
               alignment: Alignment.centerLeft,
@@ -684,34 +716,54 @@ class _ChangesState extends State<_Changes> {
 
 /// One file's diff, in the middle.
 class _DiffPage extends StatelessWidget {
-  const _DiffPage({required this.file});
+  const _DiffPage({required this.file, required this.store, required this.taskId});
   final Json file;
+  final Store store;
+  /// Null: uncommitted work in your folder, or a build that takes no line comments.
+  final String? taskId;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final lines = (file['patch'] as String? ?? '').split('\n');
+    final lines = parseDiff(file['patch'] as String? ?? '');
     const mono = TextStyle(fontFamily: 'Menlo', fontSize: 12.5, height: 1.4);
+    Widget paint(DiffLine d) {
+      final l = d.raw;
+      final color = l.startsWith('@@')
+          ? theme.colorScheme.primary.withValues(alpha: 0.12)
+          : l.startsWith('+')
+              ? Colors.green.withValues(alpha: 0.14)
+              : l.startsWith('-')
+                  ? Colors.red.withValues(alpha: 0.14)
+                  : null;
+      return Container(width: double.infinity, color: color, padding: const EdgeInsets.symmetric(horizontal: 14), child: Text(l, style: mono));
+    }
+
     return Scaffold(
       appBar: AppBar(title: Text('${file['path']}', style: theme.textTheme.titleSmall)),
-      body: SelectionArea(
-        child: ListView.builder(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          itemCount: lines.length + ((file['truncated_lines'] ?? 0) > 0 ? 1 : 0),
-          itemBuilder: (context, i) {
-            if (i == lines.length) return Padding(padding: const EdgeInsets.all(12), child: Text('… ${file['truncated_lines']} more lines not shown'));
-            final l = lines[i];
-            final color = l.startsWith('@@')
-                ? theme.colorScheme.primary.withValues(alpha: 0.12)
-                : l.startsWith('+')
-                    ? Colors.green.withValues(alpha: 0.14)
-                    : l.startsWith('-')
-                        ? Colors.red.withValues(alpha: 0.14)
-                        : null;
-            return Container(color: color, padding: const EdgeInsets.symmetric(horizontal: 14), child: Text(l, style: mono));
-          },
+      body: Column(children: [
+        Expanded(
+          child: SelectionArea(
+            child: ListenableBuilder(
+              listenable: store.diffComments,
+              builder: (context, _) {
+                final rows = [
+                  ...commentableLines(context, store: store, taskId: taskId, path: file['path'] as String, lines: lines, paint: paint),
+                  if ((file['truncated_lines'] ?? 0) > 0) Padding(padding: const EdgeInsets.all(12), child: Text('… ${file['truncated_lines']} more lines not shown')),
+                ];
+                return ListView.builder(padding: const EdgeInsets.symmetric(vertical: 8), itemCount: rows.length, itemBuilder: (context, i) => rows[i]);
+              },
+            ),
+          ),
         ),
-      ),
+        if (taskId != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: SendCommentsBar(store: store, taskId: taskId!, onSent: () {
+              if (context.mounted) Navigator.of(context).pop();
+            }),
+          ),
+      ]),
     );
   }
 }

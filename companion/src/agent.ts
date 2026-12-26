@@ -178,7 +178,7 @@ function reopenCopy(t: Task): Task {
   // -B: the branch was deleted at the merge, or (merged by hand) its commits are all in the base already.
   git('worktree', 'add', '-q', '-B', t.branch, t.worktree, commit);
   syncEnv(t.project, t.worktree);
-  const task = updateTask(t.id, { base_branch: base, base_commit: commit, merged_commit: null });
+  const task = updateTask(t.id, { base_branch: base, base_commit: commit, merged_commit: null, commented_commit: null, commented_at: null });
   emit(t.id, 'reopened', { base, commit: commit.slice(0, 12) });
   return task;
 }

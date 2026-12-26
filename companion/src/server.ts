@@ -14,7 +14,7 @@ import { findRepos, linkFolder, linkAll, setBypass, setEnvOn, setEnvAll, setBypa
 import { listWork, scan, actOnWork } from './sessions.ts';
 import { listThreads, threadDetail, setThread, moveThread, setThreads, buildThread, answerThread, makeBrief, scan as readThreads } from './threads.ts';
 import { liveSessions, sessionActivity, recentSessions } from './live.ts';
-import { changes, merge, discard, folderChanges } from './review.ts';
+import { changes, merge, discard, folderChanges, commentsMessage, commentPoint, markCommented } from './review.ts';
 import { projectFolder } from './context.ts';
 import { leaveCheck, approveLeave } from './leave.ts';
 import { addToken, notify, pushConfigured, listNotices, removeNotice, clearNotices } from './push.ts';
@@ -397,8 +397,19 @@ export function makeServer(token: string) {
         if (req.method === 'GET') return send(res, 200, await leaveCheck());
         if (req.method === 'POST') return send(res, 200, await approveLeave(await body(req)));
       }
-      const tm = url.pathname.match(/^\/api\/tasks\/([0-9a-f]+)\/(changes|merge|discard|resume|stop|keep-waiting|start|autorun)$/);
-      if (tm && req.method === 'GET' && tm[2] === 'changes') return send(res, 200, changes(tm[1]));
+      const tm = url.pathname.match(/^\/api\/tasks\/([0-9a-f]+)\/(changes|comments|merge|discard|resume|stop|keep-waiting|start|autorun)$/);
+      if (tm && req.method === 'GET' && tm[2] === 'changes') {
+        const view = url.searchParams.get('since');   // 'comments' or 'auto': only what changed since your line comments
+        return send(res, 200, changes(tm[1], view === 'comments' || view === 'auto' ? view : 'all'));
+      }
+      if (tm && req.method === 'POST' && tm[2] === 'comments') {   // line comments on the diff, one follow-up to the same build
+        const { message, comments } = commentsMessage((await body(req)).comments);
+        const commit = commentPoint(tm[1]);
+        for (const c of comments) learnFromMessage(c.text);
+        const task = resume(tm[1], message);
+        markCommented(tm[1], commit);
+        return send(res, 200, { task });
+      }
       if (tm && req.method === 'POST' && tm[2] === 'merge') return send(res, 200, { task: await merge(tm[1]) });
       if (tm && req.method === 'POST' && tm[2] === 'discard') return send(res, 200, { task: await discard(tm[1]) });
       if (tm && req.method === 'POST' && tm[2] === 'resume') { const b = await body(req); learnFromMessage(String(b.message ?? '')); return send(res, 200, { task: resume(tm[1], b.message ? String(b.message) : 'continue') }); }

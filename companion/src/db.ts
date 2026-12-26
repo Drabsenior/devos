@@ -22,6 +22,8 @@ db.exec(`
 // Columns added after the first release of the table.
 const cols = new Set((db.prepare('pragma table_info(tasks)').all() as any[]).map(c => c.name));
 for (const c of ['base_branch', 'base_commit', 'merged_commit']) if (!cols.has(c)) db.exec(`alter table tasks add column ${c} text`);
+// The build's commit when you last sent it line comments, and when: its changes since then can be shown alone (review.ts).
+for (const c of ['commented_commit', 'commented_at']) if (!cols.has(c)) db.exec(`alter table tasks add column ${c} text`);
 if (!cols.has('allowed_rules')) db.exec('alter table tasks add column allowed_rules text');
 if (!cols.has('auto_run')) db.exec('alter table tasks add column auto_run integer not null default 0');   // in the "run before usage resets" list
 if (!cols.has('auto_started_at')) db.exec('alter table tasks add column auto_started_at text');            // started by itself (milestone 7)
@@ -65,7 +67,8 @@ export type Task = { id: string; project: string; prompt: string; status: string
   base_branch: string | null; base_commit: string | null; merged_commit: string | null; resume_failures: number; allowed_rules: string | null;
   auto_run: number; auto_started_at: string | null; auto_when: 'leftover' | 'reset'; auto_added_at: string | null; folder: string | null; next_message?: string | null;
   run_model?: string | null; run_effort?: string | null; run_mode?: string | null;
-  run_request?: string | null; wait_reason?: string | null; wait_since?: string | null };
+  run_request?: string | null; wait_reason?: string | null; wait_since?: string | null;
+  commented_commit?: string | null; commented_at?: string | null };
 export type Approval = { id: string; task_id: string; tool: string; input: string; title: string; status: string;
   message: string | null; created_at: string; answered_at: string | null; suggested: string | null; reason: string | null;
   chat_id: string | null; action: string | null; note_id: string | null };

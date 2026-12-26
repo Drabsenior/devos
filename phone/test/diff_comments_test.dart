@@ -1,0 +1,272 @@
+// Line comments on a build's changes (asked 2026-12-26): tap a line in either diff view, write what's wrong, send them
+// all to the same build. Unsent ones are kept on the phone; after sending, what changed since can be seen alone.
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:devos_phone/diff_comments.dart';
+import 'package:devos_phone/screens.dart';
+import 'package:devos_phone/store.dart';
+import 'package:devos_phone/workspace.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+const _patch = '@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n@@ -10,2 +10,3 @@ void main() {\n ten\n+added\n\\ No newline at end of file\n';
+
+Json _task(String status) => {
+      'id': 'abc', 'project': 'demo', 'status': status, 'prompt': 'Build it', 'branch': 'devos/abc', 'worktree': '/tmp/demo-abc',
+      'created_at': '2026-12-26T10:00:00.000Z', 'updated_at': '2026-12-26T10:00:00.000Z',
+    };
+
+class _Store extends Store {
+  _Store({this.commented = false, String status = 'done'}) {
+    synced = true;
+    tasks['abc'] = _task(status);
+  }
+  final bool commented;
+  final views = <String>[];
+  List<Json> sent = const [];
+
+  @override
+  Future<Json> changes(String taskId, {String view = 'all'}) async {
+    views.add(view);
+    final since = commented && view != 'all';
+    return {
+      'task_id': taskId, 'branch': 'devos/abc', 'base': 'main', 'merge': 'fast-forward', 'conflicts': [], 'commits': 1,
+      'comments_sent': commented ? '2026-12-26T11:00:00.000Z' : null, 'since_comments': since,
+      'files': [
+        {'path': 'lib/a.txt', 'status': 'M', 'additions': since ? 1 : 2, 'deletions': 1, 'patch': _patch, 'truncated_lines': 0},
+      ],
+    };
+  }
+
+  @override
+  Future<void> sendComments(String taskId) async {
+    sent = [for (final c in inOrder(diffComments.of(taskId))) c.toJson()];
+    diffComments.sent(taskId, diffComments.of(taskId));
+  }
+
+  // What the desktop workspace and the task page ask the Mac for.
+  @override
+  Future<List<Json>> projectsToPick() async => [{'name': 'demo', 'folder': '~/demo'}];
+  @override
+  Future<void> refreshSessions() async {}
+  @override
+  Future<void> refreshDue() async {}
+  @override
+  Future<void> loadTaskLog(String taskId) async {}
+}
+
+Future<void> _show(WidgetTester t, Widget page, {Size size = const Size(400, 900), double text = 1}) async {
+  SharedPreferences.setMockInitialValues({});
+  t.view.devicePixelRatio = 1;
+  t.view.physicalSize = size;
+  addTearDown(t.view.reset);
+  await t.pumpWidget(MaterialApp(
+    builder: (context, child) => MediaQuery(data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(text)), child: child!),
+    home: page,
+  ));
+  await t.pumpAndSettle();
+}
+
+/// ChangesScreen as it is reached: pushed over another page, so sending can go back to it.
+Future<void> _openChanges(WidgetTester t, _Store s, {double text = 1, Size size = const Size(400, 900)}) async {
+  await _show(t, Builder(builder: (context) => Scaffold(
+        body: TextButton(
+          onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ChangesScreen(store: s, taskId: 'abc'))),
+          child: const Text('the build'),
+        ),
+      )), text: text, size: size);
+  await t.tap(find.text('the build'));
+  await t.pumpAndSettle();
+}
+
+final _box = find.descendant(of: find.byType(CommentBox), matching: find.byType(TextField));
+
+Future<void> _comment(WidgetTester t, String line, String words) async {
+  await t.tap(find.text(line));
+  await t.pumpAndSettle();
+  await t.enterText(_box, words);
+  await t.tap(find.text('Save'));
+  await t.pumpAndSettle();
+}
+
+void main() {
+  test('every line of a diff gets its number; headers and notes take no comments', () {
+    final l = parseDiff(_patch);
+    expect([for (final d in l) d.commentable ? '${d.side} ${d.line} ${d.code}' : '-'],
+        ['-', 'new 1 one', 'old 2 two', 'new 2 TWO', 'new 3 three', '-', 'new 10 ten', 'new 11 added', '-']);
+    expect(parseDiff(''), isEmpty);
+    // A removed line that starts with dashes is a line, not a header.
+    expect(parseDiff('@@ -5 +5,0 @@\n--- old\n').last.code, '-- old');
+  });
+
+  test('a comment stays on its own line: the number and the words both have to match', () {
+    final two = parseDiff(_patch)[3];
+    final c = DiffComment.on('a', two, 'no');
+    expect(c.isOn('a', two), isTrue);
+    expect(c.isOn('b', two), isFalse);
+    expect(c.isOn('a', const DiffLine('+TWO', newLine: 3)), isFalse);
+    expect(c.isOn('a', const DiffLine('+other', newLine: 2)), isFalse);
+  });
+
+  test('unsent comments are still there after the app is closed', () async {
+    SharedPreferences.setMockInitialValues({});
+    final a = DiffComments();
+    final line = parseDiff(_patch)[2];
+    a.put('abc', DiffComment.on('lib/a.txt', line, 'why removed?'));
+    a.put('abc', DiffComment.on('lib/a.txt', line, 'why was it removed?'));   // the same line: replaced
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    final b = DiffComments()..load(await SharedPreferences.getInstance());
+    expect(b.of('abc').single.text, 'why was it removed?');
+    expect(b.of('abc').single.side, 'old');
+    b.put('abc', DiffComment.on('lib/a.txt', line, '  '));
+    expect(b.of('abc'), isEmpty);
+  });
+
+  test('sending posts them in file order and drops them only when the Mac has them', () async {
+    SharedPreferences.setMockInitialValues({});
+    HttpOverrides.global = null;   // a real (local) server: the widget tests' stand-in answers 400 to everything
+    final bodies = <Json>[];
+    final asked = <String>[];
+    var refuse = true;
+    final server = await HttpServer.bind('127.0.0.1', 0);
+    server.listen((r) async {
+      asked.add('${r.method} ${r.uri}');
+      final body = await utf8.decoder.bind(r).join();
+      if (r.method == 'POST') bodies.add(jsonDecode(body) as Json);
+      r.response.statusCode = r.method == 'POST' && refuse ? 400 : 200;
+      r.response.write(jsonEncode(refuse && r.method == 'POST' ? {'error': 'the build is still working'} : {'task': _task('running'), 'files': []}));
+      await r.response.close();
+    });
+    addTearDown(server.close);
+    final s = Store()..pairing = Pairing('127.0.0.1', server.port, 't');
+    s.diffComments.put('abc', const DiffComment(path: 'b.txt', line: 4, side: 'new', code: 'x', text: 'second'));
+    s.diffComments.put('abc', const DiffComment(path: 'a.txt', line: 9, side: 'new', code: 'y', text: 'first'));
+
+    await expectLater(s.sendComments('abc'), throwsA(predicate((e) => '$e'.contains('still working'))));
+    expect(s.diffComments.of('abc'), hasLength(2), reason: 'kept: the Mac did not take them');
+
+    refuse = false;
+    await s.sendComments('abc');
+    expect(asked.last, 'POST /api/tasks/abc/comments');
+    expect([for (final c in bodies.last['comments'] as List) (c as Json)['text']], ['first', 'second']);
+    expect(s.diffComments.of('abc'), isEmpty);
+    expect(s.tasks['abc']!['status'], 'running');
+
+    await s.changes('abc', view: 'auto');
+    await s.changes('abc');
+    expect(asked.sublist(asked.length - 2), ['GET /api/tasks/abc/changes?since=auto', 'GET /api/tasks/abc/changes']);
+  });
+
+  testWidgets('Changes: tap lines to comment, change or cancel one, send them all', (t) async {
+    final s = _Store();
+    await _openChanges(t, s);
+    expect(find.textContaining('Send '), findsNothing);
+    expect(find.text('Since your comments'), findsNothing);
+
+    await _comment(t, '+TWO', 'should stay lowercase');
+    expect(find.text('should stay lowercase'), findsOneWidget);
+    expect(find.text('Send 1 comment'), findsOneWidget);
+    await _comment(t, '-two', 'keep this line');
+    expect(find.text('Send 2 comments'), findsOneWidget);
+
+    // Cancel on a new line leaves nothing; on an old comment it leaves it as it was.
+    await t.tap(find.text('+added'));
+    await t.pumpAndSettle();
+    await t.enterText(_box, 'never mind');
+    await t.tap(find.text('Cancel'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('should stay lowercase'));
+    await t.pumpAndSettle();
+    await t.enterText(_box, 'changed my mind');
+    await t.tap(find.text('Cancel'));
+    await t.pumpAndSettle();
+    expect(find.text('Send 2 comments'), findsOneWidget);
+    expect(find.text('should stay lowercase'), findsOneWidget);
+
+    // Closed without a button (a tap outside): what was typed is kept.
+    await t.tap(find.text('+added'));
+    await t.pumpAndSettle();
+    await t.enterText(_box, 'kept anyway');
+    await t.tapAt(const Offset(200, 20));
+    await t.pumpAndSettle();
+    expect(find.text('Send 3 comments'), findsOneWidget);
+    await t.tap(find.text('kept anyway'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Delete comment'));
+    await t.pumpAndSettle();
+    expect(find.text('Send 2 comments'), findsOneWidget);
+
+    await t.tap(find.text('Merge'));
+    await t.pump();   // the button spins while its dialog is open, so nothing "settles"
+    await t.pump(const Duration(milliseconds: 400));
+    expect(find.textContaining('Your 2 unsent comments will be dropped.'), findsOneWidget);
+    await t.tap(find.text('Cancel'));
+    await t.pumpAndSettle();
+
+    await t.tap(find.text('Send 2 comments'));
+    await t.pumpAndSettle();
+    expect([for (final c in s.sent) '${c['side']} ${c['line']} ${c['code']}: ${c['text']}'],
+        ['new 2 TWO: should stay lowercase', 'old 2 two: keep this line']);
+    expect(find.text('the build'), findsOneWidget, reason: 'back where you came from');
+    expect(find.textContaining('Sent 2 comments'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('while the build works, comments can be written but not sent', (t) async {
+    final s = _Store(status: 'running');
+    await _openChanges(t, s);
+    await _comment(t, '+TWO', 'later');
+    expect(find.text('The build is still working: send them when it finishes.'), findsOneWidget);
+    expect(t.widget<FilledButton>(find.ancestor(of: find.text('Send 1 comment'), matching: find.bySubtype<FilledButton>())).onPressed, isNull);
+    // It finishes while you're on the page: the diff is read again and they can go.
+    final before = s.views.length;
+    s.tasks['abc'] = _task('done');
+    s.notifyListeners();
+    await t.pumpAndSettle();
+    expect(s.views.length, before + 1);
+    expect(find.text('The build is still working: send them when it finishes.'), findsNothing);
+  });
+
+  testWidgets('after comments: what changed since them, or everything, on a narrow phone with large text', (t) async {
+    final s = _Store(commented: true);
+    // A comment whose line the file no longer has is still shown, with the line it was about.
+    s.diffComments.put('abc', const DiffComment(path: 'lib/a.txt', line: 40, side: 'new', code: 'gone now', text: 'about an old line'));
+    await _openChanges(t, s, text: 1.3, size: const Size(360, 800));
+    expect(s.views, ['auto']);
+    expect(find.textContaining('Since your comments: 1 file'), findsOneWidget);
+    expect(find.text('about an old line'), findsOneWidget);
+    expect(find.text('Line 40: gone now'), findsOneWidget);
+    await t.tap(find.text('All changes'));
+    await t.pumpAndSettle();
+    expect(s.views.last, 'all');
+    expect(find.textContaining('Since your comments: 1 file'), findsNothing);
+    await t.tap(find.byTooltip('See your comments'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('lib/a.txt:40'), findsOneWidget);
+    await t.tap(find.byTooltip('Delete comment'));
+    await t.pumpAndSettle();
+    expect(find.text('No comments left.'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets("the desktop's one-file diff takes comments too", (t) async {
+    final s = _Store(commented: true);
+    await _show(t, Scaffold(body: Workspace(store: s)), size: const Size(1600, 1000));
+    await t.tap(find.text('Build it').first);   // the build's chat: the side panel shows its changes
+    await t.pumpAndSettle();
+    expect(find.text('Since your comments'), findsOneWidget);
+    await t.tap(find.text('lib/a.txt'));
+    await t.pumpAndSettle();
+    await _comment(t, '+TWO', 'from the desk');
+    expect(find.text('from the desk'), findsOneWidget);
+    expect(s.diffComments.of('abc').single.line, 2);
+    // Both the page and the side panel offer to send.
+    await t.tap(find.text('Send 1 comment').first);
+    await t.pumpAndSettle();
+    expect(s.sent.single['text'], 'from the desk');
+    expect(find.textContaining('Send 1 comment'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+}

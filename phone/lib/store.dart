@@ -13,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import 'diff_comments.dart';
 import 'offline_stt.dart';
 
 class Pairing {
@@ -52,6 +53,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   bool loaded = false;
   Pairing? pairing;
   final Map<String, Json> tasks = {};
+  /// Line comments on builds' diffs, waiting to be sent (diff_comments.dart).
+  final diffComments = DiffComments();
   final Map<String, Json> approvals = {};
   /// What Claude asked you for while it works (needs.ts): open ones, and ones answered in the last day.
   final Map<String, Json> needs = {};
@@ -195,6 +198,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       stopState[id] = 'pending';
     }
     _loadBatchDrafts(prefs);
+    diffComments.load(prefs);
     loaded = true;
     notifyListeners();
     if (pairing != null) _start();
@@ -655,8 +659,12 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     return task['id'] as String;
   }
 
-  Future<Json> changes(String taskId) async {
-    final r = await http.get(Uri.parse('${pairing!.base}/api/tasks/$taskId/changes'), headers: _headers).timeout(const Duration(seconds: 30));
+  /// `view`: 'comments' for only what changed since your line comments, 'auto' for that when there is something there,
+  /// otherwise everything the build changed.
+  Future<Json> changes(String taskId, {String view = 'all'}) async {
+    final r = await http
+        .get(Uri.parse('${pairing!.base}/api/tasks/$taskId/changes${view == 'all' ? '' : '?since=$view'}'), headers: _headers)
+        .timeout(const Duration(seconds: 30));
     final j = jsonDecode(r.body) as Json;
     if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
     return j;
@@ -669,6 +677,18 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
     final task = j['task'] as Json;
     tasks[task['id'] as String] = task;
+    diffComments.clear(taskId);   // merged or thrown away: nothing left to comment on
+    notifyListeners();
+  }
+
+  /// Every unsent comment of a build, as one follow-up to it. They're dropped here only once the Mac has them.
+  Future<void> sendComments(String taskId) async {
+    final sending = inOrder(diffComments.of(taskId));
+    if (sending.isEmpty) return;
+    final j = await _post('/api/tasks/$taskId/comments', {'comments': [for (final c in sending) c.toJson()]});
+    final task = j['task'] as Json;
+    tasks[task['id'] as String] = task;
+    diffComments.sent(taskId, sending);
     notifyListeners();
   }
 

@@ -19,6 +19,7 @@ import 'run_status.dart';
 import 'session.dart' show showSessionSettings;
 import 'phone_run_screen.dart';
 import 'preview_screen.dart';
+import 'diff_comments.dart';
 import 'store.dart';
 import 'needs_card.dart';
 import 'choices.dart';
@@ -987,17 +988,35 @@ class _ChangesScreenState extends State<ChangesScreen> {
   Json? _c;
   String? _error;
   bool _busy = false;
+  /// After your line comments: only what changed since them, when there is something; you can switch to everything.
+  String _view = 'auto';
+  String? _status;   // the build's, to look again when it finishes while you're here
 
   @override
   void initState() {
     super.initState();
+    _status = widget.store.tasks[widget.taskId]?['status'] as String?;
+    widget.store.addListener(_onStore);
     _load();
+  }
+
+  @override
+  void dispose() {
+    widget.store.removeListener(_onStore);
+    super.dispose();
+  }
+
+  void _onStore() {
+    final s = widget.store.tasks[widget.taskId]?['status'] as String?;
+    if (s == _status) return;
+    _status = s;
+    if (const {'done', 'failed', 'interrupted', 'waiting_you', 'needs_you'}.contains(s) && !_busy) _load();
   }
 
   Future<void> _load() async {
     setState(() => _error = null);
     try {
-      final c = await widget.store.changes(widget.taskId);
+      final c = await widget.store.changes(widget.taskId, view: _view);
       if (mounted) setState(() => _c = c);
     } catch (e) {
       if (mounted) setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
@@ -1015,11 +1034,33 @@ class _ChangesScreenState extends State<ChangesScreen> {
               ? const Center(child: CircularProgressIndicator())
               : Column(children: [
                   _Summary(c: c),
+                  if (c['comments_sent'] != null)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: SinceChoice(changes: c, onView: (v) {
+                          _view = v;
+                          _load();
+                        }),
+                      ),
+                    ),
                   Expanded(
                     child: ListView(children: [
-                      for (final f in (c['files'] as List).cast<Json>()) _FileDiff(f: f),
+                      if (c['since_comments'] == true && (c['files'] as List).isEmpty)
+                        const Padding(padding: EdgeInsets.all(16), child: Text('Nothing changed since your comments.')),
+                      for (final f in (c['files'] as List).cast<Json>())
+                        _FileDiff(
+                          key: ValueKey('${c['since_comments']}/${f['path']}'),
+                          f: f,
+                          store: widget.store,
+                          taskId: takesComments(widget.store.tasks[widget.taskId]) ? widget.taskId : null,
+                        ),
                     ]),
                   ),
+                  SendCommentsBar(store: widget.store, taskId: widget.taskId, onSent: () {
+                    if (mounted) Navigator.of(context).pop();
+                  }),
                   SafeArea(
                     top: false,
                     child: Padding(
@@ -1044,13 +1085,17 @@ class _ChangesScreenState extends State<ChangesScreen> {
 
   Future<void> _confirm(String action, Json c) async {
     final merge = action == 'merge';
+    final unsent = widget.store.diffComments.of(widget.taskId).length;
+    final lost = unsent == 0 ? '' : '\n\nYour $unsent unsent comment${unsent == 1 ? '' : 's'} will be dropped.';
+    final all = merge && c['since_comments'] == true ? ' All of the build\'s changes go, not only the ones shown.' : '';
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(merge ? 'Merge into ${c['base']}?' : 'Discard these changes?'),
-        content: Text(merge
-            ? 'The changes go into ${c['base']} on your Mac. Then the task\'s copy and its branch ${c['branch']} are removed.'
-            : 'The task\'s copy and its branch ${c['branch']} are deleted. This can\'t be undone.'),
+        content: Text((merge
+                ? 'The changes go into ${c['base']} on your Mac. Then the task\'s copy and its branch ${c['branch']} are removed.$all'
+                : 'The task\'s copy and its branch ${c['branch']} are deleted. This can\'t be undone.') +
+            lost),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(merge ? 'Merge' : 'Discard')),
@@ -1106,7 +1151,7 @@ class _Summary extends StatelessWidget {
             Expanded(child: Text(text, style: const TextStyle(fontWeight: FontWeight.w600))),
           ]),
           const SizedBox(height: 6),
-          Text('${files.length} file${files.length == 1 ? '' : 's'} · +$adds −$dels · branch ${c['branch']}',
+          Text('${c['since_comments'] == true ? 'Since your comments: ' : ''}${files.length} file${files.length == 1 ? '' : 's'} · +$adds −$dels · branch ${c['branch']}',
               style: Theme.of(context).textTheme.bodySmall),
         ]),
       ),
@@ -1115,36 +1160,49 @@ class _Summary extends StatelessWidget {
 }
 
 class _FileDiff extends StatelessWidget {
-  const _FileDiff({required this.f});
+  const _FileDiff({super.key, required this.f, required this.store, required this.taskId});
   final Json f;
+  final Store store;
+  /// Null: this build takes no line comments.
+  final String? taskId;
 
   static const _kinds = {'A': 'added', 'D': 'deleted', 'M': 'changed', 'R': 'renamed', 'C': 'copied', 'T': 'type changed'};
 
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final lines = (f['patch'] as String).isEmpty ? <String>[] : (f['patch'] as String).split('\n');
+    final lines = parseDiff(f['patch'] as String);
     final adds = f['additions'], dels = f['deletions'];
+    final path = f['path'] as String;
+    Widget paint(DiffLine d) {
+      final l = d.raw;
+      return Container(
+        width: double.infinity,
+        color: l.startsWith('+')
+            ? (dark ? const Color(0xFF12361F) : const Color(0xFFE6FFEC))
+            : l.startsWith('-')
+                ? (dark ? const Color(0xFF441A1E) : const Color(0xFFFFEBE9))
+                : l.startsWith('@@')
+                    ? (dark ? const Color(0xFF1C2B41) : const Color(0xFFDDF4FF))
+                    : null,
+        // A little taller where a line can be tapped for a comment: a thumb has to hit it.
+        padding: EdgeInsets.symmetric(horizontal: 8, vertical: taskId != null && d.commentable ? 4 : 1),
+        child: Text(l.isEmpty ? ' ' : l, style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5, height: 1.3)),
+      );
+    }
+
     return ExpansionTile(
-      initiallyExpanded: lines.length <= 60,
+      initiallyExpanded: lines.length <= 60 || (taskId != null && store.diffComments.of(taskId!).any((c) => c.path == path)),
       title: Text(f['path'] as String, style: const TextStyle(fontFamily: 'monospace', fontSize: 13)),
       subtitle: Text('${_kinds[f['status']] ?? f['status']} · ${adds == null ? 'binary' : '+$adds −$dels'}'),
       childrenPadding: const EdgeInsets.only(bottom: 8),
       children: [
         if (lines.isEmpty) const Padding(padding: EdgeInsets.all(12), child: Text('No text diff (binary or empty file).')),
-        for (final l in lines)
-          Container(
-            width: double.infinity,
-            color: l.startsWith('+')
-                ? (dark ? const Color(0xFF12361F) : const Color(0xFFE6FFEC))
-                : l.startsWith('-')
-                    ? (dark ? const Color(0xFF441A1E) : const Color(0xFFFFEBE9))
-                    : l.startsWith('@@')
-                        ? (dark ? const Color(0xFF1C2B41) : const Color(0xFFDDF4FF))
-                        : null,
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
-            child: Text(l.isEmpty ? ' ' : l, style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5, height: 1.3)),
-          ),
+        ListenableBuilder(
+          listenable: store.diffComments,
+          builder: (context, _) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children:
+              commentableLines(context, store: store, taskId: taskId, path: path, lines: lines, paint: paint)),
+        ),
         if ((f['truncated_lines'] as int) > 0)
           Padding(padding: const EdgeInsets.all(8), child: Text('… ${f['truncated_lines']} more lines not shown')),
       ],

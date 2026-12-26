@@ -11,6 +11,7 @@ The real DevOS code. Plan: `docs/BUILD_PLAN.md`. Decisions: `docs/adr/` (follow 
 - Voice: the Gemini key is in the Keychain (service `dev.devos.gemini`, account `devos`); never print it. Test memo: `say -o memo.wav --data-format=LEI16@16000 "…"`, then `POST /api/inbox/voice?ext=wav` with the file as the body.
 - Misheard names (`src/heard.ts`: names as spoken, corrections learned): `npx tsx scripts/heard-test.ts <scratch dir>` (no model calls); `GET /api/voice-words` lists what it knows, `POST {"forget": "…"}` removes one.
 - Notes: `npx tsx scripts/ideas-test.ts <scratch dir>` (`ROUTER=0` skips its seven Haiku calls).
+- Line comments on a build's diff (`phone/lib/diff_comments.dart`, `commentsMessage` in `src/review.ts`): `npx tsx scripts/comments-test.ts <scratch dir>` (two small Haiku runs).
 - Automatic runs: `npx tsx scripts/autorun-test.ts <scratch dir>` (no model calls).
 - Batch run for notes (ADR 0023): `npx tsx scripts/batch-test.ts <scratch dir>` (no Claude calls: a stand-in agent; its three parts run side by side, about 30 s; `ONLY=run`, `ONLY=stop` or `ONLY=restart` for one); `--claude` instead prepares and builds one note for real (two short Haiku runs). `GET /api/batch` shows the batch, `?id=` an earlier one.
 - Terminal: `npx tsx scripts/term-test.ts <scratch dir>` (no Claude calls); the page is re-read per request, so page fixes need only reopening it on the phone.

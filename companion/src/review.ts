@@ -108,30 +108,29 @@ const FINISHED = ['done', 'failed', 'interrupted'];
 
 export type FileChange = { path: string; status: string; additions: number | null; deletions: number | null; patch: string; truncated_lines: number };
 export type Changes = { task_id: string; branch: string; base: string; merge: 'nothing' | 'fast-forward' | 'clean' | 'conflict';
-  conflicts: string[]; commits: number; files: FileChange[] };
+  conflicts: string[]; commits: number; files: FileChange[];
+  comments_sent: string | null;   // when you last sent line comments, if what changed since then can be shown
+  since_comments: boolean };      // `files` holds only those changes
 
 const MAX_FILE_LINES = 400, MAX_TOTAL_LINES = 3000;
 
-export function changes(id: string): Changes {
-  const t = need(id); const repo = repoOf(t); const base = baseOf(t); const branch = t.branch!;
-  if (FINISHED.includes(t.status)) snapshot(t);
-  const mb = git(repo, ['merge-base', base, branch]).trim();
-  const commits = Number(git(repo, ['rev-list', '--count', `${mb}..${branch}`]).trim());
+/** The files that differ between two commits, with their diffs (cut off when very long). */
+function diffFiles(repo: string, from: string, to: string): FileChange[] {
   const statuses = new Map<string, string>(), stats = new Map<string, [number | null, number | null]>();
-  for (const l of git(repo, ['diff', '--name-status', '-M', mb, branch]).split('\n').filter(Boolean)) {
+  for (const l of git(repo, ['diff', '--name-status', '-M', from, to]).split('\n').filter(Boolean)) {
     const [s, ...paths] = l.split('\t'); statuses.set(paths[paths.length - 1], s[0]);
   }
-  for (const l of git(repo, ['diff', '--numstat', '-M', mb, branch]).split('\n').filter(Boolean)) {
+  for (const l of git(repo, ['diff', '--numstat', '-M', from, to]).split('\n').filter(Boolean)) {
     const [a, d, ...rest] = l.split('\t'); const p = rest.join('\t').replace(/^.*\{(.*) => (.*)\}.*$/, (_m, _a, b) => b).replace(/^.* => /, '');
     stats.set(p, [a === '-' ? null : Number(a), d === '-' ? null : Number(d)]);
   }
   const patches = new Map<string, string>();
-  for (const chunk of git(repo, ['diff', '--no-color', '--no-ext-diff', '-M', mb, branch]).split(/^(?=diff --git )/m).filter(Boolean)) {
+  for (const chunk of git(repo, ['diff', '--no-color', '--no-ext-diff', '-M', from, to]).split(/^(?=diff --git )/m).filter(Boolean)) {
     const m = chunk.match(/^\+\+\+ b\/(.*)$/m) ?? chunk.match(/^diff --git a\/.* b\/(.*)$/m);
     if (m) patches.set(m[1], chunk);
   }
   let total = 0;
-  const files: FileChange[] = [...statuses.entries()].map(([path, status]) => {
+  return [...statuses.entries()].map(([path, status]) => {
     const lines = (patches.get(path) ?? '').split('\n');
     const at = lines.findIndex(l => l.startsWith('@@'));
     let body = at < 0 ? [] : lines.slice(at);
@@ -140,6 +139,18 @@ export function changes(id: string): Changes {
     const [additions, deletions] = stats.get(path) ?? [null, null];
     return { path, status, additions, deletions, patch: body.join('\n'), truncated_lines: cut };
   });
+}
+
+/** What a build changed. `view`: everything ('all'), only what changed since your line comments ('comments'), or
+ *  the latter when there is something there and everything otherwise ('auto'). Merging always takes everything. */
+export function changes(id: string, view: 'all' | 'comments' | 'auto' = 'all'): Changes {
+  const t = need(id); const repo = repoOf(t); const base = baseOf(t); const branch = t.branch!;
+  if (FINISHED.includes(t.status)) snapshot(t);
+  const mb = git(repo, ['merge-base', base, branch]).trim();
+  const commits = Number(git(repo, ['rev-list', '--count', `${mb}..${branch}`]).trim());
+  const marked = t.commented_commit && run(repo, ['cat-file', '-e', `${t.commented_commit}^{commit}`]).ok ? t.commented_commit : null;
+  const since = !!marked && (view === 'comments' || (view === 'auto' && !run(repo, ['diff', '--quiet', marked, branch]).ok));
+  const files = diffFiles(repo, since ? marked! : mb, branch);
   let merge: Changes['merge'] = 'nothing'; let conflicts: string[] = [];
   if (commits > 0) {
     if (run(repo, ['merge-base', '--is-ancestor', base, branch]).ok) merge = 'fast-forward';
@@ -150,8 +161,42 @@ export function changes(id: string): Changes {
       else throw new Error(`git merge-tree: ${r.err.slice(0, 300)}`);
     }
   }
-  return { task_id: t.id, branch, base, merge, conflicts, commits, files };
+  return { task_id: t.id, branch, base, merge, conflicts, commits, files, comments_sent: marked ? t.commented_at ?? null : null, since_comments: since };
 }
+
+// ---- Line comments on a build's diff (asked 2026-12-26): written on the phone, sent together to the same build. ----
+export type LineComment = { path: string; line: number | null; side: 'new' | 'old'; code: string; text: string };
+
+/** The comments as one follow-up. Each quotes its line, so the build finds it when line numbers have moved. */
+export function commentsMessage(raw: unknown): { message: string; comments: LineComment[] } {
+  const comments: LineComment[] = (Array.isArray(raw) ? raw : []).map((c: any) => ({
+    path: String(c?.path ?? '').trim(), line: Number.isInteger(c?.line) && c.line > 0 ? Number(c.line) : null,
+    side: c?.side === 'old' ? 'old' as const : 'new' as const,
+    code: String(c?.code ?? '').replace(/[\r\n]+/g, ' ').slice(0, 300), text: String(c?.text ?? '').trim().slice(0, 4000),
+  })).filter(c => c.path && c.text);
+  if (!comments.length) throw new Error('no comments to send');
+  if (comments.length > 100) throw new Error('too many comments at once: send them in two goes');
+  const one = comments.length === 1;
+  const items = comments.map((c, i) => {
+    const at = c.side === 'old' ? `a line you removed${c.line ? ` (it was line ${c.line})` : ''}` : c.line ? `line ${c.line}` : 'a line';
+    return `${i + 1}. ${c.path}, ${at}:\n   > ${c.code.trim() || '(empty line)'}\n   ${c.text.replace(/\n/g, '\n   ')}`;
+  });
+  return { comments, message: `I reviewed your changes and left ${one ? 'a comment on a line' : `${comments.length} comments on lines`} of the diff. `
+    + `Deal with ${one ? 'it' : 'each of them'}. Each quotes its line: go by that if the numbers have moved.\n\n${items.join('\n\n')}` };
+}
+
+const COMMENTABLE = ['done', 'failed', 'interrupted', 'needs_you', 'waiting_you'];
+
+/** The commit your comments are about, taken before the build works on them. */
+export function commentPoint(id: string): string {
+  const t = need(id);
+  if (t.status === 'merged') throw new Error("it's merged already: say what's still wrong in the follow-up box");
+  if (!COMMENTABLE.includes(t.status)) throw new Error(`the build is ${t.status === 'running' || t.status === 'waiting_approval' ? 'still working' : t.status}: send your comments when it finishes`);
+  snapshot(t);
+  return git(repoOf(t), ['rev-parse', t.branch!]).trim();
+}
+
+export const markCommented = (id: string, commit: string) => { updateTask(id, { commented_commit: commit, commented_at: new Date().toISOString() }); };
 
 let queue: Promise<unknown> = Promise.resolve();
 /** Merges and discards run one at a time. */

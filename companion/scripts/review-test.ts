@@ -12,7 +12,7 @@ sh(repo, 'init', '-q', '-b', 'main'); sh(repo, 'config', 'user.name', 'Test'); s
 writeFileSync(`${repo}/a.txt`, 'one\ntwo\nthree\n'); writeFileSync(`${repo}/b.txt`, 'bee\n'); sh(repo, 'add', '-A'); sh(repo, 'commit', '-q', '-m', 'init');
 
 const { db, now, getTask } = await import('../src/db.ts');
-const { changes, merge, discard } = await import('../src/review.ts');
+const { changes, merge, discard, commentsMessage, commentPoint, markCommented } = await import('../src/review.ts');
 const { WORKTREES_DIR } = await import('../src/config.ts');
 let n = 0;
 function fakeTask(edit: (wt: string) => void, status = 'done') {
@@ -78,6 +78,41 @@ check('6 main moved without a checkout; current checkout untouched', sh(repo, 's
 // 7. A running task can't be merged or discarded.
 const t7 = fakeTask(wt => writeFileSync(`${wt}/x.txt`, 'x\n'), 'running');
 check('7 running task refused', /running/.test(await err(() => merge(t7))) && /running/.test(await err(() => discard(t7))));
+
+// 8. Line comments: what changed since they were sent, apart from everything the build changed.
+sh(repo, 'checkout', '-q', 'main');
+const t8 = fakeTask(wt => { writeFileSync(`${wt}/first.txt`, 'first\n'); writeFileSync(`${wt}/second.txt`, 'alpha\nbeta\n'); });
+const wt8 = `${WORKTREES_DIR}/demo-${t8}`;
+check('8 nothing commented yet: no since view', changes(t8).comments_sent === null && changes(t8, 'comments').since_comments === false && changes(t8, 'auto').files.length === 2);
+writeFileSync(`${wt8}/late.txt`, 'late\n');   // left uncommitted: part of what you commented on, so of the starting point
+const mark = commentPoint(t8);
+markCommented(t8, mark);
+check('8 the starting point has the uncommitted work', sh(repo, 'show', `${mark}:late.txt`) === 'late' && mark === sh(repo, 'rev-parse', `devos/${t8}`));
+const same = changes(t8, 'auto');
+check('8 nothing changed since: auto shows everything', !same.since_comments && same.files.length === 3 && !!same.comments_sent);
+check('8 asked for since with nothing changed: empty', changes(t8, 'comments').since_comments && changes(t8, 'comments').files.length === 0);
+writeFileSync(`${wt8}/second.txt`, 'alpha\nBETA fixed\n');   // the follow-up's fix
+const since = changes(t8, 'auto');
+check('8 since view: only the fix', since.since_comments && since.files.length === 1 && since.files[0].path === 'second.txt' && since.files[0].patch.includes('-beta') && since.files[0].patch.includes('+BETA fixed'), JSON.stringify(since.files.map(f => f.path)));
+const all = changes(t8);
+check('8 all view unchanged, merge still takes everything', !all.since_comments && all.files.length === 3 && all.merge === since.merge && all.commits === since.commits);
+db.prepare("update tasks set commented_commit = ? where id = ?").run('0'.repeat(40), t8);
+check('8 a starting point git no longer has is ignored', changes(t8, 'comments').comments_sent === null && changes(t8, 'comments').files.length === 3);
+const t9 = fakeTask(() => {}, 'running');
+check('8 a working build takes no comments', /still working/.test(await err(() => commentPoint(t9))));
+await merge(t8);
+check('8 a merged build takes no comments', /merged/.test(await err(() => commentPoint(t8))));
+
+// 9. The follow-up written from the comments.
+const { message, comments } = commentsMessage([
+  { path: 'a.txt', line: 2, side: 'new', code: '  two', text: 'call it deux' },
+  { path: 'b.txt', line: 7, side: 'old', code: 'bee', text: 'why was this removed?\nput it back' },
+  { path: 'a.txt', line: 3, side: 'new', code: 'x', text: '   ' },
+]);
+check('9 empty comments dropped', comments.length === 2);
+check('9 each names its file, line and code', message.includes('2 comments on lines') && message.includes('1. a.txt, line 2:\n   > two\n   call it deux')
+  && message.includes('2. b.txt, a line you removed (it was line 7):\n   > bee\n   why was this removed?\n   put it back'), message);
+check('9 nothing to send is refused', /no comments/.test(await err(() => commentsMessage([]))) && /no comments/.test(await err(() => commentsMessage('x'))));
 
 console.log(results.join('\n'));
 console.log(`${results.filter(r => r.startsWith('PASS')).length}/${results.length} passed`);

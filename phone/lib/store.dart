@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'offline_stt.dart';
+import 'sounds.dart';
 
 class Pairing {
   Pairing(this.host, this.port, this.token);
@@ -105,7 +106,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     final t = _pushToken;
     if (t == null || pairing == null || !live) return;
     try {
-      await _post('/api/push-token', {'token': t});
+      await _post('/api/push-token', {'token': t, 'channels': kSoundChannels});
     } catch (_) {}
   }
 

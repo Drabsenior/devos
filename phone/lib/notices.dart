@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'activities_screen.dart';
 import 'batch_screen.dart' show BatchScreen;
 import 'busy.dart';
+import 'sounds.dart';
 import 'ideas_screen.dart';
 import 'note_screen.dart' show NoteScreen;
 import 'screens.dart';
@@ -240,7 +241,9 @@ class _NoticePopupState extends State<NoticePopup> {
   void _arrived() {
     final n = widget.store.popup.value;
     if (n == null) return;
-    if (_inFront(n)) {   // you're looking at it: a buzz is enough
+    // With its sound, also when you're on its page (2026-12-26: "yes, always").
+    NoticeSound.arrived(n['id'], n['sound'] as String?);
+    if (_inFront(n)) {   // you're looking at it: no pop-up over it
       HapticFeedback.heavyImpact();
       return;
     }

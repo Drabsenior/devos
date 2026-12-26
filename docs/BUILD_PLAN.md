@@ -451,3 +451,12 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   notification. Under them, threads and notes due in the next two weeks. A reminder is stored as a note of kind
   `reminder` with no project, and is left out of the Notes page and of what chats, the sorter, plans and the brief read
   as notes (dates still show as due). Tested: `phone/test/reminders_test.dart`. Not run on the real phone yet.
+- **DevOS's own sound for every notification** (asked 2026-12-26: "chime then voice", for everything, also with the app
+  open). Until now only a finished task had the chime, nothing had a voice, everything else used the phone's own sound,
+  and with the app open there was only a silent pop-up. Now each channel has the chime and then its words: "DevOS needs
+  you", "DevOS, task update", "DevOS" (`phone/tool/make_sounds.sh`: `say` and ffmpeg). With the app on screen Android
+  shows and plays nothing, so the app plays the channel's sound itself (`Sounds.kt`, `sounds.dart`), once per
+  notification, and not while a memo is recorded. Android never changes a channel's sound, so the channels are new ones;
+  the app tells the Mac which set it has, and an older app keeps getting the old ones. A batch that ends in the quiet
+  hours is now really silent (ADR 0023): it used "Updates", which has a sound.
+  Tested: `push-sound-test.ts` 9/9; `phone/test/sounds_test.dart`. Not heard on the real phone yet.

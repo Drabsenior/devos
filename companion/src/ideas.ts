@@ -11,7 +11,7 @@ import { emit, subscribe } from './events.ts';
 import { listProjects, startTask } from './agent.ts';
 import { setAutoRun } from './autorun.ts';
 import { notify } from './push.ts';
-import { linkedFolder } from './folders.ts';
+import { linkedFolder, repoDir } from './folders.ts';
 import { SURE, basedOnText, createProject } from './newproject.ts';
 
 db.exec(`
@@ -116,11 +116,19 @@ export function buildState(i: Pick<Idea, 'status' | 'task_id'>): 'running' | 're
   return null;
 }
 
+/** The notes a merged note was written from, however deep (a merged note can be merged again). */
+export function partsOf(id: string): Idea[] {
+  return (db.prepare('select * from ideas where merged_into = ? order by created_at').all(id) as Idea[]).flatMap(p => [p, ...partsOf(p.id)]);
+}
+/** The other projects with code whose notes were merged into this one: its build works in each of them too. */
+export const alsoProjects = (i: Pick<Idea, 'id' | 'project'>) => [...new Set(partsOf(i.id).map(p => p.project))]
+  .filter(p => p !== i.project && p !== GENERAL && (hasCode(p) || !!linkedFolder(p)));
+
 export function view(i: Idea) {
   const replies = i.chat_id ? (db.prepare("select count(*) n from chat_messages where chat_id = ? and role = 'claude'").get(i.chat_id) as { n: number } | undefined)?.n ?? 0 : 0;
-  const from = db.prepare('select id, title, text, created_at from ideas where merged_into = ? order by created_at').all(i.id) as { id: string; title: string; text: string; created_at: string }[];
+  const from = db.prepare('select id, project, title, text, created_at from ideas where merged_into = ? order by created_at').all(i.id) as { id: string; project: string; title: string; text: string; created_at: string }[];
   let refs: Ref[] | null = null; try { refs = i.refs ? JSON.parse(i.refs) : null; } catch {}
-  return { ...i, refs, build: buildState(i), start_hint: startHint(i), has_code: hasCode(i.project), can_read: hasCode(i.project) || !!linkedFolder(i.project), replies, merged_from: from.length ? from : null,
+  return { ...i, refs, build: buildState(i), start_hint: startHint(i), has_code: hasCode(i.project), can_read: hasCode(i.project) || !!linkedFolder(i.project), replies, merged_from: from.length ? from : null, also_projects: from.length ? alsoProjects(i) : [],
     due_sure: !!i.due_at && (i.due_by === 'you' || i.due_ok === 'yes'),
     due: OPEN.includes(i.status) && !!i.reminded_at && (!i.touched_at || i.touched_at <= i.reminded_at) };
 }
@@ -226,7 +234,9 @@ export function updateIdea(id: string, b: { urgency?: unknown; status?: unknown;
 /** What follows a note to its new project: the notes merged into it, its chat (which then reads that project's
  *  CLAUDE.md, memory and code), its links, the plan suggestions it was in, and the memo sorter's record. */
 function moved(i: Idea, to: string) {
-  db.prepare("update ideas set project = ?, project_by = 'you', refs = null, refs_at = null where merged_into = ?").run(to, i.id);
+  // The notes merged into it that were in its project; those merged from other projects stay theirs.
+  for (const p of partsOf(i.id)) if (p.project === i.project)
+    db.prepare("update ideas set project = ?, project_by = 'you', refs = null, refs_at = null where id = ?").run(to, p.id);
   db.prepare('update chats set project = ? where idea_id = ? or id = ?').run(to, i.id, i.chat_id ?? '');
   for (const m of db.prepare("select id, ids from plan_merges where status = 'suggested'").all() as { id: string; ids: string }[])
     if ((JSON.parse(m.ids) as string[]).includes(i.id)) db.prepare('delete from plan_merges where id = ?').run(m.id);   // the next look regroups it
@@ -298,7 +308,9 @@ export function placeIdea(id: string, to: { project?: unknown; new_project?: unk
 export function ideaToTask(id: string, queue = false, auto = false, when: 'leftover' | 'reset' = 'leftover', extra = '') {
   const i = getRow(id); if (!i) throw new Error('no such note');
   if (!hasCode(i.project)) throw new Error(`${i.project} is notes only: DevOS has no code for it on this Mac`);
-  let t = startTask(i.project, notePrompt(id) + (extra.trim() ? `\n\nThe developer's instruction for this build: ${extra.trim()}` : ''), queue || auto);
+  const also = alsoProjects(i), closed = also.filter(p => !hasCode(p));
+  if (closed.length) throw new Error(`Tasks can't work in ${closed.join(', ')} yet: turn on "Tasks can work here" on its page.`);
+  let t = startTask(i.project, notePrompt(id) + (extra.trim() ? `\n\nThe developer's instruction for this build: ${extra.trim()}` : ''), queue || auto, also);
   if (auto) t = setAutoRun(t.id, true, when);
   return { idea: save(id, { status: 'building', task_id: t.id }), task: t };
 }
@@ -308,6 +320,14 @@ export function notePrompt(id: string): string {
   const i = getRow(id); if (!i) throw new Error('no such note');
   let prompt = i.transcript && i.transcript !== i.text ? `${i.text}\n\n(From a voice memo. Exact words: "${i.transcript}")` : i.text;
   prompt += basedOnText((i as any).based_on);
+  // Merged across projects: one task, and each project's part is made in that project.
+  const also = alsoProjects(i);
+  if (also.length) {
+    const parts = partsOf(i.id);
+    const from = (p: string) => parts.filter(n => n.project === p).map(n => `"${n.title}"`).join(', ');
+    prompt += `\n\nThis note was merged from notes in several projects, and is one task across all of them. Make the changes each project needs:\n${[i.project, ...also]
+      .map(p => { const dir = repoDir(p) ?? linkedFolder(p); return `- ${p}${dir ? ` (the developer's checkout: ${dir})` : ''}${from(p) ? `: from ${from(p)}` : ''}`; }).join('\n')}`;
+  }
   // What was worked out in the note's chat goes with it: the task builds what was agreed, not only the first words.
   const msgs = db.prepare(`select m.role, m.text from chat_messages m join chats c on c.id = m.chat_id where c.idea_id = ? order by m.at desc limit 12`)
     .all(id) as { role: string; text: string }[];

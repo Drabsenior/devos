@@ -1109,15 +1109,18 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   // ---- Several notes built as one batch (ADR 0023) ----
   Json? batch;                          // the one being prepared or running, else the last one
   List<Json> batchEarlier = const [];   // earlier ones: {id, started_at, ended_at, counts}
-  /// Notes being picked for a batch on the Notes page; null: not picking.
+  /// Notes being picked on the Notes page, for a batch or ([pickingToMerge]) to merge into one; null: not picking.
   Set<String>? picking;
+  bool pickingToMerge = false;
   /// What was picked or written for a batch's questions and not sent yet ({picked, text}, by note and question): kept on this
   /// phone, also when the app is closed.
   final Map<String, Json> batchDrafts = {};
   String _draftKey(String noteId, String question) => '${batch?['id']}/$noteId/$question';
 
-  void setPicking(Set<String>? ids) {
+  /// [merge] left out: the picking stays what it was.
+  void setPicking(Set<String>? ids, {bool? merge}) {
     picking = ids;
+    pickingToMerge = ids != null && (merge ?? pickingToMerge);
     notifyListeners();
   }
 
@@ -1298,6 +1301,15 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       ideas.remove(n);
     }
     planMerges = [for (final m in planMerges) if (m['id'] != id) m];
+    return _upsertIdea(j);
+  }
+
+  /// Merge notes you picked yourself, from any projects, into one (Claude writes it). Returns the new note.
+  Future<Json> mergeNotes(List<String> ids) async {
+    final j = await _postLong('/api/plans/merge', {'ids': ids}, 150);
+    for (final n in ids) {
+      ideas.remove(n);
+    }
     return _upsertIdea(j);
   }
 

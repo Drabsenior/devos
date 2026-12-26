@@ -36,7 +36,7 @@ import { claudeInfo, setClaudeChoice } from './claude.ts';
 import { phoneLink, linkPhone, flutterProjects, phoneRun, runLog, startRun, reload, stopRun, setReloadOnSave, logForClaude } from './phonerun.ts';
 import { listIdeas, createIdea, updateIdea, ideaToTask, placeIdea, addIdeaProject, checkReminders, mergeIdea, addToIdea, deleteIdea, orderIdeas, GENERAL, REMINDER } from './ideas.ts';
 import { addToBatch, batchView, noteAction, startBatch, stopBatch } from './batch.ts';
-import { listPlans, scanPlans, mergePlan, dismissPlan, unmergePlan } from './plans.ts';
+import { listPlans, scanPlans, mergePlan, mergeNotes, dismissPlan, unmergePlan } from './plans.ts';
 import { dueView, answerDue } from './due.ts';
 import { openTerminal, listTerminals, closeTerminal, screenText, attachViewer } from './terminal.ts';
 import { readFileSync, createReadStream } from 'node:fs';
@@ -156,6 +156,9 @@ export function makeServer(token: string) {
       const du = url.pathname.match(/^\/api\/due\/(thread|note|activity)\/([^/]{4,90})$/);
       if (du && req.method === 'POST') { const b = await body(req); return send(res, 200, answerDue(du[1], decodeURIComponent(du[2]), String(b.answer ?? ''), b.date)); }
       if (req.method === 'POST' && url.pathname === '/api/plans/scan') { await scanPlans(true); return send(res, 200, listPlans()); }
+      if (req.method === 'POST' && url.pathname === '/api/plans/merge') {   // notes they picked themselves
+        try { return send(res, 200, await mergeNotes((await body(req)).ids)); } catch (e) { return send(res, 422, { error: (e as Error).message }); }
+      }
       const plm = url.pathname.match(/^\/api\/plans\/([0-9a-f]{8})\/(merge|dismiss)$/);
       if (plm && req.method === 'POST') return send(res, 200, plm[2] === 'merge' ? await mergePlan(plm[1], (await body(req)).ids) : dismissPlan(plm[1]));
       // A note's conversation: talk (typed or spoken), or have Claude answer the note itself.

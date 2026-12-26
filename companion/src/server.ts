@@ -13,6 +13,7 @@ import { projectGit } from './git.ts';
 import { findRepos, linkFolder, linkAll, setBypass, setEnvOn, setEnvAll, setBypassAll } from './folders.ts';
 import { listWork, scan, actOnWork } from './sessions.ts';
 import { listThreads, threadDetail, setThread, moveThread, setThreads, buildThread, answerThread, makeBrief, scan as readThreads } from './threads.ts';
+import { listSummaries, makeSummary, todaysSummary } from './daysummary.ts';
 import { liveSessions, sessionActivity, recentSessions } from './live.ts';
 import { changes, merge, discard, folderChanges } from './review.ts';
 import { projectFolder } from './context.ts';
@@ -222,10 +223,15 @@ export function makeServer(token: string) {
       const lc = url.pathname.match(/^\/api\/live\/([0-9a-f-]{36})\/continue$/);   // continue that session from the phone
       if (req.method === 'POST' && lc) return send(res, 200, { task: await continueSession(lc[1], String((await body(req)).message ?? '')) });
       // Threads (threads.ts): every piece of work from the developer's own Claude Code sessions, and the morning brief.
-      if (req.method === 'GET' && url.pathname === '/api/threads') return send(res, 200, listThreads());
+      if (req.method === 'GET' && url.pathname === '/api/threads') return send(res, 200, { ...listThreads(), summary: todaysSummary() });
       if (req.method === 'POST' && url.pathname === '/api/threads/scan') return send(res, 200, { read: await readThreads(Number((await body(req)).max) || undefined) });
       if (req.method === 'POST' && url.pathname === '/api/brief') {
         try { return send(res, 200, { brief: await makeBrief((await body(req)).again === true) }); } catch (e) { return send(res, 502, { error: (e as Error).message }); }
+      }
+      // The end-of-day summaries (daysummary.ts): the days so far, and writing today's now.
+      if (req.method === 'GET' && url.pathname === '/api/days') return send(res, 200, { days: listSummaries() });
+      if (req.method === 'POST' && url.pathname === '/api/day') {
+        try { return send(res, 200, { summary: await makeSummary() }); } catch (e) { return send(res, 502, { error: (e as Error).message }); }
       }
       if (req.method === 'POST' && url.pathname === '/api/threads/bulk') {
         const b = await body(req);

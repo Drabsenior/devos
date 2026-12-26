@@ -20,6 +20,7 @@ import { startAutorun } from './autorun.ts';
 import { startBatches } from './batch.ts';
 import { startPrompts } from './prompts.ts';
 import { startThreads } from './threads.ts';
+import { startDaySummary } from './daysummary.ts';
 import { startPlans } from './plans.ts';
 import { startDue } from './due.ts';
 import { startLive } from './live.ts';
@@ -42,6 +43,7 @@ startAutorun();
 startBatches();   // several notes built as one batch (ADR 0023): goes on where a restart cut it off
 startPrompts();
 startThreads();   // replaces Unfinished work (sessions.ts) and its daily push
+startDaySummary();   // at 9 pm: what was finished, started and else done that day (ADR 0024)
 startPlans();     // finds plans in notes and suggests merging a project's parts of one plan
 startDue();       // due and overdue across threads, notes and CRM activities; pushes the day before and the day of
 startRefs();      // what each note refers to: files, memory notes, threads (refs.ts)

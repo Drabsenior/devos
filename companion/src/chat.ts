@@ -30,6 +30,7 @@ import { guardFor, danger, outwardAction, OUTWARD } from './memory.ts';
 import { queueAsk, dropAsk, describe, answer as answerAsk } from './asks.ts';
 import { optionsTool, beforeOptions, BUILD_TOOL, OPTIONS_TOOL, OPTIONS_RULE, DEPLOY_RULE } from './options.ts';
 import { isBriefChat, briefSystem, briefTools } from './threads.ts';
+import { isDayChat, daySystem, dayTools, DAY_TOOLS } from './daysummary.ts';
 import { projectKnowledge, projectFolder, refsText } from './context.ts';
 import { matching, overview, recordsRule, recordTools, standOf, RECORD_TOOLS } from './knowledge.ts';
 
@@ -527,7 +528,7 @@ async function answer(c: Chat, reply: Msg, code = false, investigate = false) {
   try {
     let res: any = null;
     // The project's memory notes (the Mac's Claude Code memory for this project) may be read in a quick chat too.
-    const memDir = isBriefChat(c.id) ? null : projectKnowledge(c.project).memoryDir;
+    const memDir = isBriefChat(c.id) || isDayChat(c.id) ? null : projectKnowledge(c.project).memoryDir;
     const inMem = (tool: string, i: Record<string, any>) => !!memDir && tool === 'Read' && typeof i.file_path === 'string'
       && !relative(memDir, resolve(memDir, i.file_path)).startsWith('..') && !isAbsolute(relative(memDir, resolve(memDir, i.file_path)));
     // Full access: as at the Mac, except that a push, deploy or publish waits for a tap on its card, as in builds, and so
@@ -562,7 +563,8 @@ async function answer(c: Chat, reply: Msg, code = false, investigate = false) {
     // If Gemini is busy or slow (it answered 503 "high demand", once after a full minute, on 2026-12-14), Claude answers.
     let by = 'claude';
     // The morning brief's chat (threads.ts): Claude with the developer's list, and tools to act on it; never Gemini.
-    const brief = !root && isBriefChat(c.id);
+    // The end-of-day summary's (daysummary.ts) works the same way, and can also correct the summary.
+    const day = !root && isDayChat(c.id), brief = day || (!root && isBriefChat(c.id));
     const owner = c.activity_id ? { kind: 'activity' as const, id: c.activity_id } : c.idea_id && getIdea(c.idea_id) ? { kind: 'note' as const, id: c.idea_id } : null;
     const mcpServers = { devos: chatTools(brief ? null : owner, o => { options = JSON.stringify(o); }, words.askedWhileBuilding, () => over) };
     if (!root && !brief && !owner && engine() === 'gemini') {
@@ -589,7 +591,7 @@ async function answer(c: Chat, reply: Msg, code = false, investigate = false) {
       if (r.behavior === 'allow' && input.tool_name === 'Read') looked.add(`memory: ${String(input.tool_input?.file_path ?? '').split('/').pop()}`);
       return r.behavior === 'allow' ? {} : { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const, permissionDecisionReason: r.message } };
     };
-    const BRIEF_TOOLS = ['mcp__threads__update_thread', 'mcp__threads__add_thread', 'mcp__threads__start_build', OPTIONS_TOOL, ...RECORD_TOOLS];
+    const BRIEF_TOOLS = ['mcp__threads__update_thread', 'mcp__threads__add_thread', 'mcp__threads__start_build', ...(day ? DAY_TOOLS : []), OPTIONS_TOOL, ...RECORD_TOOLS];
     // An investigation only looks; the hook holds even where their settings allow more (an allow rule skips canUseTool).
     const looks = (tool: string, i: Record<string, unknown>) => ['Read', 'Grep', 'Glob', 'WebSearch', 'WebFetch', OPTIONS_TOOL, ...RECORD_TOOLS].includes(tool) || (tool === 'Bash' && onlyLooks(String(i.command ?? ''), root!));
     const LOOK_ONLY = 'An investigation only looks (read, search, read-only commands): say in your answer what you would change or run.';
@@ -612,7 +614,7 @@ async function answer(c: Chat, reply: Msg, code = false, investigate = false) {
               ? { behavior: 'allow' as const, updatedInput: input } : hold(tool, input, o) }
       : brief
         // No built-in tools at all: only its own, allowed by name (nothing else exists to ask about).
-        ? { tools: [], mcpServers: { ...mcpServers, threads: briefTools() }, allowedTools: BRIEF_TOOLS, permissionMode: 'dontAsk', maxTurns: 12, cwd: DATA }
+        ? { tools: [], mcpServers: { ...mcpServers, threads: briefTools(), ...(day ? { day: dayTools(c.id, () => over) } : {}) }, allowedTools: BRIEF_TOOLS, permissionMode: 'dontAsk', maxTurns: 12, cwd: DATA }
         : { tools: ['WebSearch', 'WebFetch', ...(memDir ? ['Read'] : [])], mcpServers, canUseTool: webOnly, hooks: { PreToolUse: [{ hooks: [webHook] }] }, permissionMode: 'default', maxTurns: 10, cwd: DATA };
     const instructions = system(c.project, c.idea_id, root ? { folder, started: past.length > 0 } : null, !root, c.activity_id ?? null, last.text);
     let choice = claudeChoice('chat');   // the chat's own pick, else the same Claude as builds (claude.ts)
@@ -620,7 +622,7 @@ async function answer(c: Chat, reply: Msg, code = false, investigate = false) {
     if (choice.model === AUTO && investigate) { choice = { ...choice, model: 'sonnet', effort: 'medium' }; why = 'an investigation from the queue: Sonnet, to keep a batch light'; }
     if (choice.model === AUTO) { const p = (root && deployPick(last.text)) || chatPick(last.text, !!root); choice = { ...choice, model: p.model, effort: p.effort }; why = p.why; }
     let ran = choice.model;
-    q = query({ prompt, options: { pathToClaudeCodeExecutable: CLAUDE_BIN, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}), systemPrompt: brief ? briefSystem() : root ? { type: 'preset', preset: 'claude_code', append: instructions } : instructions,
+    q = query({ prompt, options: { pathToClaudeCodeExecutable: CLAUDE_BIN, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}), systemPrompt: day ? daySystem(c.id) : brief ? briefSystem() : root ? { type: 'preset', preset: 'claude_code', append: instructions } : instructions,
       settingSources: [], persistSession: false, includePartialMessages: true, env: agentEnv(), ...setup } as any });
     for await (const m of q) {
       words.see(m);
@@ -636,6 +638,8 @@ async function answer(c: Chat, reply: Msg, code = false, investigate = false) {
         if (RECORD_TOOLS.includes(b.name)) { doing = 'Looking through your notes, tasks and activities'; looked.add('DevOS records'); }
         if (b.name === 'mcp__threads__update_thread') { doing = `Marking it ${i.status ?? ''}`; looked.add(`marked ${i.status ?? ''}: ${i.id ?? ''}`); }
         if (b.name === 'mcp__threads__add_thread') { doing = 'Adding it to your list'; looked.add(`added: ${i.title ?? ''}`); }
+        if (b.name === 'mcp__day__fix_summary') { doing = 'Correcting the summary'; looked.add('corrected the summary'); }
+        if (b.name === 'mcp__day__mark_record') { doing = `Marking it ${i.status ?? ''}`; looked.add(`marked ${i.status ?? ''}: ${i.id ?? ''}`); }
         if (b.name === 'mcp__threads__start_build') { doing = 'Starting the build'; looked.add(`build started: ${i.id ?? ''}`); }
         push(true);
       }

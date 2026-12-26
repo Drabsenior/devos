@@ -1,18 +1,22 @@
 // The morning brief (2026-12-19): a chat Claude starts. Its first message says what you finished, three things to pick
 // up and one you may have forgotten; the picks follow it as cards. Answer by text or voice: Claude can mark threads
 // done, later or dropped, note new ones, and start a build when you ask.
+// The end-of-day summary (2026-12-26) is the same page with [BriefScreen.day]: what you finished, started and else did,
+// the unfinished threads as cards, and a correction typed or spoken changes the summary itself.
 import 'package:flutter/material.dart';
 
 import 'inbox_screen.dart' show CaptureBar;
 import 'choices.dart';
+import 'day_screen.dart' show DaysScreen;
 import 'note_screen.dart' show ChatBubble;
 import 'store.dart';
 import 'threads_screen.dart' show QuestionCard, ThreadRow, ThreadsScreen;
 
 class BriefScreen extends StatefulWidget {
-  const BriefScreen({super.key, required this.store, required this.chatId});
+  const BriefScreen({super.key, required this.store, required this.chatId, this.day = false});
   final Store store;
   final String chatId;
+  final bool day;   // an end-of-day summary, not a morning brief
   @override
   State<BriefScreen> createState() => _BriefScreenState();
 }
@@ -42,7 +46,7 @@ class _BriefScreenState extends State<BriefScreen> {
     widget.store.openChat(widget.chatId).catchError((Object e) {
       if (mounted) setState(() => _error = '$e');
     });
-    if (widget.store.brief?['chat_id'] != widget.chatId) widget.store.refreshThreads().catchError((_) {});
+    if ((widget.day ? widget.store.daySummary : widget.store.brief)?['chat_id'] != widget.chatId) widget.store.refreshThreads().catchError((_) {});
   }
 
   @override
@@ -62,6 +66,8 @@ class _BriefScreenState extends State<BriefScreen> {
           final store = widget.store, theme = Theme.of(context);
           final msgs = store.chatMessages[widget.chatId] ?? const <Json>[];
           final brief = store.brief?['chat_id'] == widget.chatId ? store.brief : null;
+          // A summary's unfinished threads (today's only: an earlier one is read back as it was).
+          final left = widget.day && store.daySummary?['chat_id'] == widget.chatId ? (store.daySummary?['threads'] as List? ?? const []).cast<Json>() : const <Json>[];
           final picks = (brief?['picks'] as List? ?? const []).cast<Json>();
           final forgotten = brief?['forgotten'] as Json?;
           Json live(Json t) => store.threads.firstWhere((x) => x['id'] == t['id'], orElse: () => t);
@@ -71,8 +77,14 @@ class _BriefScreenState extends State<BriefScreen> {
           final writing = msgs.isNotEmpty && msgs.last['status'] == 'writing';
           return Scaffold(
             appBar: AppBar(
-              title: Text('${store.chats[widget.chatId]?['title'] ?? 'Morning brief'}'),
+              title: Text('${store.chats[widget.chatId]?['title'] ?? (widget.day ? 'Your day' : 'Morning brief')}'),
               actions: [
+                if (widget.day)
+                  IconButton(
+                    tooltip: 'Earlier days',
+                    icon: const Icon(Icons.calendar_month_outlined),
+                    onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DaysScreen(store: store))),
+                  ),
                 IconButton(
                   tooltip: 'All threads',
                   icon: const Icon(Icons.list_alt),
@@ -87,6 +99,14 @@ class _BriefScreenState extends State<BriefScreen> {
                   if (msgs.isEmpty && _error == null) const Center(child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator())),
                   for (final (i, m) in msgs.indexed) ...[
                     ChatBubble(m: m, store: store),
+                    if (i == 0 && left.isNotEmpty) ...[
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(4, 12, 4, 6),
+                        child: Text('Not finished: tap to continue, or mark it done', style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.primary)),
+                      ),
+                      for (final t in left) ThreadRow(store: store, thread: live(t)),
+                      const SizedBox(height: 8),
+                    ],
                     // The picks right under the brief itself: tap one for where it stands, or to continue it.
                     if (i == 0 && (picks.isNotEmpty || forgotten != null || questions.isNotEmpty)) ...[
                       const SizedBox(height: 8),
@@ -136,7 +156,7 @@ class _BriefScreenState extends State<BriefScreen> {
               ),
               CaptureBar(
                 store: store,
-                hint: writing ? 'Claude is writing…' : 'Answer, or tell it what you did…',
+                hint: writing ? 'Claude is writing…' : widget.day ? 'Correct it, or add what you did…' : 'Answer, or tell it what you did…',
                 onText: (t) async {
                   await store.chatSay(widget.chatId, t);
                   _toEnd();

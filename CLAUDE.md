@@ -13,6 +13,7 @@ The real DevOS code. Plan: `docs/BUILD_PLAN.md`. Decisions: `docs/adr/` (follow 
 - Notes: `npx tsx scripts/ideas-test.ts <scratch dir>` (`ROUTER=0` skips its seven Haiku calls).
 - Automatic runs: `npx tsx scripts/autorun-test.ts <scratch dir>` (no model calls).
 - Batch run for notes (ADR 0023): `npx tsx scripts/batch-test.ts <scratch dir>` (no Claude calls: a stand-in agent; its three parts run side by side, about 30 s; `ONLY=run`, `ONLY=stop` or `ONLY=restart` for one); `--claude` instead prepares and builds one note for real (two short Haiku runs). `GET /api/batch` shows the batch, `?id=` an earlier one.
+- End-of-day summary (ADR 0024): `npx tsx scripts/daysummary-test.ts <scratch dir>` (no Claude calls; `--claude` adds one Haiku reading, one Sonnet summary and one chat reply); `POST /api/day` writes today's now, `GET /api/days` lists them.
 - Terminal: `npx tsx scripts/term-test.ts <scratch dir>` (no Claude calls); the page is re-read per request, so page fixes need only reopening it on the phone.
 - Git status of projects: `npx tsx scripts/git-test.ts <scratch dir>` (a made-up home folder, no Claude calls; `--claude` adds three short Haiku replies); `GET /api/projects/<name>/git`.
 - Usage: `npx tsx scripts/usage-test.ts <scratch dir>` (no Claude calls); `GET /api/usage`, `POST /api/usage/refresh`.

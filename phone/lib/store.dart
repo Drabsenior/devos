@@ -80,6 +80,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   List<Json> liveSessions = const [];    // Claude Code sessions running on the Mac now (terminal or editor)
   List<Json> threads = const [];         // every piece of work from your Claude Code sessions: open, later, done lately
   Json? brief;                           // this morning's brief: its chat and today's picks (null before it's written)
+  Json? daySummary;                      // today's end-of-day summary: its chat, the counts and the unfinished threads (null until 9 pm)
   Json? threadsReading;                  // how many sessions the Mac has read for threads
   Json? due;                             // due and overdue across threads, notes and CRM activities (items, counts)
   Timer? _dueTimer;
@@ -1471,6 +1472,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     final j = jsonDecode(r.body) as Json;
     threads = List<Json>.from(j['threads'] as List);
     brief = j['brief'] as Json?;
+    daySummary = j['summary'] as Json?;
     threadsReading = j['reading'] as Json?;
     notifyListeners();
   }
@@ -1568,6 +1570,25 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     await refreshChats().catchError((_) {});
     notifyListeners();
     return brief?['chat_id'] as String?;
+  }
+
+  /// Write today's end-of-day summary now (the Mac writes it by itself at 9 pm). Returns its chat id, or null when
+  /// nothing is recorded today.
+  Future<String?> makeDaySummary() async {
+    final r = await http.post(Uri.parse('${pairing!.base}/api/day'), headers: _headers, body: '{}').timeout(const Duration(seconds: 240));
+    final j = jsonDecode(r.body) as Json;
+    if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
+    daySummary = j['summary'] as Json?;
+    await refreshChats().catchError((_) {});
+    notifyListeners();
+    return daySummary?['chat_id'] as String?;
+  }
+
+  /// The end-of-day summaries so far, newest first.
+  Future<List<Json>> days() async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/days'), headers: _headers).timeout(const Duration(seconds: 20));
+    if (r.statusCode != 200) throw Exception('HTTP ${r.statusCode}');
+    return List<Json>.from((jsonDecode(r.body) as Json)['days'] as List);
   }
 
   /// A recording (m4a or wav) as your message in a chat: the Mac turns it into words.

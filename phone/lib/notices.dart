@@ -16,16 +16,18 @@ import 'store.dart';
 import 'swipe.dart';
 import 'usage_screen.dart';
 import 'brief_screen.dart';
+import 'day_screen.dart';
 import 'threads_screen.dart';
 import 'due_screen.dart' show DueScreen;
 import 'reminders_screen.dart';
 
-/// Where a notification leads: its task, Notes, the morning brief, Threads, usage, or nowhere (Home).
+/// Where a notification leads: its task, Notes, the morning brief, the end-of-day summary, Threads, usage, or nowhere (Home).
 void openNotice(NavigatorState nav, Store store, Json data) {
   if (store.pairing == null) return;
   final Widget? page = switch (data['screen']) {
     'ideas' => NotesScreen(store: store),
     'brief' => data['chat_id'] is String ? BriefScreen(store: store, chatId: data['chat_id'] as String) : ThreadsScreen(store: store),
+    'day' => data['chat_id'] is String ? BriefScreen(store: store, chatId: data['chat_id'] as String, day: true) : DaysScreen(store: store),
     'work' || 'threads' => ThreadsScreen(store: store),
     'due' => DueScreen(store: store),
     'reminders' => RemindersScreen(store: store),

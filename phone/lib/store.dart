@@ -229,7 +229,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     stuck.clear();
     inbox.clear();
     usage = null;
-    batch = lastBatch = null;
+    batch = null;
+    batchEarlier = const [];
     mac = null;
     lastId = 0;
     _seenIds.clear();
@@ -571,8 +572,9 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   List<Json> get sortedTasks => tasks.values.toList()..sort((a, b) => (b['created_at'] as String).compareTo(a['created_at'] as String));
+  /// What a batch asks before it starts is answered on its own page, not one by one among the rest.
   List<Json> pending([String? taskId]) =>
-      approvals.values.where((a) => a['status'] == 'pending' && (taskId == null || a['task_id'] == taskId)).toList();
+      approvals.values.where((a) => a['status'] == 'pending' && a['note_id'] == null && (taskId == null || a['task_id'] == taskId)).toList();
 
   /// What a chat waits on: a push or deploy to tap, or a command Claude Code would stop to ask about.
   List<Json> pendingChat(String? chatId) =>
@@ -1096,15 +1098,15 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  // ---- Notes built overnight as one batch (ADR 0021) ----
-  Json? batch;       // the one being prepared or running, else the last one
-  Json? lastBatch;   // the last one that ended, beside a newer one
+  // ---- Several notes built as one batch (ADR 0021) ----
+  Json? batch;                          // the one being prepared or running, else the last one
+  List<Json> batchEarlier = const [];   // earlier ones: {id, started_at, ended_at, counts}
   /// Notes being picked for a batch on the Notes page; null: not picking.
   Set<String>? picking;
-  /// Answers picked or written but not sent yet, by [batchKey]: kept on this phone, also when the app is closed.
+  /// What was picked or written for a batch's questions and not sent yet ({picked, text}, by note and question): kept on this
+  /// phone, also when the app is closed.
   final Map<String, Json> batchDrafts = {};
-  static const _extra = {'id': 'extra', 'question': ''};   // what they add to the note itself
-  String batchKey(String noteId, [Json q = _extra]) => '${batch?['id']}/$noteId/${q['id']}/${q['question']}';
+  String _draftKey(String noteId, String question) => '${batch?['id']}/$noteId/$question';
 
   void setPicking(Set<String>? ids) {
     picking = ids;
@@ -1119,22 +1121,20 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _saveBatchDrafts() async => (await SharedPreferences.getInstance()).setString('batch_drafts', jsonEncode(batchDrafts));
 
-  /// `d`: {picked, text, skipped}; null forgets it.
-  void setBatchDraft(String key, Json? d) {
-    d == null ? batchDrafts.remove(key) : batchDrafts[key] = d;
+  Json? batchDraft(String noteId, String question) => batchDrafts[_draftKey(noteId, question)];
+  void setBatchDraft(String noteId, String question, Json? d) {
+    final k = _draftKey(noteId, question);
+    d == null ? batchDrafts.remove(k) : batchDrafts[k] = d;
     _saveBatchDrafts();
     notifyListeners();
   }
 
   void setBatch(Json j) {
     batch = j['batch'] as Json?;
-    lastBatch = j['previous'] as Json?;
+    batchEarlier = List<Json>.from((j['earlier'] ?? const []) as List);
     // Answers to questions that are gone (the note was dropped or read again, the batch started) are of no use.
     final open = batch?['status'] != 'draft' ? const <String>{} : {
-      for (final n in batchNotes(batch)) ...[
-        batchKey(n['id'] as String),
-        for (final q in (n['questions'] as List).cast<Json>()) batchKey(n['id'] as String, q),
-      ],
+      for (final n in batchNotes(batch)) for (final a in batchAsks(n)) for (final q in askedIn(a)) _draftKey('${n['id']}', '${q['question']}'),
     };
     final had = batchDrafts.length;
     batchDrafts.removeWhere((k, _) => !open.contains(k));
@@ -1142,48 +1142,40 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  Future<void> refreshBatch() async {
-    final r = await http.get(Uri.parse('${pairing!.base}/api/batch'), headers: _headers).timeout(const Duration(seconds: 15));
-    if (r.statusCode == 200) setBatch(jsonDecode(r.body) as Json);
+  Future<Json> _batch([String query = '']) async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/batch$query'), headers: _headers).timeout(const Duration(seconds: 15));
+    if (r.statusCode != 200) throw Exception('HTTP ${r.statusCode}');
+    return jsonDecode(r.body) as Json;
   }
+
+  Future<void> refreshBatch() async => setBatch(await _batch());
+  /// The report of an earlier batch.
+  Future<Json?> batchReport(String id) async => (await _batch('?id=${Uri.encodeQueryComponent(id)}'))['batch'] as Json?;
 
   Future<void> batchCall(String path, Json body) async => setBatch(await _post('/api/batch$path', body));
   /// Put notes in the batch being prepared (a new one when there is none): DevOS reads them for questions.
   Future<void> batchAdd(Iterable<String> ids) => batchCall('', {'ids': ids.toList()});
-  /// 'drop': take it out; 'read': read it again.
+  /// 'drop': take it out; 'read': read it again; 'ask': ask its questions again, to change an answer.
   Future<void> batchNote(String noteId, String action) => batchCall('/note', {'batch': batch?['id'], 'note': noteId, 'action': action});
   Future<void> batchStop() => batchCall('/stop', {'batch': batch?['id']});
 
-  bool batchUnsent(Json note) => batchDrafts.keys.any((k) => k.startsWith('${batch?['id']}/${note['id']}/'));
-
-  /// Send what was picked and written for one note.
-  Future<void> batchAnswer(Json note) async {
-    final id = note['id'] as String, answers = <String, Json?>{}, sent = <String, Json>{};
-    for (final q in (note['questions'] as List).cast<Json>()) {
-      final d = batchDrafts[batchKey(id, q)];
-      if (d == null) continue;
-      sent[batchKey(id, q)] = d;
-      final empty = d['skipped'] != true && (d['picked'] as List).isEmpty && '${d['text']}'.trim().isEmpty;
-      answers[q['id'] as String] = empty ? null : d;   // null takes an answer back
-    }
-    final extra = batchDrafts[batchKey(id)];
-    if (extra != null) sent[batchKey(id)] = extra;
-    if (sent.isEmpty) return;
-    await batchCall('/answer', {'batch': batch?['id'], 'note': id, 'answers': answers, if (extra != null) 'extra': extra['text']});
-    sent.forEach((k, d) {
-      if (identical(batchDrafts[k], d)) batchDrafts.remove(k);   // unless they changed it meanwhile
-    });
-    _saveBatchDrafts();
-    notifyListeners();
-  }
-
-  /// Start it: answers picked but not sent go first.
-  Future<void> batchStart() async {
+  /// Start it now, or [at] a time. Answers picked but not sent go first.
+  Future<void> batchStart({DateTime? at}) async {
     for (final n in batchNotes(batch)) {
-      if (batchUnsent(n)) await batchAnswer(n);
+      for (final a in batchAsks(n).where((a) => a['status'] == 'pending')) {
+        final id = '${n['id']}';
+        final answers = {for (final q in askedIn(a)) '${q['question']}': ?draftAnswer(batchDraft(id, '${q['question']}'))};
+        if (answers.isEmpty) continue;
+        await answer('${a['id']}', 'allow', answers: answers);
+        for (final q in answers.keys) {
+          setBatchDraft(id, q, null);
+        }
+      }
     }
-    await batchCall('/start', {'batch': batch?['id']});
+    await batchCall('/start', {'batch': batch?['id'], if (at != null) 'at': at.toUtc().toIso8601String()});
   }
+
+  Future<void> batchCancelTime() => batchCall('/start', {'batch': batch?['id'], 'at': null});
 
   // ---- Ideas (milestone 6) ----
   /// Every project name, ideas-only ones included (tasks can only start in `projects`, the ones with code).
@@ -1829,3 +1821,16 @@ class _Refused implements Exception {
 
 /// The notes of a batch, in the order they run.
 List<Json> batchNotes(Json? batch) => ((batch?['notes'] as List?) ?? const []).cast<Json>();
+/// What a note of a batch asks: its questions (one AskUserQuestion) and the commands it needs, as approvals.
+List<Json> batchAsks(Json note) => ((note['asks'] as List?) ?? const []).cast<Json>();
+/// The questions in an approval of Claude's; none when it is about a command.
+List<Json> askedIn(Json approval) {
+  if (approval['tool'] != 'AskUserQuestion') return const [];
+  final raw = approval['input'];
+  return (((raw is String ? jsonDecode(raw) : raw) as Json?)?['questions'] as List? ?? const []).cast<Json>();
+}
+/// An answer started on the phone, as it will be sent: your own words, else what you picked.
+String? draftAnswer(Json? d) {
+  final own = '${d?['text'] ?? ''}'.trim(), picked = (d?['picked'] as List?) ?? const [];
+  return own.isNotEmpty ? own : picked.isEmpty ? null : picked.join(', ');
+}

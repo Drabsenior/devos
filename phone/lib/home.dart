@@ -827,9 +827,9 @@ class AppMenu extends StatelessWidget {
           badge: store.ideasDue + store.inboxWaiting,
         ),
         item(
-          Icons.nightlight_outlined,
-          'Overnight batch',
-          store.batch == null ? 'Notes built while you sleep' : batchLine(store.batch!),
+          Icons.playlist_play,
+          'Batch run',
+          store.batch == null ? 'Build several notes in one go' : batchLine(store.batch!),
           () => go(BatchScreen(store: store)),
         ),
         item(

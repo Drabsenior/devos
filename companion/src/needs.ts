@@ -18,7 +18,7 @@ import { emit } from './events.ts';
 import { notify } from './push.ts';
 import { repoDir } from './folders.ts';
 import { optionsTool, OPTIONS_TOOL } from './options.ts';
-import { reportTool, REPORT_TOOL } from './overnight.ts';
+import { reportTool, REPORT_TOOL } from './batchrules.ts';
 
 db.exec(`create table if not exists task_needs (id text primary key, task_id text not null, kind text not null, title text not null,
   steps text not null default '', env_name text, env_file text, status text not null, note text, created_at text not null,
@@ -204,11 +204,15 @@ export function answerNeed(id: string, b: { action?: unknown; note?: unknown; va
   return done;
 }
 
+/** What a task that waited for the developer is told once everything is answered; marks the answers told. */
+export const answeredMessage = (taskId: string) =>
+  `${undelivered(taskId)}\n\nEverything you asked the developer for is answered. Carry on: do the steps that needed it (and the checks that depend on it), then finish.`;
+
 /** A task that stopped to wait for the developer carries on when the last request is answered. */
 function carryOn(taskId: string) {
   const t = getTask(taskId);
   if (!t || t.status !== 'waiting_you' || openNeeds(taskId).length) return;
-  const told = undelivered(taskId);
-  void import('./agent.ts').then(m => m.resume(taskId, `${told}\n\nEverything you asked the developer for is answered. Carry on: do the steps that needed it (and the checks that depend on it), then finish.`))
+  if (inBatch(taskId)) return;   // its batch carries it on, when there is a place for it (batch.ts)
+  void import('./agent.ts').then(m => m.resume(taskId, answeredMessage(taskId)))
     .catch(e => emit(taskId, 'error', { message: `couldn't carry on: ${(e as Error).message}` }));
 }

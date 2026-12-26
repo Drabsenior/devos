@@ -680,7 +680,7 @@ class TaskEntry extends StatelessWidget {
           style: const TextStyle(fontSize: 12, color: Colors.grey, fontStyle: FontStyle.italic)),
       'background_stopped' => Text('Ended background commands so ${(d['why'] ?? 'your new message') == 'your new message' ? 'your new message could run' : '${d['why']}'}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
       'note' => Text('${d['text'] ?? ''}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
-      // In a batch overnight (ADR 0021): how it says it went, and what it would have asked you.
+      // In a batch (ADR 0021): how it says it went, and what it would have asked you.
       'batch_report' => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(switch (d['finished']) { 'yes' => 'For your report: finished', 'partly' => 'For your report: partly finished', _ => 'For your report: not finished' },
               style: const TextStyle(fontWeight: FontWeight.w600)),
@@ -788,10 +788,19 @@ class _ApprovalCardState extends State<ApprovalCard> {
 /// Claude's question (AskUserQuestion), answered from the phone as at the Mac's terminal: pick an option (or several),
 /// or write your own answer; Skip lets it choose and say which.
 class ClaudeAsksCard extends StatefulWidget {
-  const ClaudeAsksCard({super.key, required this.store, required this.approval, this.header});
+  const ClaudeAsksCard({super.key, required this.store, required this.approval, this.header, this.partial = false, this.draft, this.onDraft, this.say});
   final Store store;
   final Json approval;
   final Widget? header;
+
+  // For a batch, where many are answered in one sitting (batch_screen.dart):
+  /// Some may stay open: Claude decides those.
+  final bool partial;
+  /// What was started before, by question ({picked, text}), and where to keep it as it changes.
+  final Json? Function(String question)? draft;
+  final void Function(String question, Json? draft)? onDraft;
+  /// Say an answer instead of typing it: the question and what is there, to the new words (null: unchanged).
+  final Future<String?> Function(String question, String now)? say;
 
   @override
   State<ClaudeAsksCard> createState() => _ClaudeAsksCardState();
@@ -812,7 +821,27 @@ class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAlive
     return ((input['questions'] as List?) ?? const []).cast<Json>();
   }
 
-  TextEditingController _ownFor(String q) => _own.putIfAbsent(q, () => TextEditingController()..addListener(() => setState(() {})));
+  TextEditingController _ownFor(String q) => _own.putIfAbsent(q, () => TextEditingController(text: '${widget.draft?.call(q)?['text'] ?? ''}')
+    ..addListener(() {
+      setState(() {});
+      _keep(q);
+    }));
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.draft == null) return;
+    for (final q in _questions) {
+      final text = q['question'] as String, d = widget.draft!(text);
+      if (d != null) _picked[text] = {...(d['picked'] as List).cast<String>()};
+    }
+  }
+
+  void _keep(String q) {
+    if (widget.onDraft == null) return;
+    final picked = [...?_picked[q]], own = _own[q]?.text ?? '';
+    widget.onDraft!(q, picked.isEmpty && own.trim().isEmpty ? null : {'picked': picked, 'text': own});
+  }
 
   String? _answerOf(Json q) {
     final text = q['question'] as String;
@@ -835,7 +864,7 @@ class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAlive
     super.build(context);
     final theme = Theme.of(context);
     final qs = _questions;
-    final ready = qs.isNotEmpty && qs.every((q) => _answerOf(q) != null);
+    final ready = qs.isNotEmpty && (widget.partial ? qs.any((q) => _answerOf(q) != null) : qs.every((q) => _answerOf(q) != null));
     return SafeArea(
       top: false,
       child: Card(
@@ -864,7 +893,20 @@ class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAlive
                 maxLines: 4,
                 textCapitalization: TextCapitalization.sentences,
                 scrollPadding: q == qs.last ? kAnswerScrollPadding : const EdgeInsets.all(20),
-                decoration: const InputDecoration(hintText: 'Or say something else…', isDense: true),
+                decoration: InputDecoration(
+                  hintText: 'Or say something else…',
+                  isDense: true,
+                  suffixIcon: widget.say == null
+                      ? null
+                      : IconButton(
+                          tooltip: 'Say it',
+                          icon: const Icon(Icons.mic_none, size: 20),
+                          onPressed: () async {
+                            final c = _ownFor(q['question'] as String), t = await widget.say!(q['question'] as String, c.text);
+                            if (t != null && mounted) c.text = t;
+                          },
+                        ),
+                ),
               ),
             ],
             const SizedBox(height: 10),
@@ -892,6 +934,7 @@ class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAlive
               ..add(label);
           }
           _own[text]?.clear();
+          _keep(text);
         });
     return InkWell(
       onTap: _busy ? null : tap,
@@ -916,7 +959,7 @@ class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAlive
     setState(() => _busy = true);
     try {
       await widget.store.answer(widget.approval['id'] as String, answer ? 'allow' : 'deny',
-          answers: answer ? {for (final q in _questions) q['question'] as String: _answerOf(q)!} : null);
+          answers: answer ? {for (final q in _questions) q['question'] as String: ?_answerOf(q)} : null);
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))));
       if (mounted) setState(() => _busy = false);

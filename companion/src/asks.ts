@@ -7,28 +7,29 @@ import { db, now, getApproval, getTask, type Approval } from './db.ts';
 import { emit } from './events.ts';
 import { remember, suggestedRules, outwardAction } from './memory.ts';
 
-type Owner = { task_id: string } | { chat_id: string };
+type Owner = { task_id: string } | { chat_id: string } | { note_id: string };   // note_id: before its batch starts (batch.ts)
 type Waiting = { resolve: (r: PermissionResult) => void; before?: () => void };
 const waiting = new Map<string, Waiting>();
 
 /** As the phone gets it: with its project, and the page it belongs to when a chat asks. */
 export function approvalView(a: Approval) {
   const c = a.chat_id ? db.prepare('select project, idea_id, activity_id from chats where id = ?').get(a.chat_id) as { project: string | null; idea_id: string | null; activity_id: string | null } | undefined : undefined;
+  if (a.note_id) return { ...a, idea_id: a.note_id, activity_id: null, project: (db.prepare('select project from ideas where id = ?').get(a.note_id) as { project: string } | undefined)?.project ?? null };
   return { ...a, project: a.chat_id ? c?.project ?? null : getTask(a.task_id)?.project ?? null, idea_id: c?.idea_id ?? null, activity_id: c?.activity_id ?? null };
 }
 
 /** Park a request until it's answered on the phone. `before`: run when it is, before the asker goes on. */
 export function queueAsk(owner: Owner, tool: string, input: Record<string, unknown>, cwd: string | null | undefined,
   { signal, suggestions, reason, before }: { signal: AbortSignal; suggestions?: unknown; reason?: string | null; before?: () => void }): { id: string; answered: Promise<PermissionResult> } {
-  const aid = randomBytes(4).toString('hex'); const chat = 'chat_id' in owner ? owner.chat_id : null;
-  db.prepare('insert into approvals (id, task_id, chat_id, tool, input, title, status, created_at, suggested, reason, action) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+  const aid = randomBytes(4).toString('hex'); const chat = 'chat_id' in owner ? owner.chat_id : null, note = 'note_id' in owner ? owner.note_id : null;
+  db.prepare('insert into approvals (id, task_id, chat_id, tool, input, title, status, created_at, suggested, reason, action, note_id) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .run(aid, 'task_id' in owner ? owner.task_id : '', chat, tool, JSON.stringify(input), describe(tool, input, cwd), 'pending', now(),
-      JSON.stringify(suggestedRules(suggestions)), reason ?? null, tool === 'Bash' ? outwardAction(String(input.command ?? '')) : null);
+      JSON.stringify(suggestedRules(suggestions)), reason ?? null, tool === 'Bash' ? outwardAction(String(input.command ?? '')) : null, note);
   const answered = new Promise<PermissionResult>(resolve => {
     waiting.set(aid, { resolve, before });
     signal.addEventListener('abort', () => dropAsk(aid));
   });
-  emit(chat ? null : (owner as { task_id: string }).task_id, 'approval', approvalView(getApproval(aid)!));
+  emit('task_id' in owner ? owner.task_id : null, 'approval', approvalView(getApproval(aid)!));
   return { id: aid, answered };
 }
 
@@ -70,7 +71,7 @@ export function answer(approvalId: string, decision: 'allow' | 'deny', message?:
 function settle(approvalId: string, status: string, message: string | null): Approval {
   db.prepare('update approvals set status = ?, message = ?, answered_at = ? where id = ?').run(status, message, now(), approvalId);
   const a = getApproval(approvalId)!;
-  emit(a.chat_id ? null : a.task_id, 'approval', approvalView(a));
+  emit(a.task_id || null, 'approval', approvalView(a));
   return a;
 }
 

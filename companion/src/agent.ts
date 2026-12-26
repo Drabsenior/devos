@@ -10,7 +10,7 @@ import { randomBytes } from 'node:crypto';
 import { CLAUDE_BIN, PROJECTS_DIR, WORKTREES_DIR, STUCK_MS, agentEnv } from './config.ts';
 import { claudeChoice, learnModel, modelLabel, AUTO, type Effort } from './claude.ts';
 import { buildPick, deployPick } from './auto.ts';
-import { db, inBatch, mayRunCommands, now, getTask, pendingApprovals, updateTask, type Task } from './db.ts';
+import { db, now, getTask, pendingApprovals, updateTask, type Task } from './db.ts';
 import { emit } from './events.ts';
 import { currentBranch, snapshot } from './review.ts';
 import { canReachApi, looksOffline } from './net.ts';
@@ -23,9 +23,10 @@ import { queueAsk, dropAsk, describe } from './asks.ts';
 import { OPTIONS_RULE, DEPLOY_RULE, beforeOptions } from './options.ts';
 import { needTools, NEED_TOOLS, NEEDS_RULES, deliverHook, openNeeds, undelivered, undeliveredCount } from './needs.ts';
 import { notify } from './push.ts';
-import { answerForSleeper, OVERNIGHT } from './overnight.ts';
 import { homedir, tmpdir } from 'node:os';
 import { resolve, relative, isAbsolute, dirname } from 'node:path';
+import { batchGoing, inBatch, refusedRules } from './db.ts';
+import { answerUnwatched, BATCH_RULES, mergeGuard } from './batchrules.ts';
 
 const id = () => randomBytes(4).toString('hex');
 // turnOpen: Claude is working on a message (false once its result is in). bg: background commands still running. After
@@ -394,7 +395,7 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   let progressed = false, resultShown = false, limited: { resets_at: string | null; window: string | null } | null = null;
   let outcome: { status: string; result: string; cost: number | null } | null = null;
   const unattended = !!getTask(task.id)!.auto_started_at && !byDeveloper;   // a follow-up from the developer is attended
-  const overnight = unattended && inBatch(task.id);   // in a batch: nothing it asks may wait (overnight.ts, ADR 0021)
+  const going = batchGoing(task.id), batched = unattended && inBatch(task.id);   // in a batch: nothing it asks may wait (batchrules.ts, ADR 0021)
   const dir = task.worktree ?? task.folder!;   // a task's own copy, or the folder of a session continued from the phone
   const real = !task.folder && isReal(task.project);
   if (task.worktree) {
@@ -418,14 +419,14 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   if (task.worktree && resumeId && withEnv && hadEnv !== 1) prompt = `(Note from DevOS: the project's .env and untracked config files (google-services.json, local.properties and the like) are now in your folder, copied in by the developer's choice, so builds, the app, scripts and tests work and connect as on the developer's machine. Forget earlier conclusions that these files are missing or that you can't reach the database. Use them freely, but don't print their contents. Test as on the Mac, with the test accounts your memory and the project's instructions name; ask before anything irreversible to real data.)\n\n${prompt}`;
   if (task.worktree && resumeId && !withEnv && hadEnv === 1) prompt = `(Note from DevOS: the project's .env is no longer in your folder: the code can't reach the database now.)\n\n${prompt}`;
   db.prepare('update tasks set env_noted = ? where id = ?').run(withEnv ? 1 : 0, task.id);
-  const append = [overnight ? OVERNIGHT : unattended ? UNATTENDED : '', real ? (withEnv ? REAL_WITH_ENV : REAL) : '', task.folder ? FROM_PHONE : '', NEEDS_RULES, OPTIONS_RULE,
+  const append = [batched ? BATCH_RULES : unattended ? UNATTENDED : '', real ? (withEnv ? REAL_WITH_ENV : REAL) : '', task.folder ? FROM_PHONE : '', NEEDS_RULES, OPTIONS_RULE,
     real || task.folder ? `The developer's projects on this Mac:\n${projectFolders()}` : ''].filter(Boolean).join('\n\n');
   // The same Claude Code as at the Mac (2026-12-18): its system prompt, the developer's settings and CLAUDE.md files
   // (user, project, local: permission rules, hooks, auto-mode rules), and the model and effort the Mac uses unless the
   // phone picked others. "Don't ask" is Claude Code's auto mode, as at the Mac: its classifier approves or refuses each
   // action and asks the phone only when it can't decide. DevOS's own hooks still run first and win: pushing, deploying
   // and publishing ask the phone (and are refused in unattended runs). Everything else is as at the Mac, secrets included.
-  let choice = claudeChoice(); const strict = unattended; const dontAskOn = bypassOn(task.project) || (overnight && mayRunCommands(task.id));
+  let choice = claudeChoice(); const strict = unattended || going; const dontAskOn = bypassOn(task.project);
   if (choice.model === AUTO) {
     const before = getTask(task.id)!;
     if (resumeId && !byDeveloper && before.run_model) choice = { ...choice, model: before.run_model, effort: (before.run_effort as Effort | null) ?? null };   // resumed by itself
@@ -446,15 +447,16 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
     ...(resumeId ? { resume: resumeId } : {}), ...(fork ? { forkSession: true } : {}),
     // This task's pre-approvals, plus edits inside its own worktree (it's on its own branch; nothing merges unreviewed).
     allowedTools: [...JSON.parse(getTask(task.id)!.allowed_rules ?? '[]'), `Edit(/${dir}/**)`, ...NEED_TOOLS],
+    ...(batched ? { disallowedTools: refusedRules(task.id) } : {}),
     // Asking the developer for what only they can do, while it keeps working (needs.ts); their answers reach it at its
     // next step, or before it stops.
     mcpServers: { devos: needTools(task.id) },
     hooks: { PreToolUse: [
-      { matcher: 'Bash', hooks: [bashGuard] },
+      { matcher: 'Bash', hooks: [bashGuard, ...(going ? [mergeGuard] : [])] },
       ...(dontAskOn ? [] : [{ matcher: 'Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Glob', hooks: [secretGuard] }])],
       PostToolUse: [{ hooks: [deliverHook(task.id, 'PostToolUse')] }],
       Stop: [{ hooks: [deliverHook(task.id, 'Stop')] }] },
-    canUseTool: (tool, input, o) => overnight ? Promise.resolve(answerForSleeper(task.id, tool, input, dir)) : tool === 'AskUserQuestion' && unattended
+    canUseTool: (tool, input, o) => batched ? Promise.resolve(answerUnwatched(task.id, tool, input, dir)) : tool === 'AskUserQuestion' && unattended
       ? Promise.resolve({ behavior: 'deny' as const, message: "Nobody is watching this automatic run, so questions can't be answered. Make a reasonable choice, say which, and go on." })
       : askPhone(task.id, tool, input, o) } });
   const l: Live = { q, lastEventAt: Date.now(), stuck: false, stopRequested: false, turnOpen: true, bg: [] };
@@ -538,7 +540,7 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
     void notify(`Claude is waiting for you · ${task.project}`, waitingFor.length === 1 ? waitingFor[0].title : `${waitingFor.length} things: ${waitingFor.map(n => n.title).join('; ')}`,
       { task_id: task.id }, `waiting-${task.id}`, true).catch(() => {});
   } else if (status === 'done' && undeliveredCount(task.id)) {   // answered just as it finished: tell it, and let it finish with that
-    setTimeout(() => { try { resume(task.id, `${undelivered(task.id)}\n\nCarry on with that, then finish.`); } catch {} }, 500);
+    setTimeout(() => { try { resume(task.id, `${undelivered(task.id)}\n\nCarry on with that, then finish.`, batched); } catch {} }, 500);
   }
   refreshBusy();
   if (!task.folder && ['done', 'failed', 'interrupted', 'waiting_you'].includes(status)) {   // never commits in the developer's own checkout

@@ -467,7 +467,7 @@ class _NotesScreenState extends State<NotesScreen> {
         return Scaffold(
           appBar: AppBar(
             leading: picking ? CloseButton(onPressed: () => stopPicking(context, store)) : null,
-            title: Text(picking ? 'Pick notes for tonight' : 'Notes'),
+            title: Text(picking ? 'Pick notes for a batch' : 'Notes'),
             actions: [
               if (!picking) BatchButton(store: store),
               IconButton(

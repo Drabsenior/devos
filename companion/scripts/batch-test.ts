@@ -1,9 +1,11 @@
-// Notes built overnight as one batch (ADR 0021), on their own data and projects folder. No Claude calls: the agent is a small
+// Several notes built as one batch (ADR 0021), on their own data and projects folder. No Claude calls: the agent is a small
 // stand-in program that speaks Claude Code's protocol and does what each made-up note says (finishes, asks, gets stuck, fails,
-// runs into the limit, goes silent). Under a minute: its parts run side by side, each on its own data. Checked: the questions before the start and their answers in the build's
-// instructions, at most two builds at once, nothing in the night waiting for the developer, pushes refused, limits, no
-// internet and a killed companion waited out, one notification and the report, and that nothing is merged.
-// Usage: npx tsx scripts/batch-test.ts <scratch dir>   (ONLY=night, ONLY=stop or ONLY=restart for just that part)
+// runs into the limit, goes silent). Under a minute: its parts run side by side, each on its own data. Checked: questions and
+// permissions asked before the start through the phone's own queue (asks.ts) and the permission memory, their answers in the
+// build's instructions, starting now and at a picked time, at most two builds at once and room on the Mac, nothing waiting for
+// the developer in the middle, pushes and merges refused, limits, no internet and a killed companion waited out, one
+// notification and the report, also of earlier batches, and that nothing is merged.
+// Usage: npx tsx scripts/batch-test.ts <scratch dir>   (ONLY=run, ONLY=stop or ONLY=restart for just that part)
 // `--claude` instead: one note prepared and built by the real Claude (Haiku, two short runs).
 import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -11,7 +13,7 @@ import { resolve } from 'node:path';
 import type { AddressInfo } from 'node:net';
 
 if (!process.argv[2] || process.argv[2].startsWith('--')) throw new Error('scratch dir required');
-const root = resolve(process.argv[2]), real = process.argv.includes('--claude'), phase = process.env.PHASE ?? '', PARTS = ['night', 'stop', 'restart'];
+const root = resolve(process.argv[2]), real = process.argv.includes('--claude'), phase = process.env.PHASE ?? '', PARTS = ['run', 'stop', 'restart'];
 const only = real ? 'claude' : process.env.ONLY ?? '';
 if (!only) {   // all parts, side by side
   const done = await Promise.all(PARTS.map(part => new Promise<{ part: string; out: string; code: number | null }>(r => {
@@ -43,10 +45,11 @@ const Q = (o: object) => `<questions>${JSON.stringify(o)}</questions>`;
 const READINGS: Record<string, string> = {
   CLEAR: Q({ understood: 'A greeting in Amharic.', warning: '', questions: [] }),
   ASKS: Q({ understood: 'A new date on the receipt.', warning: 'Publishing it is left for you.', questions: [
-    { kind: 'choice', header: 'Format', question: 'Which date format?', options: [{ label: 'Day first', description: '26/12' }, { label: 'Month first', description: '12/26' }] },
-    { kind: 'permission', header: 'Package', question: 'May it add date-fns?', rules: ['Bash(npm install date-fns)', 'Bash(git push origin main)', 'Bash(node *)'] },
-    { kind: 'scope', header: 'Old ones', question: 'What about old receipts?' },
-    { kind: 'choice', header: 'Colour', question: 'Which colour?', options: [{ label: 'Red' }, { label: 'Blue' }] }] }),
+    { header: 'Format', question: 'Which date format?', options: [{ label: 'Day first', description: '26/12' }, { label: 'Month first', description: '12/26' }] },
+    { header: 'Old ones', question: 'What about old receipts?' },
+    { header: 'Colour', question: 'Which colour?', options: [{ label: 'Red' }, { label: 'Blue' }] }],
+    permissions: [{ command: 'npm install date-fns', why: 'To write the date' }, { command: 'npm install left-pad', why: 'To line it up' }, { command: 'npm run lint', why: 'To check it' },
+      { command: 'npm test', why: 'Allowed long ago' }, { command: 'git push origin main', why: 'No' }, { command: 'node *', why: 'No' }] }),
   GARBLED: 'I looked at the project and it all seems fine.',
 };
 if (!phase && !real) {
@@ -72,7 +75,7 @@ async function turn(prompt) {
   }
   const f = S + '/' + session + '.kind', again = fs.existsSync(f);
   const kind = again ? fs.readFileSync(f, 'utf8') : (prompt.match(/KIND-([A-Z]+)/) || [])[1]; fs.writeFileSync(f, kind);
-  note({ start: kind, again, prompt, rules: arg('--allowedTools'), mode: arg('--permission-mode') });
+  note({ start: kind, again, prompt, rules: arg('--allowedTools'), no: arg('--disallowedTools') });
   text('Working on ' + kind); await sleep(900);
   fs.writeFileSync(process.cwd() + '/' + kind.toLowerCase() + '.txt', 'work\\n');
   const done = (...a) => { note({ stop: kind }); end(...a); };
@@ -85,9 +88,10 @@ async function turn(prompt) {
   if (kind === 'MIDRUN') {
     const t0 = Date.now(), q = await ask({ subtype: 'can_use_tool', tool_name: 'AskUserQuestion', tool_use_id: 't1', input: { questions: [{ question: 'Round or square?', header: 'Shape', options: [{ label: 'Round', description: '' }, { label: 'Square', description: '' }], multiSelect: false }] } });
     const p = await ask({ subtype: 'can_use_tool', tool_name: 'Bash', tool_use_id: 't2', input: { command: 'rm -rf old' } });
-    const push = []; for (const h of (hooks.PreToolUse || []).filter(h => h.matcher === 'Bash')) for (const id of h.hookCallbackIds)
-      push.push(await ask({ subtype: 'hook_callback', callback_id: id, tool_use_id: 't3', input: { hook_event_name: 'PreToolUse', session_id: session, cwd: process.cwd(), tool_name: 'Bash', tool_input: { command: 'git push origin main' } } }));
-    note({ midrun: { ms: Date.now() - t0, q, p, push } });
+    const refused = {}; for (const command of ['git push origin main', 'vercel --prod', 'git merge main', 'git -C ../demo pull', 'gh workflow run deploy', 'git merge-base main HEAD', 'git commit -m "merge both"']) for (const h of (hooks.PreToolUse || []).filter(h => h.matcher === 'Bash')) for (const id of h.hookCallbackIds) {
+      const a = await ask({ subtype: 'hook_callback', callback_id: id, tool_use_id: 't3', input: { hook_event_name: 'PreToolUse', session_id: session, cwd: process.cwd(), tool_name: 'Bash', tool_input: { command } } });
+      if (JSON.stringify(a).includes('"permissionDecision":"deny"')) refused[command] = true; }
+    note({ midrun: { ms: Date.now() - t0, q, p, refused: Object.keys(refused) } });
     await report('yes', ['Made it round', 'Left the old folder']); return done('Made it round');
   }
   if (kind === 'IDLE') { stay = true; await report('yes'); note({ stop: kind }); say({ type: 'system', subtype: 'background_tasks_changed', session_id: session, tasks: [{ task_id: 'b1', description: 'npm run dev' }] }); return end('Done, a server still runs'); }
@@ -113,6 +117,10 @@ const { db, now, getTask, markInterrupted } = await import('../src/db.ts');
 await (await import('../src/claude.ts')).setClaudeChoice('haiku', 'low');
 const ideas = await import('../src/ideas.ts');
 const { setBypass } = await import('../src/folders.ts');
+const asks = await import('../src/asks.ts');
+const { remember, proposeRules } = await import('../src/memory.ts');
+const cap = await import('../src/capacity.ts');
+const fine = { pressure: 1, free_pct: 70, segments_pct: 12, load: 1 };   // made-up readings: this Mac may be busy with something else
 await import('../src/plans.ts');   // its tables, which moving a note looks in
 const batch = await import('../src/batch.ts');
 const { setOnline } = await import('../src/power.ts');
@@ -132,13 +140,20 @@ const view = () => batch.batchView().batch as View, of = (id: string) => view().
 const read = () => until(() => view().notes.every(n => !['waiting', 'reading'].includes(n.state)));
 const ended = (ms = 40_000) => until(() => view().status === 'done', ms);
 const finish = () => { console.log(`\n${count - failed}/${count} passed`); process.exit(failed ? 1 : 0); };
-const boot = () => { markInterrupted(); setOnline(true); startPush(); ideas.startIdeas(); startAutorun(); batch.startBatches(); setBypass('demo', !real); };   // demo runs on "Don't ask", shop asks for commands
+const boot = () => { markInterrupted(); setOnline(true); startPush(); ideas.startIdeas(); startAutorun(); batch.startBatches(); setBypass('demo', !real); cap.setReadings(() => fine); };   // demo is on "Don't ask", shop isn't
 
 // ---- The companion is killed in the middle of a batch, and comes back (two processes on one data folder) ----
-if (phase === 'crash') {
+if (phase === 'ask') {   // killed while its questions wait
+  boot(); batch.addToBatch([add('shop', 'ASKS KIND-MIDRUN first')]); await read();
+  console.log('up'); await sleep(60_000); process.exit(1);
+}
+if (phase === 'crash') {   // killed with two builds at work
   boot();
-  const ids = [add('demo', 'KIND-HANG first'), add('demo', 'KIND-HANG second'), add('shop', 'KIND-CLEAR third')];
-  batch.addToBatch(ids); await read(); batch.startBatch(view().id);
+  const again = await until(() => view().notes[0].asks.length === 5 && view().notes[0].asks.every(a => a.status === 'pending'), 5000);
+  check('restart: questions that waited are asked again', again, view().notes[0].asks.map(a => a.status));
+  batch.noteAction(view().id, view().notes[0].id, 'drop');
+  batch.addToBatch([add('demo', 'KIND-HANG first'), add('demo', 'KIND-HANG second'), add('shop', 'KIND-CLEAR third')]); await read();
+  batch.startBatch(view().id);
   await until(() => view().notes.filter(n => n.task_id && getTask(n.task_id)?.session_id).length === 2);
   console.log('up'); await sleep(60_000); process.exit(1);
 }
@@ -159,9 +174,9 @@ if (real) {
   const id = add('demo', 'greet() should also be able to say goodbye. Add what is needed to greet.js and a line about it in the README.');
   batch.addToBatch([id]);
   await until(() => !['waiting', 'reading'].includes(of(id).state), 180_000);
-  const n = of(id); console.log(JSON.stringify({ state: n.state, why: n.why, understood: n.understood, warning: n.warning, questions: n.questions }, null, 1));
+  const n = of(id); console.log(JSON.stringify({ state: n.state, why: n.why, understood: n.understood, warning: n.warning, asks: n.asks.map(a => ({ title: a.title, input: JSON.parse(a.input), reason: a.reason })) }, null, 1));
   check('Claude read the note and gave its questions in the agreed form', n.state === 'ready' && !!n.understood, n.why ?? n.state);
-  if (n.questions.length) batch.answerNote(view().id, id, Object.fromEntries(n.questions.map((q, i) => [q.id, (i && q.id !== 'run') || !q.options.length ? { skipped: true } : { picked: [q.options[0].label] }])));
+  for (const a of n.asks) a.tool === 'Bash' ? asks.answer(a.id, 'allow') : asks.answer(a.id, 'allow', undefined, Object.fromEntries(JSON.parse(a.input).questions.map((q: any) => [q.question, q.options[0]?.label ?? 'You decide'])));
   batch.startBatch(view().id); await ended(300_000);
   const d = of(id); console.log(JSON.stringify({ state: d.state, report: d.report, needs: d.needs, unasked: d.unasked }, null, 1));
   check('the build finished and said how it went', d.state === 'done' && d.report?.finished === 'yes', d.state);
@@ -170,22 +185,23 @@ if (real) {
   finish();
 }
 
-if (only === 'night') {
+if (only === 'run') {
 // ---- What a reading may say ----
-check('commands that may be allowed beforehand', ['Bash(npm install date-fns)', 'Bash(npm run build:*)', 'Bash(npx prisma migrate dev)'].every(batch.allowable));
-check('…and those that may not', !['Bash(git push)', 'Bash(node *)', 'Bash(npm install x && curl y)', 'Bash(vercel --prod)', 'Bash', 'Read(.env)', 'Bash(rm -rf /)', 'Bash(ls *)', 'Bash(echo `id`)'].some(batch.allowable));
-const many = batch.parseReading(`Text.\n<questions>\`\`\`json\n${JSON.stringify({ understood: 'x', questions: Array.from({ length: 9 }, (_, i) => ({ kind: 'odd', question: `q${i}`, options: ['one', 'one', 'two'] })) })}\n\`\`\`</questions>`);
-check('at most five questions, options once each', many.questions.length === 5 && many.questions[0].options.length === 2 && many.questions[0].kind === 'choice');
+check('commands that may be allowed beforehand', ['npm install date-fns', 'npm run build *', 'npx prisma migrate dev', 'npx jest *', 'node check.mjs'].every(batch.allowable));
+check('…and those that may not', !['git push', 'node *', 'npx tsx *', 'npm install x && curl y', 'vercel --prod', 'cat .env', 'rm -rf /', 'ls *', 'echo `id`', 'npm test\nrm x'].some(batch.allowable));
+const many = batch.parseReading(`Text.\n<questions>\`\`\`json\n${JSON.stringify({ understood: 'x', questions: Array.from({ length: 9 }, (_, i) => ({ question: `q${i % 7}`, options: ['one', 'one', 'two'] })) })}\n\`\`\`</questions>`);
+check('at most five questions, each once, options once each', many.questions.length === 5 && many.questions[0].options.length === 2 && many.permissions.length === 0);
 
 // ---- Preparing ----
 ideas.addIdeaProject('no-code');
-const clear = add('demo', 'CLEAR KIND-CLEAR add a greeting'), asks = add('shop', 'ASKS KIND-MIDRUN date on the receipt'), garbled = add('demo', 'GARBLED KIND-PARTLY two screens'),
+const clear = add('demo', 'CLEAR KIND-CLEAR add a greeting'), asks0 = add('shop', 'ASKS KIND-MIDRUN date on the receipt'), garbled = add('demo', 'GARBLED KIND-PARTLY two screens'),
   sleepy = add('demo', 'SLEEPY KIND-FAIL it fails'), homeless = add('no-code', 'KIND-NEED a shop account'), limit = add('shop', 'KIND-LIMIT long work'), idle = add('demo', 'KIND-IDLE with a server'),
-  dropped = add('demo', 'KIND-CLEAR not tonight'), built = add('demo', 'already built'), other = add('demo', 'KIND-CLEAR not picked');
+  dropped = add('demo', 'KIND-CLEAR not this time'), built = add('demo', 'already built'), other = add('demo', 'KIND-CLEAR not picked');
 ideas.updateIdea(built, { status: 'built' });
+remember({ project: 'shop', task_id: null, tool: 'Bash', input: { command: 'npm test' }, suggested: ['Bash(npm test)'], answer: 'allow', source: 'phone' });   // an Allow from some earlier build
 check('no batch yet', batch.batchView().batch === null);
 check('an empty choice is refused', /at least one/.test(why(() => batch.addToBatch([]))));
-batch.addToBatch([clear, asks, garbled, sleepy, homeless, limit, idle, dropped, built]);
+batch.addToBatch([clear, asks0, garbled, sleepy, homeless, limit, idle, dropped, built]);
 check('a note without a project tasks can work in says why', of(homeless).state === 'blocked' && /no code folder/.test(of(homeless).why ?? ''), of(homeless).why ?? '');
 check('so does one that is built already', of(built).state === 'blocked' && /built already/.test(of(built).why ?? ''), of(built).why ?? '');
 check('it can\'t start while notes are being read', /still reading/.test(why(() => batch.startBatch(view().id))));
@@ -196,33 +212,39 @@ batch.noteAction(view().id, dropped, 'drop'); batch.noteAction(view().id, built,
 check('a note can be dropped', view().notes.length === 7);
 await read();
 check('all are read', view().notes.every(n => ['ready', 'unread'].includes(n.state)), view().notes.map(n => n.state));
-check('a clear note has no questions', of(clear).state === 'ready' && of(clear).questions.length === 0 && of(clear).understood === 'A greeting in Amharic.');
-check('questions come with their options, and only safe commands to allow', of(asks).questions.length === 5 && of(asks).questions[1].rules.length === 1 && of(asks).questions[1].options.map(o => o.label).join() === "Allow it,Don't", of(asks).questions[1].rules);
-check('a project that isn\'t on "Don\'t ask" gets one more: may it run commands', of(asks).questions[4].id === 'run' && of(limit).questions.map(q => q.id).join() === 'run' && !of(clear).questions.length);
+check('a clear note has no questions', of(clear).state === 'ready' && of(clear).asks.length === 0 && of(clear).understood === 'A greeting in Amharic.');
+const inputOf = (a: { input: string }) => JSON.parse(a.input), [form, ...perms] = of(asks0).asks;
+check('its questions wait in the phone\'s own queue, as Claude Code asks them', form.tool === 'AskUserQuestion' && form.status === 'pending' && form.note_id === asks0 && form.project === 'shop' && inputOf(form).questions.length === 3);
+check('…and so do the commands it needs: not one allowed long ago, nor one that pushes or runs anything', perms.map(p => p.title).join() === 'Run: npm install date-fns,Run: npm install left-pad,Run: npm run lint' && perms[0].reason === 'To write the date', perms.map(p => p.title));
 check('a reading that fails says so, and the note can still run', of(garbled).state === 'unread' && !!of(garbled).why, of(garbled).why ?? '');
 check('a reading that never ends is cut off', of(sleepy).state === 'unread' && /took longer/.test(of(sleepy).why ?? ''), of(sleepy).why ?? '');
-check('one notification: the questions are ready', listNotices().length === 1 && /7 questions/.test(listNotices()[0].body), listNotices().map((n: any) => n.body));
+check('one notification: the questions are ready', listNotices().length === 1 && /6 questions/.test(listNotices()[0].body), listNotices().map((n: any) => n.body));
 check('nothing has started, and no branch was made', !(db.prepare('select count(*) n from tasks').get() as any).n && git('demo', 'branch', '--list', 'devos/*') === '');
 
-// ---- Answering ----
-const b = view().id, qs = of(asks).questions;
-check('an answer to nothing is refused', /pick an answer/.test(why(() => batch.answerNote(b, asks, { [qs[0].id]: { picked: ['Neither'] } }))));
-check('two answers to a pick-one question are refused', /pick one/.test(why(() => batch.answerNote(b, asks, { [qs[0].id]: { picked: ['Day first', 'Month first'] } }))));
-batch.answerNote(b, asks, { [qs[0].id]: { picked: ['Month first'] }, [qs[1].id]: { picked: [batch.ALLOW] } });
-batch.answerNote(b, asks, { [qs[0].id]: { picked: ['Day first'], text: 'with the time' }, [qs[2].id]: { text: 'leave them' }, [qs[3].id]: { skipped: true }, run: { picked: [batch.ALLOW] } }, 'Amharic months too');
-check('answers are kept as they come, and can be changed', of(asks).questions.map(q => q.answer?.skipped ? 'skip' : q.answer?.picked.join() || q.answer?.text).join('|') === 'Day first|Allow it|leave them|skip|Allow it');
-
+// ---- Answering: the same way as any question or permission on the phone ----
+const b = view().id;
+asks.answer(form.id, 'allow', undefined, { 'Which date format?': 'Month first' });
+batch.noteAction(b, asks0, 'ask');   // they changed their mind
+const form2 = of(asks0).asks[0];
+check('an answer can be changed: the same questions are asked again', form2.id !== form.id && form2.status === 'pending' && form2.input === form.input);
+asks.answer(form2.id, 'allow', undefined, { 'Which date format?': 'Day first, with the time', 'What about old receipts?': 'leave them' });   // the colour is left open
 // The same over the API, as the phone does it
 const { makeServer } = await import('../src/server.ts');
 const token = 't'.repeat(32), server = makeServer(token); await new Promise<void>(r => server.listen(0, '127.0.0.1', () => r()));
 const api = async (path: string, body?: unknown) => { const r = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${path}`, { method: body ? 'POST' : 'GET', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }); return { status: r.status, json: await r.json() as any }; };
-const got = await api('/api/batch'), wrong = await api('/api/batch/answer', { batch: b, note: asks, answers: { q9: { skipped: true } } });
-check('the phone reads the batch, and is told what went wrong', got.json.batch.notes.length === 7 && wrong.status === 422 && /changed/.test(wrong.json.error), wrong.json.error);
+const [, pkg, pad] = of(asks0).asks;
+const ok = await api(`/api/approvals/${pkg.id}`, { decision: 'allow' }), no = await api(`/api/approvals/${pad.id}`, { decision: 'deny' });   // and one is left open
+check('the phone answers them where it answers every request', ok.status === 200 && no.status === 200 && of(asks0).asks.map(a => a.status).join() === 'answered,allowed,denied,pending', of(asks0).asks.map(a => a.status));
+check('an Allow goes into the permission memory, a Deny stays out of it', (r => r.includes('Bash(npm install date-fns)') && !r.includes('Bash(npm install left-pad)'))(proposeRules('/x').allow.map(p => p.rule)));
+const got = await api('/api/batch'), wrong = await api('/api/batch/note', { batch: 'gone', note: asks0, action: 'read' });
+check('the phone reads the batch, and is told what went wrong', got.json.batch.notes.length === 7 && wrong.status === 422 && /gone/.test(wrong.json.error), wrong.json.error);
 
-// ---- The night ----
+
+// ---- Running ----
 clearNotices();
 const started = await api('/api/batch/start', { batch: b });
-check('it starts on the tap', started.status === 200 && started.json.batch.status === 'running');
+check('what was left open is no longer asked', of(asks0).asks[3].status === 'expired');
+check('it starts on the tap, at once,', started.status === 200 && started.json.batch.status === 'running');
 check('two at once, the rest wait', view().notes.filter(n => n.state === 'running').length === 2 && view().notes.filter(n => n.state === 'queued').length === 5, view().notes.map(n => n.state));
 check('no second batch beside it', /batch is running/.test(why(() => batch.addToBatch([other]))));
 await until(() => of(limit).state === 'waiting_on');
@@ -235,35 +257,33 @@ const log = agentLog(), runs = log.filter(l => l.start || l.stop);
 let at = 0, most = 0; for (const l of runs) { at += l.start ? 1 : -1; most = Math.max(most, at); }
 check('never more than two builds at once', most === 2, most);
 
-const s = Object.fromEntries(Object.entries({ clear, asks, garbled, sleepy, homeless, limit, idle }).map(([k, id]) => [k, of(id)]));
+const s = Object.fromEntries(Object.entries({ clear, asks: asks0, garbled, sleepy, homeless, limit, idle }).map(([k, id]) => [k, of(id)]));
 check('done: the clear note', s.clear.state === 'done' && s.clear.report?.finished === 'yes');
 check('needs you: one that asked for something only they can do, the others went on', s.homeless.state === 'needs_you' && s.homeless.needs.join() === 'Create the shop account', s.homeless.needs);
 check('needs you: one that finished only a part', s.garbled.state === 'needs_you' && s.garbled.report?.left === 'The second screen');
 check('failed: one that failed, with its reason', s.sleepy.state === 'failed' && /tests do not pass/.test(s.sleepy.why ?? ''), s.sleepy.why ?? '');
 check('done: the one the limit cut off, in the same session', s.limit.state === 'done' && log.some(l => l.start === 'LIMIT' && l.again) && view().waits.some(w => w.kind === 'limit' && w.to), view().waits);
 check('done: a server left running didn\'t hold the batch', s.idle.state === 'done' && taskEvents(s.idle.task_id!).some(e => e.kind === 'background_stopped'));
-const mid = log.find(l => l.midrun)?.midrun, asJson = JSON.stringify(mid ?? {});
-check('a question in the night is answered at once: decide, and say so', !!mid && mid.ms < 3000 && mid.q.behavior === 'deny' && /assumptions/.test(mid.q.message), mid?.ms);
+const mid = log.find(l => l.midrun)?.midrun;
+check('a question in the middle is answered at once: decide, and say so', !!mid && mid.ms < 3000 && mid.q.behavior === 'deny' && /assumptions/.test(mid.q.message), mid?.ms);
 check('a permission is refused at once', mid?.p.behavior === 'deny' && /hasn't allowed/.test(mid.p.message));
-check('a push is refused', /"permissionDecision":"deny"/.test(asJson), mid?.push?.[0]?.hookSpecificOutput?.permissionDecisionReason);
+check('a push, a deploy and a merge are refused, looking at a merge base is not', mid?.refused.join() === 'git push origin main,vercel --prod,git merge main,git -C ../demo pull,gh workflow run deploy', mid?.refused);
 check('nothing is waiting for an answer on the phone', !(db.prepare("select count(*) n from approvals where status = 'pending'").get() as any).n);
 check('the report has its assumptions', s.asks.state === 'done' && s.asks.report?.assumptions.join() === 'Made it round,Left the old folder', s.asks.report?.assumptions);
 const told = log.find(l => l.start === 'MIDRUN'); const p = String(told?.prompt);
-check('its instructions held the note, the questions and the answers', ['date on the receipt', 'Which date format?', 'Day first', '"with the time"', '"leave them"', 'you may run: npm install date-fns', 'Which colour?', 'decide it yourself', 'Amharic months too', 'Publishing it is left for you'].every(x => p.includes(x)), ['Which date format?', 'Day first', 'npm install date-fns', 'decide it yourself'].filter(x => !p.includes(x)));
-check('the command they allowed runs without asking, nothing else of the kind', /npm install date-fns/.test(told?.rules ?? '') && !/git push|Bash\(node/.test(told?.rules ?? ''));
-const modes = Object.fromEntries(log.filter(l => l.start).map(l => [l.start, l.mode]));
-check('commands run without asking where they said so, or the project is on "Don\'t ask"; not where they left it open', modes.MIDRUN === 'auto' && modes.CLEAR === 'auto' && modes.LIMIT !== 'auto' && modes.NEED !== 'auto', modes);
+check('its instructions held the note, the questions and the answers', ['date on the receipt', 'Which date format?', 'Day first, with the time', 'leave them', 'npm install date-fns: allowed', 'npm install left-pad: not allowed', "npm run lint: no answer, so it isn't allowed", 'Which colour?', 'decide it yourself', 'Publishing it is left for you'].every(x => p.includes(x)), ['Which date format?', 'Day first, with the time', 'npm install date-fns: allowed', 'decide it yourself'].filter(x => !p.includes(x)));
+check('without asking it runs what the permission memory allows, and not what they said no to or left open', /npm test/.test(told?.rules ?? '') && /npm install date-fns/.test(told?.rules ?? '') && !/left-pad|lint|git push|Bash\(node/.test(told?.rules ?? '') && told?.no === 'Bash(npm install left-pad),Bash(npm run lint)', told?.no);
 const all = listNotices();
-check('one notification in the morning, silent at night', all.length === 1 && /4 done, 2 need you, 1 failed/.test(all[0].body) && all[0].sound === 'quiet', all.map((n: any) => `${n.sound}: ${n.body}`));
+check('one notification when it ends, silent in the quiet hours', all.length === 1 && /4 done, 2 need you, 1 failed/.test(all[0].body) && all[0].sound === 'quiet', all.map((n: any) => `${n.sound}: ${n.body}`));
 const branches = git('demo', 'branch', '--list', 'devos/*').split('\n').length + git('shop', 'branch', '--list', 'devos/*').split('\n').length;
 check('each on its own branch, nothing merged', branches === 7 && ['demo', 'shop'].every(d => git(d, 'log', '--oneline', 'main').split('\n').length === 1) && !(db.prepare("select count(*) n from tasks where status = 'merged'").get() as any).n, branches);
 
-// ---- The morning ----
+// ---- Afterwards ----
 answerNeed(openNeeds(s.homeless.task_id!)[0].id, { action: 'done' });
-check('answered in the morning, that build carries on and the report follows', await until(() => of(homeless).state === 'done'), of(homeless).state);
+check('answered after it ended, that build carries on and the report follows', await until(() => of(homeless).state === 'done'), of(homeless).state);
 
 batch.addToBatch([other]);
-check('the last report stays beside a new batch', batch.batchView().previous?.id === b);
+check('an earlier report can be opened at any time', batch.batchView().earlier[0]?.id === b && /5 done, 1 needs you, 1 failed/.test(batch.batchView().earlier[0].counts) && batch.batchView(b).batch?.notes.length === 7, batch.batchView().earlier[0]?.counts);
 batch.stopBatch(view().id);
 check('a batch being prepared can be thrown away: the notes stay, and the last report is back', view().id === b && ideas.getIdea(other)?.status === 'idea');
 server.close();
@@ -281,20 +301,45 @@ batch.stopBatch(view().id); await ended();
 check('Stop ends its builds and starts nothing more', view().notes.map(n => n.state).join() === 'stopped,stopped,not_started' && view().stopped, view().notes.map(n => n.state));
 check('and needs no notification', listNotices().length === 0, listNotices().map((n: any) => n.body));
 
-const w1 = add('demo', 'KIND-CLEAR weekly');
+// ---- At a time they pick, room on the Mac, and an answer while it runs ----
+const n1 = add('demo', 'KIND-NEED an account'), n2 = add('demo', 'KIND-HANG long');
+batch.addToBatch([n1, n2]); await read();
+check('a time in the past is refused', /pick a time/.test(why(() => batch.startBatch(view().id, new Date(Date.now() - 1000).toISOString()))));
+batch.startBatch(view().id, new Date(Date.now() + 3_600_000).toISOString());
+check('a start time can be picked, and nothing starts before it', view().status === 'draft' && !!view().start_at);
+batch.startBatch(view().id, null);
+check('…and taken back', view().start_at === null);
+cap.setReadings(() => ({ ...fine, pressure: 4 }));   // the Mac is short of memory, says the queue's own check
+batch.startBatch(view().id, new Date(Date.now() + 1500).toISOString()); await sleep(600);
+const early = view().status; await until(() => view().status === 'running', 5000); await sleep(900);
+check('it starts when the time has come', early === 'draft' && view().status === 'running');
+check('no room on the Mac: nothing is built, and it says why', view().notes.every(n => n.state === 'queued') && /memory/.test(view().room ?? ''), view().room);
+cap.setReadings(() => fine);
+await until(() => of(n1).state === 'needs_you');
+answerNeed(openNeeds(of(n1).task_id!)[0].id, { action: 'done' });
+check('answered while the batch still runs: that build goes on inside it', await until(() => of(n1).state === 'done') && view().status === 'running' && taskEvents(of(n1).task_id!).some(e => e.kind === 'resumed' && (e.data as any).auto), of(n1).state);
+batch.stopBatch(view().id); await ended();
+
+const w1 = add('demo', 'KIND-CLEAR weekly'), w2 = add('demo', 'KIND-LIMIT cut off');
+batch.addToBatch([w2]); await read(); batch.startBatch(view().id); await until(() => of(w2).state === 'waiting_on');
+db.prepare('update batches set limit_until = ? where id = ?').run(new Date(Date.now() + 3 * 86_400_000).toISOString(), view().id);
+check('a build the weekly limit cut off is reported as that, and goes on by itself when it resets', await ended(5000) && of(w2).state === 'cut_off' && getTask(of(w2).task_id!)!.auto_run === 1 && /1 cut off by your limit/.test(listNotices()[0].body), [of(w2).state, listNotices()[0]?.body]);
 batch.addToBatch([w1]); await read(); clearNotices();
 db.prepare('insert into usage_readings (at, source, window, utilization, resets_at) values (?, ?, ?, ?, ?)').run(now(), 'poll', 'seven_day', 100, new Date(Date.now() + 3 * 86_400_000).toISOString());
 batch.startBatch(view().id);
-check('the weekly limit is not a night\'s wait: the batch ends and says so', await ended(5000) && of(w1).state === 'not_started' && /weekly/.test(of(w1).why ?? ''), of(w1).why ?? '');
+check('the weekly limit is not waited for: the batch ends and says so', await ended(5000) && of(w1).state === 'not_started' && /weekly/.test(of(w1).why ?? ''), of(w1).why ?? '');
 }
 
 if (only === 'restart') {
 // ---- The restart ----
-const self = (p: string) => spawn('node_modules/.bin/tsx', ['scripts/batch-test.ts', root], { env: { ...process.env, PHASE: p }, stdio: ['ignore', 'pipe', 'inherit'], detached: p === 'crash' });
-const first = self('crash'); const up = await new Promise<boolean>(r => { first.stdout!.on('data', d => { if (/up/.test(String(d))) r(true); }); first.on('exit', () => r(false)); });
-try { process.kill(-first.pid!, 'SIGKILL'); } catch {}   // its own process group: that companion and its agents
-check('restart: killed with two builds at work', up);
-const second = self('after'); second.stdout!.on('data', d => { for (const l of String(d).split('\n').filter(x => /^(PASS|FAIL)/.test(x))) { console.log(l); count++; if (l.startsWith('FAIL')) failed++; } });
+const lines = (d: unknown) => { for (const l of String(d).split('\n').filter(x => /^(PASS|FAIL)/.test(x))) { console.log(l); count++; if (l.startsWith('FAIL')) failed++; } };
+const self = (p: string) => { const c = spawn('node_modules/.bin/tsx', ['scripts/batch-test.ts', root], { env: { ...process.env, PHASE: p }, stdio: ['ignore', 'pipe', 'inherit'], detached: p !== 'after' }); c.stdout!.on('data', lines); return c; };
+for (const p of ['ask', 'crash']) {
+  const c = self(p), up = await new Promise<boolean>(r => { c.stdout!.on('data', d => { if (/^up/m.test(String(d))) r(true); }); c.on('exit', () => r(false)); });
+  try { process.kill(-c.pid!, 'SIGKILL'); } catch {}   // its own process group: that companion and its agents
+  check(`restart: killed ${p === 'ask' ? 'while its questions wait' : 'with two builds at work'}`, up);
+}
+const second = self('after');
 check('restart: all of it', await new Promise<boolean>(r => second.on('exit', c => r(c === 0))));
 }
 finish();

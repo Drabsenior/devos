@@ -8,6 +8,7 @@ import 'busy.dart';
 import 'kept.dart';
 import 'memo.dart';
 import 'phone_notes.dart' show PhoneNotesScreen, WaitingLines, closeSheet, tellSent;
+import 'ideas_screen.dart' show projectLabel;
 import 'note_screen.dart' show replyStyle;
 import 'notices.dart' show NoticeBell, ShowsTask;
 
@@ -18,6 +19,7 @@ import 'scroll_down.dart';
 import 'run_status.dart';
 import 'session.dart' show showSessionSettings;
 import 'phone_run_screen.dart';
+import 'project_picker.dart' show ProjectButton, pickProject;
 import 'preview_screen.dart';
 import 'store.dart';
 import 'needs_card.dart';
@@ -181,6 +183,7 @@ const _reviewable = {'done', 'failed'};
 /// A task's state in words; an automatic run says so (its work still waits for your review).
 String statusLabel(Json t) {
   final s = t['status'] as String? ?? '';
+  if (t['moved_to'] != null) return 'Moved to ${projectLabel(t['moved_to'] as String)}';
   if (s == 'queued' && t['auto_run'] == 1) return 'Waits for an automatic run';
   final label = _statusLabels[s] ?? s;
   return t['auto_started_at'] != null && s != 'merged' && s != 'discarded' ? '$label · ran automatically' : label;
@@ -483,6 +486,61 @@ class _NewTaskSheetState extends State<NewTaskSheet> {
   }
 }
 
+/// A build that can go to another project: stopped, or not started yet.
+bool canMoveTask(Json t) => t['moved_to'] == null && const {'queued', 'interrupted', 'failed', 'needs_you'}.contains(t['status']);
+
+/// A build started in the wrong project (2026-12-27): pick the right one and it starts again there, with the same words.
+/// Returns its id there, or null when nothing moved.
+Future<String?> moveTask(BuildContext context, Store store, Json t) async {
+  final m = ScaffoldMessenger.of(context), id = t['id'] as String, from = t['project'] as String;
+  store.refreshProjects();   // one just opened to tasks
+  final to = await pickProject(context, store, current: from, only: {...store.projects, from});
+  if (to == null || !context.mounted) return null;
+  var inFolder = t['folder'] != null;   // where it worked before, unless changed here
+  if (t['status'] != 'queued') {
+    final worked = (store.log[id] ?? const []).any((e) => e['kind'] == 'tool');
+    final where = await _askMove(context, to: to, from: from, inFolder: inFolder, worked: worked);
+    if (where == null) return null;
+    inFolder = where;
+  }
+  try {
+    final r = await store.moveTask(id, to, inFolder: inFolder);
+    m.showSnackBar(SnackBar(content: Text(t['status'] == 'queued'
+        ? 'Moved to ${projectLabel(to)}. Still queued.'
+        : 'Started in ${projectLabel(to)}.${r.kept ? ' What it had changed in ${projectLabel(from)} is kept there, under Stopped.' : ''}')));
+    return r.id;
+  } catch (e) {
+    m.showSnackBar(SnackBar(content: Text(busyError(e))));
+    return null;
+  }
+}
+
+/// Where it starts in the new project. True: your folder; false: its own copy; null: cancelled.
+Future<bool?> _askMove(BuildContext context, {required String to, required String from, required bool inFolder, required bool worked}) {
+  final before = lastInFolder;
+  lastInFolder = inFolder;   // the choice shown; your usual one comes back after
+  return showDialog<bool>(
+    context: context,
+    builder: (context) => StatefulBuilder(
+      builder: (context, set) => AlertDialog(
+        title: Text('Move to ${projectLabel(to)}?'),
+        content: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('It starts again there from the beginning, with the same request.'
+                '${worked && inFolder ? ' Anything it already changed in your ${projectLabel(from)} folder stays as it is.' : ''}'),
+            const SizedBox(height: 16),
+            WhereChoice(onChanged: () => set(() {})),
+          ]),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(context, lastInFolder), child: const Text('Move and start')),
+        ],
+      ),
+    ),
+  ).whenComplete(() => lastInFolder = before);
+}
+
 class TaskScreen extends StatefulWidget {
   const TaskScreen({super.key, required this.store, required this.taskId});
   final Store store;
@@ -515,6 +573,13 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
     _scroll.dispose();
     _asksScroll.dispose();
     super.dispose();
+  }
+
+  Future<void> _move(Json t) async {
+    if (!canMoveTask(t)) return _toast(context, 'Stop it first, then you can move it to another project.');
+    final nav = Navigator.of(context);
+    final id = await moveTask(context, store, t);
+    if (id != null && id != taskId && mounted) nav.pushReplacement(MaterialPageRoute(builder: (_) => TaskScreen(store: store, taskId: id)));
   }
 
   /// New lines arrive at the bottom: follow them, unless the user has scrolled up to read.
@@ -558,10 +623,6 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
         return Scaffold(
           appBar: AppBar(
             bottom: answering ? null : chatBuildBar(context, store, onBuild: true, taskId: taskId),
-            title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(t?['project'] as String? ?? 'Task'),
-              Text(t == null ? '' : statusLabel(t), style: Theme.of(context).textTheme.bodySmall),
-            ]),
             actions: [
               if (t != null && t['worktree'] != null && !const ['merged', 'discarded', 'queued'].contains(t['status']))
                 BusyIconButton(
@@ -578,7 +639,18 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
               ConnectionChip(store: store),
             ],
           ),
-          body: Column(children: [
+          body: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            // The project on a line of its own: beside the bar's buttons it was cut to "digita…" (2026-12-27).
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                if (t != null && (canMoveTask(t) || const {'running', 'waiting_approval'}.contains(t['status'])))
+                  ProjectButton(label: t['project'] as String, style: Theme.of(context).textTheme.titleLarge, onTap: () => _move(t))
+                else
+                  Text(t?['project'] as String? ?? 'Task', maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.titleLarge),
+                if (t != null) Text(statusLabel(t), style: Theme.of(context).textTheme.bodySmall),
+              ]),
+            ),
             Visibility(
               visible: !answering,
               maintainState: true,
@@ -638,7 +710,7 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
                 ]),
               ),
             ),
-            if (t != null) Visibility(visible: !answering, maintainState: true, child: _TaskActions(store: store, task: t)),
+            if (t != null) Visibility(visible: !answering, maintainState: true, child: _TaskActions(store: store, task: t, onMove: () => _move(t))),
           ]),
         );
       },
@@ -1370,9 +1442,10 @@ extension on MacSheet {
 
 /// Stop, stuck, paused and follow-up controls for one task, plus Review changes.
 class _TaskActions extends StatefulWidget {
-  const _TaskActions({required this.store, required this.task});
+  const _TaskActions({required this.store, required this.task, this.onMove});
   final Store store;
   final Json task;
+  final Future<void> Function()? onMove;   // the build's own page goes on to the moved build
 
   @override
   State<_TaskActions> createState() => _TaskActionsState();
@@ -1612,7 +1685,14 @@ class _TaskActionsState extends State<_TaskActions> {
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: Wrap(spacing: 8, runSpacing: 4, children: [
-              if (_reviewable.contains(status) && t['branch'] != null)
+              if (canMoveTask(t))
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.drive_file_move_outlined),
+                  label: const Text('Change project'),
+                  onPressed: _busy ? null : () => _do(() async => widget.onMove != null ? await widget.onMove!() : await moveTask(context, widget.store, t)),
+                ),
+              // A moved build whose copy was kept: look at what it had changed, or discard it.
+              if ((_reviewable.contains(status) || (t['moved_to'] != null && status == 'interrupted')) && t['branch'] != null)
                 FilledButton.icon(
                   icon: const Icon(Icons.difference),
                   label: const Text('Review changes'),

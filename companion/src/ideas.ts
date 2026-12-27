@@ -204,6 +204,9 @@ export function updateIdea(id: string, b: { urgency?: unknown; status?: unknown;
   if (b.project !== undefined) {
     const p = String(b.project); f.project = allProjects().includes(p) ? p : addIdeaProject(p); f.project_by = 'you';
     if (f.project !== i.project) { f.refs = null; f.refs_at = null; (f as any).based_on = null; }   // its links are found again, in the new project
+    // Its stopped build ran in the old project: "Build" would go on there. Let go of it, so the next one starts in the new project.
+    const t = i.task_id && i.status === 'building' ? getTask(i.task_id) : undefined;
+    if (t && t.project !== f.project && ['interrupted', 'failed'].includes(t.status)) { f.status = 'idea'; f.task_id = null; }
   }
   if (b.title !== undefined) { const t = String(b.title).trim(); if (!t) throw new Error('empty title'); f.title = t.slice(0, 120); }
   if (b.text !== undefined) { const t = String(b.text).trim(); if (!t) throw new Error('empty note'); f.text = fits(t); f.due_seen = null; f.refs_at = null; }

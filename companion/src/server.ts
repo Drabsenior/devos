@@ -28,6 +28,7 @@ import { startLive, addPcm, endLive } from './voicelive.ts';
 import { usageStatus, poll as pollUsage, setNotifySettings } from './usage.ts';
 import { answer, approvalView } from './asks.ts';
 import { listNeeds, answerNeed } from './needs.ts';
+import { moveTask } from './movetask.ts';
 import { addThought, editThought, act, route, listInbox, routerStats, projectsWithDescriptions, projectsToPick, setProjectDescription, releaseHeld } from './inbox.ts';
 import { clientId, once, receipt } from './receipts.ts';
 import { eventsSince, lastEventId, subscribe, taskEvents, emit } from './events.ts';
@@ -403,6 +404,8 @@ export function makeServer(token: string) {
         if (req.method === 'GET') return send(res, 200, await leaveCheck());
         if (req.method === 'POST') return send(res, 200, await approveLeave(await body(req)));
       }
+      const mv = url.pathname.match(/^\/api\/tasks\/([0-9a-f]+)\/move$/);   // started in the wrong project
+      if (mv && req.method === 'POST') { const b = await body(req); return send(res, 200, await moveTask(mv[1], String(b.project ?? ''), b.where ? String(b.where) : undefined)); }
       const tm = url.pathname.match(/^\/api\/tasks\/([0-9a-f]+)\/(changes|merge|discard|resume|stop|keep-waiting|start|autorun)$/);
       if (tm && req.method === 'GET' && tm[2] === 'changes') return send(res, 200, changes(tm[1]));
       if (tm && req.method === 'POST' && tm[2] === 'merge') return send(res, 200, { task: await merge(tm[1]) });

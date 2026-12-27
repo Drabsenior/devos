@@ -41,6 +41,7 @@ function changedNothing(t: Task): boolean {
 
 function buildStands(t: Task): Stand {
   const on = day(t.updated_at);
+  if (t.moved_to) return { state: 'dropped', says: `Started in the wrong project, stopped, and moved to ${t.moved_to} (${on}): its build is there` };
   switch (t.status) {
     case 'queued': return { state: 'not_started', says: 'Queued to be built: not started yet' };
     case 'running': case 'waiting_approval': return { state: 'in_progress', says: 'Being worked on right now: not finished' };

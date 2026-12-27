@@ -665,6 +665,16 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  /// Move a stopped or queued build to the project it belongs to. A stopped one starts again there (`inFolder`: in your
+  /// own checkout). Returns the build in the new project, and whether the old copy was kept because it has work in it.
+  Future<({String id, bool kept})> moveTask(String taskId, String project, {required bool inFolder}) async {
+    final j = await _post('/api/tasks/$taskId/move', {'project': project, 'where': inFolder ? 'folder' : 'copy'});
+    final task = j['task'] as Json;
+    tasks[task['id'] as String] = task;
+    notifyListeners();
+    return (id: task['id'] as String, kept: j['kept'] == true);
+  }
+
   DateTime? _moveTried;
 
   /// Built-in Tailscale (ADR 0014): the Mac says where its own Tailscale machine is. Move there once it answers,

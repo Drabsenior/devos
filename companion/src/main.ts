@@ -22,6 +22,7 @@ import { startPrompts } from './prompts.ts';
 import { startThreads } from './threads.ts';
 import { startPlans } from './plans.ts';
 import { startDue } from './due.ts';
+import { startChecker } from './checker.ts';
 import { startLive } from './live.ts';
 import { startPreview, stopAllDev } from './preview.ts';
 import { killRun, restoreRun } from './phonerun.ts';
@@ -46,6 +47,7 @@ startPlans();     // finds plans in notes and suggests merging a project's parts
 startDue();       // due and overdue across threads, notes and CRM activities; pushes the day before and the day of
 startRefs();      // what each note refers to: files, memory notes, threads (refs.ts)
 startIngest();
+startChecker();   // looks in the code whether open items are already done (ADR 0027)
 startSessions();
 startLive();
 startPreview();

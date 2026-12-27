@@ -38,6 +38,7 @@ import { listIdeas, createIdea, updateIdea, ideaToTask, placeIdea, addIdeaProjec
 import { addToBatch, batchView, noteAction, startBatch, stopBatch } from './batch.ts';
 import { listPlans, scanPlans, mergePlan, dismissPlan, unmergePlan } from './plans.ts';
 import { dueView, answerDue } from './due.ts';
+import { answerCheck, checksView } from './checker.ts';
 import { openTerminal, listTerminals, closeTerminal, screenText, attachViewer } from './terminal.ts';
 import { readFileSync, createReadStream } from 'node:fs';
 
@@ -155,6 +156,10 @@ export function makeServer(token: string) {
       if (req.method === 'GET' && url.pathname === '/api/due') return send(res, 200, dueView());
       const du = url.pathname.match(/^\/api\/due\/(thread|note|activity)\/([^/]{4,90})$/);
       if (du && req.method === 'POST') { const b = await body(req); return send(res, 200, answerDue(du[1], decodeURIComponent(du[2]), String(b.answer ?? ''), b.date)); }
+      // What DevOS found out itself: closed because the code shows it done (undo), and the steps only they can do.
+      if (req.method === 'GET' && url.pathname === '/api/checks') return send(res, 200, checksView());
+      const ck = url.pathname.match(/^\/api\/checks\/(thread|note|activity)\/([^/]{4,90})$/);
+      if (ck && req.method === 'POST') { const b = await body(req); return send(res, 200, answerCheck(ck[1], decodeURIComponent(ck[2]), String(b.answer ?? ''), b.way)); }
       if (req.method === 'POST' && url.pathname === '/api/plans/scan') { await scanPlans(true); return send(res, 200, listPlans()); }
       const plm = url.pathname.match(/^\/api\/plans\/([0-9a-f]{8})\/(merge|dismiss)$/);
       if (plm && req.method === 'POST') return send(res, 200, plm[2] === 'merge' ? await mergePlan(plm[1], (await body(req)).ids) : dismissPlan(plm[1]));

@@ -12,6 +12,7 @@ import 'prompts_screen.dart' show ago;
 import 'screens.dart' show HomeButton, TaskScreen;
 import 'due_screen.dart' show DueEditor, dueDay, daysUntil;
 import 'project_picker.dart';
+import 'checked.dart' show CheckCard, CheckLine, StepCard, checkLine, checkOf;
 import 'store.dart';
 
 const _status = {
@@ -56,7 +57,7 @@ class ThreadRow extends StatelessWidget {
             ? CircleAvatar(radius: 14, child: Text('$number', style: const TextStyle(fontSize: 13)))
             : Icon(building ? Icons.build_circle_outlined : threadIcon(t), color: done ? Colors.green : theme.colorScheme.primary),
         title: Text('${t['title']}', maxLines: 2, overflow: TextOverflow.ellipsis),
-        subtitle: Text(
+        subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(
           [
             [
               if (showProject) projectLabel(t['project']),
@@ -64,12 +65,13 @@ class ThreadRow extends StatelessWidget {
               if (!done && t['due_at'] != null) '${daysUntil(t['due_at'] as String) < 0 ? 'late, ' : ''}due ${dueDay(t['due_at'] as String?)}${t['due_sure'] == true ? '' : '?'}',
               ago((done ? t['done_at'] : t['last_at']) as String?),
             ].join(' · '),
-            if (what.isNotEmpty) what,
+            // What the check found left replaces what the session said was left.
+            if (what.isNotEmpty && checkOf(t)?['state'] != 'partly') what,
           ].join('\n'),
           maxLines: 3,
           overflow: TextOverflow.ellipsis,
-        ),
-        isThreeLine: what.isNotEmpty,
+        ), CheckLine(t)]),
+        isThreeLine: what.isNotEmpty || checkLine(t) != null,
         onTap: () => showThread(context, store, t),
       ),
     );
@@ -218,7 +220,18 @@ class _ThreadSheetState extends State<_ThreadSheet> {
             style: theme.textTheme.bodySmall,
           ),
           if (status != 'done' && status != 'dropped') DueEditor(store: widget.store, source: 'thread', id: t['id'] as String, fallback: t),
-          if (t['ask'] != null) ...[
+          ListenableBuilder(
+            listenable: widget.store,
+            builder: (_, _) => CheckCard(
+              store: widget.store,
+              kind: 'thread',
+              item: widget.store.threads.where((x) => x['id'] == t['id']).firstOrNull ?? t,
+              onDone: () {
+                if (mounted) Navigator.pop(context);
+              },
+            ),
+          ),
+          if (t['ask'] != null && checkOf(t)?['ask'] == null) ...[
             const SizedBox(height: 12),
             QuestionCard(store: widget.store, thread: t, showThread: false, onAnswered: () {
               if (mounted) Navigator.pop(context);
@@ -582,6 +595,12 @@ class _QuestionCardState extends State<QuestionCard> {
           onTap: () => showThread(context, widget.store, t),
         ),
       );
+    }
+    if (t['ask'] == null) return const SizedBox.shrink();   // settled meanwhile
+    // The code is done and a step is left for them: that step, with the ways to test it.
+    if (checkOf(t)?['ask'] != null) {
+      return StepCard(store: widget.store, kind: 'thread', id: t['id'] as String, check: checkOf(t)!, about: widget.showThread ? about.data : null,
+          onOpen: widget.showThread ? () => showThread(context, widget.store, t) : null, onDone: widget.onAnswered);
     }
     return Card(
       margin: const EdgeInsets.only(bottom: 8),

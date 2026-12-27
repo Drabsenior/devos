@@ -16,6 +16,7 @@ import 'threads_screen.dart' show showThread;
 import 'project_picker.dart';
 import 'scroll_down.dart';
 import 'start_where.dart' show askWhere;
+import 'checked.dart' show CheckCard;
 import 'run_status.dart' show ClaudeChip, StopControl;
 
 /// Open a note: its words, its reminder, where it stands, and its conversation with Claude.
@@ -403,6 +404,7 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
           padding: const EdgeInsets.only(top: 6),
           child: Align(alignment: Alignment.centerLeft, child: KindChip(kind: kind)),
         ),
+      CheckCard(store: store, kind: 'note', item: idea),
       if (open) ...[
         const SizedBox(height: 8),
         PriorityChips(store: store, idea: idea),

@@ -16,6 +16,7 @@ import { startTask, resume } from './agent.ts';
 import { setAutoRun } from './autorun.ts';
 import { notify } from './push.ts';
 import { cutcrm } from './sources/cutcrm.ts';
+import { standing } from './checks.ts';
 
 /** One piece of work as the other system has it. */
 export type Item = { externalId: string; title: string; description: string; type: string | null; contact: string | null;
@@ -63,7 +64,7 @@ const getRow = (id: string) => db.prepare('select * from activities where id = ?
 /** For the phone: the assessment parsed, the task's status alongside. */
 export function view(a: Activity) {
   const t = a.task_id ? getTask(a.task_id) : undefined;
-  return { ...a, assessment: a.assessment ? JSON.parse(a.assessment) : null, task_status: t?.status ?? null, source_name: getSource(a.source)?.name ?? a.source };
+  return { ...a, assessment: a.assessment ? JSON.parse(a.assessment) : null, task_status: t?.status ?? null, source_name: getSource(a.source)?.name ?? a.source, check: standing('activity', a) };
 }
 export const getActivity = (id: string) => { const a = getRow(id); return a ? view(a) : undefined; };
 export const listActivities = (project?: string) => (db.prepare(`select * from activities ${project ? 'where project = ?' : ''}

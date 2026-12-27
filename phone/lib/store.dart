@@ -82,6 +82,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Json? brief;                           // this morning's brief: its chat and today's picks (null before it's written)
   Json? threadsReading;                  // how many sessions the Mac has read for threads
   Json? due;                             // due and overdue across threads, notes and CRM activities (items, counts)
+  Json? checks;                          // what DevOS found out itself: closed as done, your steps, waiting for review (checked.dart)
   Timer? _dueTimer;
   List<Json> planMerges = const [];      // notes DevOS thinks are one plan, waiting for you to merge them or keep them apart
   bool plansScanning = false;
@@ -384,7 +385,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _hydrate() async {
     await Future.wait([
       refreshNotices(), refreshUsage(), refreshIdeas(), refreshInbox(), refreshAutorun(), refreshPrompts(), refreshChats(),
-      refreshThreads(), refreshPlans(), refreshDue(), refreshLive(), refreshTasks(), refreshActivities(), refreshMac(), refreshClaude(), refreshFlutterProjects(), refreshBatch(),
+      refreshThreads(), refreshPlans(), refreshDue(), refreshChecks(), refreshLive(), refreshTasks(), refreshActivities(), refreshMac(), refreshClaude(), refreshFlutterProjects(), refreshBatch(),
     ].map((f) => f.catchError((_) {})));
     synced = true;
     notifyListeners();
@@ -538,6 +539,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
         _dueSoon();
       case 'due':
         _dueSoon();
+      case 'checks':
+        _checksSoon();
       case 'projects':
         refreshProjects();
       case 'threads':
@@ -1238,6 +1241,27 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   void _dueSoon() {
     _dueTimer?.cancel();
     _dueTimer = Timer(const Duration(milliseconds: 800), () => refreshDue().catchError((_) {}));
+  }
+
+  Timer? _checksTimer;
+  void _checksSoon() {
+    _checksTimer?.cancel();
+    _checksTimer = Timer(const Duration(milliseconds: 800), () => refreshChecks().catchError((_) {}));
+  }
+
+  Future<void> refreshChecks() async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/checks'), headers: _headers).timeout(const Duration(seconds: 15));
+    if (r.statusCode != 200) return;
+    checks = jsonDecode(r.body) as Json;
+    notifyListeners();
+  }
+
+  /// 'undo' (put back what DevOS closed), 'yes' / 'no' (a step only you can do), 'way' with [way] (how to test it), or
+  /// 'again' (look again). [kind]: thread, note or activity.
+  Future<void> checkAct(String kind, String id, String answer, {int? way}) async {
+    checks = await _post('/api/checks/$kind/${Uri.encodeComponent(id)}', {'answer': answer, 'way': ?way});
+    notifyListeners();
+    await (kind == 'thread' ? refreshThreads() : kind == 'note' ? refreshIdeas() : refreshActivities()).catchError((_) {});
   }
 
   Future<void> refreshDue() async {

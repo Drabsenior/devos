@@ -23,6 +23,7 @@ import 'threads_screen.dart';
 import 'live_screen.dart';
 import 'activities_screen.dart';
 import 'due_screen.dart' show DueCard, DueScreen;
+import 'checked.dart' show ChecksCard, ChecksScreen;
 import 'jobs_screen.dart';
 
 /// The dashboard: status tiles (connection, Mac, session, week, tasks, automatic runs), then only what's due.
@@ -266,7 +267,7 @@ class HomeScreen extends StatelessWidget {
             );
       final today = <Widget>[
             // Today: your own list for today (notes you marked), this morning's brief and its picks, then every thread.
-            if (store.threads.isNotEmpty || store.brief != null || todayNotes.isNotEmpty || (store.due?['items'] as List? ?? const []).isNotEmpty) ...[
+            if (store.threads.isNotEmpty || store.brief != null || todayNotes.isNotEmpty || (store.due?['items'] as List? ?? const []).isNotEmpty || (store.checks?['steps'] as List? ?? const []).isNotEmpty) ...[
               const SizedBox(height: 24),
               Row(children: [
                 Text('Today', style: theme.textTheme.titleLarge),
@@ -279,6 +280,7 @@ class HomeScreen extends StatelessWidget {
               ]),
               const SizedBox(height: 4),
               DueCard(store: store),
+              ChecksCard(store: store),
               if (todayNotes.isNotEmpty)
                 Card(
                   child: Padding(
@@ -392,7 +394,7 @@ class HomeScreen extends StatelessWidget {
     final running = allRunning.take(3).toList();
     // Builds stopped in the last day stay in sight (asked 2026-12-25); older ones are in Jobs, Stopped.
     final stopped = _justStopped(store);
-    final allTalks = store.ideas.values.where((i) => i['chat_id'] != null && within(i['touched_at'], const Duration(days: 1))).toList()
+    final allTalks = store.ideas.values.where((i) => i['chat_id'] != null && i['status'] != 'done' && within(i['touched_at'], const Duration(days: 1))).toList()
       ..sort((a, b) => '${b['touched_at']}'.compareTo('${a['touched_at']}'));
     final talks = allTalks.take(2).toList();
     // Claude Code sessions open on the Mac right now; a project already shown by one isn't repeated as "used recently".
@@ -480,7 +482,7 @@ class HomeScreen extends StatelessWidget {
 
     final stoppedInActive = _justStopped(store).map((t) => t['id']).toSet();
     // Active shows the two conversations touched most recently in the last day.
-    final talksInActive = (store.ideas.values.where((i) => i['chat_id'] != null && today(i['touched_at'])).toList()
+    final talksInActive = (store.ideas.values.where((i) => i['chat_id'] != null && i['status'] != 'done' && today(i['touched_at'])).toList()
           ..sort((a, b) => '${b['touched_at']}'.compareTo('${a['touched_at']}')))
         .take(2)
         .map((i) => i['id'])
@@ -512,7 +514,7 @@ class HomeScreen extends StatelessWidget {
               '${projectLabel(a['project'])} · ${activityState(a)} · ${ago((a['investigated_at'] ?? a['updated_at']) as String?)}',
               () => go(ActivityScreen(store: store, id: a['id'] as String)))
         ),
-      for (final i in store.ideas.values.where((i) => i['chat_id'] != null && !talksInActive.contains(i['id'])))
+      for (final i in store.ideas.values.where((i) => i['chat_id'] != null && i['status'] != 'done' && !talksInActive.contains(i['id'])))
         (
           '${i['touched_at']}',
           row(Icons.forum_outlined, '${i['title']}', '${projectLabel(i['project'])} · conversation · ${ago(i['touched_at'] as String?)}',
@@ -888,6 +890,13 @@ class AppMenu extends StatelessWidget {
           () => go(ActivitiesScreen(store: store)),
           // Built and waiting for your review and merge.
           badge: store.activities.values.where((a) => a['status'] == 'built').length,
+        ),
+        item(
+          Icons.verified_outlined,
+          'Checked by DevOS',
+          'What it closed as done, and your steps',
+          () => go(ChecksScreen(store: store)),
+          badge: (store.checks?['steps'] as List?)?.length ?? 0,
         ),
         item(
           Icons.account_tree_outlined,

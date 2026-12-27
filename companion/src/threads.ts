@@ -28,7 +28,8 @@ import { recordsRule } from './knowledge.ts';
 import { gitState, projectFor } from './sessions.ts';
 import { GENERAL, outOfQuiet, hasCode, allProjects, dueDate } from './ideas.ts';
 import { startTask } from './agent.ts';
-import { dueLines } from './due.ts';
+import { dueItems, dueLines } from './due.ts';
+import { askable, askNow, getCheck, keyOf, saveCheck, settle, standing } from './checks.ts';
 
 const ROOT = process.env.DEVOS_CLAUDE_PROJECTS ?? `${homedir()}/.claude/projects`;
 const HOME = homedir();
@@ -70,8 +71,14 @@ export type Thread = { id: string; project: string; cwd: string | null; title: s
   due_at: string | null; due_text: string | null; due_by: string | null; due_ok: string | null; due_set_at: string | null; due_seen: string | null;
   moved_from: string | null };
 
-/** The question to put to the developer now, if any. */
-const asking = (t: Thread) => (t.status === 'open' || t.status === 'later') && !!t.ask && (!t.ask_after || t.ask_after <= now()) ? t.ask : null;
+/** The question to put to the developer now, if any. Never whether code is done: DevOS looks (checks.ts, asked 2026-12-27),
+ *  and once it has, asks only about a step they do by hand. */
+const asking = (t: Thread): string | null => {
+  if (t.status !== 'open' && t.status !== 'later') return null;
+  const c = standing('thread', t);
+  if (c && ['building', 'review', 'partly', 'open', 'done', 'step'].includes(c.state)) return c.ask;
+  return !!t.ask && (!t.ask_after || t.ask_after <= now()) && askable(t) ? t.ask : null;
+};
 
 const newId = () => randomBytes(4).toString('hex');
 const short = (p: string) => (p.startsWith(HOME) ? `~${p.slice(HOME.length)}` : p);
@@ -145,8 +152,9 @@ deploy) count when they were named as still to do. Personal things (errands, car
 Don't assume what happened outside the session. When only the developer can know whether the next step happened (they
 may have done it since: published, deployed, uploaded, replied to someone, set something in a console, tested on a
 phone, decided), give a short yes/no question in "ask" that settles it, worded so that "yes" means the thread is finished
-(e.g. "Did you publish the region fix on Play?"). "ask" is "" when the session or the code shows where it stands, or the
-thread is done or dropped.
+(e.g. "Did you publish the region fix on Play?"). Never ask whether code is written, finished, committed, pushed or merged:
+DevOS checks the code and git itself. "ask" is "" when the session or the code shows where it stands, or the thread is done
+or dropped.
 When a date was named by which it must be done (a deadline, a closing date, "by Friday", "before the 15th"), give it in
 "due" as YYYY-MM-DD, worked out from the date of the turn it was said in, and what's due then in "due_what". Words like
 urgent, asap, today or soon are not deadlines. Otherwise both "".
@@ -211,7 +219,8 @@ export function applyReading(o: { project: string; cwd: string; sessionId: strin
     const ex = r.match && ids.has(r.match) ? get(r.match) : undefined;
     if (ex) {
       // The developer's own word (on the phone or in the brief) stands until the work moves again after it.
-      const theirs = ex.set_by === 'you' && !!ex.set_at && ex.set_at >= last;
+      // So does what DevOS closed because the code shows it done (checker.ts).
+      const theirs = ['you', 'check'].includes(ex.set_by) && !!ex.set_at && ex.set_at >= last;
       const st = theirs ? ex.status : status;
       const sessions = [...new Set([...JSON.parse(ex.sessions) as string[], o.sessionId])];
       const ask = theirs ? ex.ask : st === 'open' || st === 'later' ? String(r.ask ?? '').slice(0, 200) : '';
@@ -219,7 +228,7 @@ export function applyReading(o: { project: string; cwd: string; sessionId: strin
         set_by = ?, cwd = coalesce(cwd, ?) where id = ?`).run(ask, ask === ex.ask ? ex.ask_after : null, st, String(r.done || ex.done_text).slice(0, 600),
         String(theirs ? ex.left_text : r.left ?? '').slice(0, 600), String(theirs ? ex.next_step : r.next ?? '').slice(0, 200),
         last > ex.last_at ? last : ex.last_at, st === 'done' ? (ex.status === 'done' && ex.done_at ? ex.done_at : last) : null,
-        JSON.stringify(sessions), theirs ? 'you' : 'reader', o.cwd, ex.id);
+        JSON.stringify(sessions), theirs ? ex.set_by : 'reader', o.cwd, ex.id);
       // A date named now replaces the reader's earlier one; their own (set or "no deadline") stands until the work moves after it.
       const due = dueDate(r.due);
       if (due && !(ex.due_by === 'you' && !!ex.due_set_at && ex.due_set_at >= last) && due !== ex.due_at)
@@ -327,7 +336,7 @@ export function threadView(t: Thread, code: (p: string) => boolean = hasCode) {
   return { id: t.id, project: t.project, folder: t.cwd ? short(t.cwd) : null, title: t.title, status: t.status, done: t.done_text, left: t.left_text,
     next: t.next_step, kind: t.kind, first_at: t.first_at, last_at: t.last_at, done_at: t.done_at, set_by: t.set_by, task_id: t.task_id,
     session_id: sessions[sessions.length - 1] ?? null, sessions: sessions.length, has_code: code(t.project), stale: isStale(t),
-    ask: asking(t), answer: t.answer, answered_at: t.answered_at,
+    ask: asking(t), check: standing('thread', t), answer: t.answer, answered_at: t.answered_at,
     due_at: t.due_at, due_text: t.due_text, due_sure: !!t.due_at && (t.due_by === 'you' || t.due_ok === 'yes'),
     resume: t.cwd && sessions.length ? `cd ${short(t.cwd)} && claude --resume ${sessions[sessions.length - 1]}` : null };
 }
@@ -389,7 +398,8 @@ export function addThread(project: string, title: string, left: string, status: 
 const ANSWER = `A developer answered a question about one of their threads (a piece of work from their Claude Code sessions),
 in their own words, maybe by voice. Update the thread from what they said: status (done = finished; open = still to do;
 later = they put it off; dropped = not doing it), what's done, what's left, the next step, and "ask": a new yes/no
-question only if their answer leaves a step that only they can confirm later ("yes" = finished), else "". Use only what
+question only if their answer leaves a step that only they can confirm later ("yes" = finished; never whether code is done: DevOS
+checks that itself), else "". Use only what
 they said and what the thread already says.`;
 const answerSchema = { type: 'object', additionalProperties: false, required: ['status', 'done', 'left', 'next', 'ask'], properties: {
   status: { type: 'string', enum: [...STATUSES] }, done: { type: 'string' }, left: { type: 'string' }, next: { type: 'string' }, ask: { type: 'string' } } };
@@ -397,13 +407,14 @@ const answerSchema = { type: 'object', additionalProperties: false, required: ['
 /** yes: it's finished. no: not yet (asked again in 3 days). other: their own words, read by Haiku to update the thread. */
 export async function answerThread(id: string, answer: string, text = '') {
   const t = get(id); if (!t) throw new Error('no such thread');
-  const q = t.ask || 'Where does this stand?', at = now();
+  const q = asking(t) || t.ask || 'Where does this stand?', at = now(), step = getCheck(keyOf('thread', id));
   if (answer === 'yes') {
     setThread(id, 'done', `You said yes to "${q}"`);
     db.prepare("update threads set ask = '', answer = 'yes', answered_at = ? where id = ?").run(at, id);
   } else if (answer === 'no') {
     db.prepare(`update threads set ask_after = ?, answer = 'no', answered_at = ?, set_by = 'you', set_at = ? where id = ?`)
       .run(new Date(outOfQuiet(Date.now() + 3 * DAY)).toISOString(), at, at, id);
+    if (askNow(step)) saveCheck(step!.key, { ask_after: new Date(outOfQuiet(Date.now() + 3 * DAY)).toISOString() });
   } else if (answer === 'other') {
     if (!text.trim()) throw new Error('say what happened');
     const { out } = await haiku(ANSWER, [`Thread: ${t.title} (${label(t.project)}, ${t.status})`, `Done so far: ${t.done_text || '-'}`, `Left: ${t.left_text || '-'}`,
@@ -422,7 +433,8 @@ const ASKS = `For each of a developer's open threads (pieces of work from their 
 developer can know if its next step happened since (they may have done it outside the session: published, deployed,
 uploaded, replied to someone, set something in a console, tested on a phone, decided). If so, write a short yes/no
 question that settles it, worded so "yes" means the thread is finished (e.g. "Did you publish the region fix on Play?").
-Otherwise "" (the code or a later session will show it, or it's plainly still to do).`;
+Otherwise "" (the code or a later session will show it, or it's plainly still to do). Never ask whether code is written,
+finished, committed, pushed or merged: DevOS checks the code and git itself.`;
 const asksSchema = { type: 'object', additionalProperties: false, required: ['asks'], properties: { asks: { type: 'array', items: {
   type: 'object', additionalProperties: false, required: ['id', 'ask'], properties: { id: { type: 'string' }, ask: { type: 'string' } } } } } };
 
@@ -468,8 +480,8 @@ export function todaysBrief() {
     // Its questions, answered or not (the brief shows what you answered); then any others still waiting, up to 8 in all.
     questions: (() => {
       const mine = (JSON.parse(b.questions || '[]') as string[]).map(get).filter((t): t is Thread => !!t && (!!asking(t) || !!t.answered_at));
-      const more = (db.prepare(`select * from threads where status in ('open', 'later') and ask != '' and ask is not null and (ask_after is null or ask_after <= ?)
-        and ${OPEN} order by last_at desc limit 20`).all(now(), now()) as Thread[]).filter(t => !mine.some(m => m.id === t.id) && !isStale(t));
+      const more = (db.prepare(`select * from threads where status in ('open', 'later') and ${OPEN} order by last_at desc limit 200`).all(now()) as Thread[])
+        .filter(t => !mine.some(m => m.id === t.id) && !isStale(t) && !!asking(t));
       return [...mine, ...more].slice(0, 8).map(t => threadView(t));
     })() };
 }
@@ -495,10 +507,14 @@ export function briefContext(sinceIso: string) {
   const merged = db.prepare(`select project, substr(prompt, 1, 120) p from tasks where status = 'merged' and updated_at > ? limit 10`).all(sinceIso) as any[];
   let crm: { status: string; n: number }[] = [];   // the CRM's table exists once ingest.ts has loaded
   try { crm = db.prepare(`select status, count(*) n from activities where status not in ('done') group by status`).all() as typeof crm; } catch {}
-  const line = (t: Thread) => `[${t.id}] ${label(t.project)} · ${t.title} (${t.status}${isStale(t) ? ', untouched 2+ weeks' : ''}${t.set_by === 'you' ? ', set by them' : ''}; started ${t.first_at.slice(0, 10)}, last touched ${ago(t.last_at)})${t.left_text ? ` — left: ${clip(t.left_text, 200)}` : ''}${t.next_step ? ` — next: ${clip(t.next_step, 120)}` : ''}${t.task_id ? ` — a DevOS build was started (task ${t.task_id})` : ''}${asking(t) ? ` — UNCONFIRMED, may be done already; ask: "${asking(t)}"` : ''}${t.answer && t.answered_at && Date.now() - Date.parse(t.answered_at) < 7 * DAY ? ` — they answered ${ago(t.answered_at)}: "${clip(t.answer, 120)}"` : ''}`;
+  // What DevOS found by looking in the code itself: closed since, and what it says about the open ones.
+  const closedHere = closedByCheck(sinceIso);
+  const found = (t: Thread) => { const c = standing('thread', t); return c?.line && c.state !== 'waiting' ? ` — DevOS checked the code: ${c.line}` : ''; };
+  const line = (t: Thread) => `[${t.id}] ${label(t.project)} · ${t.title} (${t.status}${isStale(t) ? ', untouched 2+ weeks' : ''}${t.set_by === 'you' ? ', set by them' : ''}; started ${t.first_at.slice(0, 10)}, last touched ${ago(t.last_at)})${t.left_text ? ` — left: ${clip(t.left_text, 200)}` : ''}${t.next_step ? ` — next: ${clip(t.next_step, 120)}` : ''}${t.task_id ? ` — a DevOS build was started (task ${t.task_id})` : ''}${found(t)}${asking(t) ? ` — UNCONFIRMED, may be done already; ask: "${asking(t)}"` : ''}${t.answer && t.answered_at && Date.now() - Date.parse(t.answered_at) < 7 * DAY ? ` — they answered ${ago(t.answered_at)}: "${clip(t.answer, 120)}"` : ''}`;
   return [
     `Finished since ${sinceIso.slice(0, 16).replace('T', ' ')} (newest first):`, ...(done.length ? done.map(t => `- ${label(t.project)} · ${t.title}: ${ends(t.done_text, 70, 160)}`) : ['(nothing recorded)']),   // the end holds what they said last
-    ...(merged.length ? ['Builds from the phone merged in that time:', ...merged.map(m => `- ${m.project}: ${clip(m.p, 120)}`)] : []), '',
+    ...(merged.length ? ['Builds from the phone merged in that time:', ...merged.map(m => `- ${m.project}: ${clip(m.p, 120)}`)] : []),
+    ...(closedHere.length ? [`Closed by DevOS itself in that time, because the code shows them done (${closedHere.length}; each can be put back on the phone):`, ...closedHere.slice(0, 20)] : []), '',
     `Open threads (${open.length}, most recently touched first):`, ...open.map(t => `- ${line(t)}`), '',
     `Open but untouched 2+ weeks (${stale.length} in all; they can keep or drop these):`,
     ...stale.slice(0, 150).map(t => `- [${t.id}] ${label(t.project)} · ${t.title} (started ${t.first_at.slice(0, 10)}, last touched ${ago(t.last_at)})`), '',
@@ -512,6 +528,13 @@ export function briefContext(sinceIso: string) {
     `Phone builds waiting for them: ${builds.length ? '' : '(none)'}`, ...builds.map(b => `- ${b.project} (${b.status}): ${clip(b.p, 120)}`), '',
     `Client activities from their CRM not done: ${crm.map(c => `${c.n} ${c.status}`).join(', ') || 'none'} (they have their own page)`,
   ].join('\n');
+}
+
+/** Notes, reminders, activities and threads DevOS closed itself since then, a line each. */
+function closedByCheck(sinceIso: string): string[] {
+  const one = (sql: string) => { try { return db.prepare(sql).all(sinceIso) as { project: string; title: string; says: string }[]; } catch { return []; } };   // no such table yet
+  return [['threads', 'thread'], ['ideas', 'note'], ['activities', 'activity']].flatMap(([table, kind]) => one(`select t.project, t.title, c.says from checks c join ${table} t on c.key = '${kind}:' || t.id where c.closed_at > ? order by c.closed_at desc`))
+    .map(r => `- ${label(r.project)} · ${r.title}: ${clip(r.says, 140)}`);
 }
 
 const ROLE = `You are the developer's chief of staff. They're a solo developer juggling many projects (live products with real
@@ -534,6 +557,11 @@ and the next step. Choose in this order: what live users or money feel now (prod
 loss); then work that's nearly shipped (built but not committed, merged or deployed); then deadlines and people waiting
 on them. Prefer work they can actually move today.
 
+DevOS checks the code and git itself, and what it found is beside each item. Never ask them whether code is done, committed
+or merged, and don't pick something only to have them check it. "Built, waiting for your review" is a review to do, not work
+to start; "Partly done" means only what's named is left. When DevOS closed things itself, say how many in one line under
+**Yesterday** (they can put any back on the phone).
+
 Don't assume what happened outside their sessions. A thread marked UNCONFIRMED may be done already (they published,
 deployed or replied without telling you): don't pick it as if it weren't. Put the ones that matter today in "questions"
 (up to 5, most important first): the phone shows each as a yes/no question right under your brief. Say in one line,
@@ -545,7 +573,7 @@ of the picks: when it came up and what they said.
 If there are threads under "untouched 2+ weeks", give their number (as stated there) in one line: they can tell you here which to
 keep and which to drop, or review them on the Threads page.
 
-End with one short question (which to start, or whether something is already done).
+End with one short question (which to start; never whether some code is already done).
 
 At most 230 words in all. Don't list everything: the full list is one tap away. Never invent: use only what's below.`;
 const briefSchema = { type: 'object', additionalProperties: false, required: ['text', 'picks', 'forgotten', 'questions'], properties: {
@@ -561,6 +589,9 @@ export async function makeBrief(force = false, nowMs = Date.now()) {
   if (had && !force) return todaysBrief();
   const prev = db.prepare('select at from briefs where day < ? and chat_id != \'\' order by day desc limit 1').get(day) as { at: string } | undefined;
   const since = prev?.at && nowMs - Date.parse(prev.at) < 3 * DAY ? prev.at : new Date(nowMs - 1.5 * DAY).toISOString();
+  // What's due, on today's list or carries a question is looked at first, so the brief isn't about finished things.
+  await settle([...dueItems(nowMs).filter(i => i.days >= 0 && i.days <= 3).map(i => keyOf(i.source, i.id)), ...(db.prepare("select id from ideas where priority = 'today' and status in ('idea', 'building', 'built')").all() as { id: string }[]).map(i => keyOf('note', i.id))], 6 * 60_000);
+  if (!force && db.prepare('select 1 from briefs where day = ?').get(day)) return todaysBrief();   // written meanwhile
   const openCount = (db.prepare(`select count(*) n from threads where status in ('open', 'later')`).get() as { n: number }).n;
   if (!openCount) { db.prepare("insert or replace into briefs (day, chat_id, picks, forgotten, at) values (?, '', '[]', null, ?)").run(day, now()); return null; }
   const ctx = briefContext(since);
@@ -606,8 +637,9 @@ voice, so a message may ramble or have a misheard word: work out what they mean.
 
 You can act on their list with your tools, when they say so:
 - update_thread: they finished something ("I did the prune" → done, "I already published it" → done), want it later, drop
-  it, or want it open again. Add what they said as a note when it adds something. When you're not sure where something
-  stands, ask them rather than assume.
+  it, or want it open again. Add what they said as a note when it adds something. Where code stands is DevOS's to check, not
+  theirs to tell you: use what it found (beside each item) and never ask whether code is done. Ask only about what the code
+  can't show: a step they do by hand, or a decision.
 - add_thread: something new to keep ("remind me to …", "I also need to …").
 - start_build: they want a thread built now. It starts a DevOS build in that project (it can't for projects without code
   on the Mac). Start it only when they ask for it; say in one line what it will do, then start it.

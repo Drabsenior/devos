@@ -12,6 +12,7 @@ import 'note_screen.dart' show replyStyle;
 import 'screens.dart' show ConnectionChip, HomeButton, ChangesScreen;
 import 'notices.dart' show ShowsTask, askingTask, askingChat;
 import 'store.dart';
+import 'checked.dart' show CheckCard, CheckLine;
 import 'scroll_down.dart';
 
 const _built = {'yes': 'Built', 'partly': 'Partly built', 'no': 'Not built', 'unclear': 'Unclear'};
@@ -391,6 +392,7 @@ class _ActivityTile extends StatelessWidget {
                         style: theme.textTheme.bodySmall?.copyWith(color: a['investigate'] == 'failed' ? theme.colorScheme.error : null),
                         maxLines: 2, overflow: TextOverflow.ellipsis),
                   ),
+                CheckLine(a),
                 const SizedBox(height: 4),
                 Wrap(spacing: 6, runSpacing: 2, crossAxisAlignment: WrapCrossAlignment.center, children: [
                   if (a['status'] == 'assessing' || a['investigate'] == 'running' || (a['status'] == 'building' && a['task_status'] == 'running'))
@@ -602,6 +604,7 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
                     ),
                     Text(activityState(a), style: theme.textTheme.labelLarge?.copyWith(color: theme.colorScheme.primary)),
                   ]),
+                  if (ts != 'done') CheckCard(store: store, kind: 'activity', item: a),
                   if (ts == 'done' || ts == 'merged')
                     Card(
                       margin: const EdgeInsets.only(top: 8),

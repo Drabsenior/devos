@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'busy.dart';
 import 'due_screen.dart';
 import 'inbox_screen.dart' show showError;
+import 'checked.dart' show CheckCard, CheckLine, closedByCheck;
 import 'store.dart';
 
 /// How often one comes back, by the note's urgency (ideas.ts).
@@ -86,11 +87,11 @@ class _RemindersScreenState extends State<RemindersScreen> {
       title: Text('${r['title']}', maxLines: 3, overflow: TextOverflow.ellipsis,
           style: done ? const TextStyle(decoration: TextDecoration.lineThrough) : null),
       subtitle: done
-          ? null
-          : Text(
+          ? (closedByCheck(r) ? CheckLine(r) : null)
+          : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(
               [if (due != null) '${dueDay(due)} · ${dueWhen(days!).toLowerCase()}', _often[r['urgency']] ?? ''].where((s) => s.isNotEmpty).join(' · '),
               style: theme.textTheme.bodySmall?.copyWith(color: days == null ? null : dueColor(days)),
-            ),
+            ), CheckLine(r)]),
       onTap: () => _open(r),
     );
   }
@@ -101,7 +102,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
         builder: (context, _) {
           final store = widget.store, theme = Theme.of(context);
           final all = store.reminders.values.toList();
-          final open = all.where((r) => !const {'deployed', 'dropped'}.contains(r['status'])).toList()
+          final open = all.where((r) => !const {'deployed', 'done', 'dropped'}.contains(r['status'])).toList()
             // Dated first, soonest on top; then the rest, newest first.
             ..sort((a, b) {
               final x = a['due_at'] as String?, y = b['due_at'] as String?;
@@ -109,7 +110,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
               if (x != null || y != null) return x != null ? -1 : 1;
               return '${b['created_at']}'.compareTo('${a['created_at']}');
             });
-          final done = all.where((r) => r['status'] == 'deployed').toList();
+          final done = all.where((r) => const {'deployed', 'done'}.contains(r['status'])).toList();
           final work = (store.due?['items'] as List? ?? const [])
               .cast<Json>()
               .where((i) => i['kind'] != 'reminder' && i['source'] != 'activity' && (i['days'] as num) <= 14)
@@ -204,6 +205,7 @@ class _ReminderSheetState extends State<_ReminderSheet> {
             padding: EdgeInsets.fromLTRB(16, 0, 16, 16 + bottom),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               TextField(controller: _text, minLines: 2, maxLines: 8, decoration: const InputDecoration(border: OutlineInputBorder())),
+              CheckCard(store: store, kind: 'note', item: r),
               const SizedBox(height: 12),
               Wrap(spacing: 6, children: [
                 for (final e in _often.entries)

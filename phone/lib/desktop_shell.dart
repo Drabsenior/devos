@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'activities_screen.dart';
 import 'autorun_screen.dart';
 import 'compose.dart';
+import 'checked.dart' show ChecksScreen;
 import 'due_screen.dart' show DueScreen;
 import 'reminders_screen.dart';
 import 'home.dart';
@@ -43,6 +44,7 @@ final _sections = <_Section>[
   _Section(Icons.notes, 'Notes', (s) => NotesScreen(store: s), empty: 'Pick a note'),
   _Section(Icons.checklist, 'Reminders', (s) => RemindersScreen(store: s), split: false),
   _Section(Icons.alarm, 'Due', (s) => DueScreen(store: s), empty: 'Pick something due'),
+  _Section(Icons.verified_outlined, 'Checked', (s) => ChecksScreen(store: s), empty: 'Pick an item'),
   _Section(Icons.inbox_outlined, 'Activities', (s) => ActivitiesScreen(store: s), empty: 'Pick an activity'),
   _Section(Icons.history, 'Claude sessions', (s) => PromptsScreen(store: s), empty: 'Pick a session or a project'),
   _Section(Icons.notifications_none, 'Notifications', (s) => NoticesScreen(store: s), empty: 'Pick a notification'),

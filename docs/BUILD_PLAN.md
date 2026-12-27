@@ -153,6 +153,7 @@ The developer used DevOS outside for a morning and listed what got in the way.
   recording until the Mac confirms it; it retries on connect and every 30 s, and Home shows "N voice notes not sent
   yet". The Mac ignores a recording it already has (the phone's recording id). Before: a 90 s upload timeout deleted
   the recording. Gemini "503 high demand" is retried (2 s, 8 s, 20 s), and failed memos are retried every 5 min.
+  Since 2026-12-27 this holds for everything you type too, and the outbox is "Notes on this phone" (ADR 0024).
 - **Context-aware words.** Transcription is told it's a developer ("feature" not "future"); typed notes get typo
   fixes only (wording kept, the original kept as "What you said").
 - **Chat:** Markdown answers that start with the answer, in the app's colours; no talk about itself; knows the last

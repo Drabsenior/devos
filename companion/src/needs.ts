@@ -189,7 +189,7 @@ export function answerNeed(id: string, b: { action?: unknown; note?: unknown; va
   const n = get(id); if (!n) throw new Error('no such request');
   if (n.status !== 'open') throw new Error('this request is already answered');
   const action = String(b.action ?? '');
-  const note = typeof b.note === 'string' && b.note.trim() ? b.note.trim().slice(0, 2000) : null;
+  const note = typeof b.note === 'string' && b.note.trim() ? b.note.trim().slice(0, 20_000) : null;
   let status: 'done' | 'skipped' = 'done';
   if (action === 'skip') status = 'skipped';
   else if (n.kind === 'env') {

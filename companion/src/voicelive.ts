@@ -4,11 +4,10 @@
 // is transcribed once more at the end for the final words (see finish); with only Gemini, the parts are joined. If anything breaks (a lost piece, a part Gemini can't do), the whole recording is transcribed at
 // once the old way: the phone also keeps the full recording and sends it if the stream didn't get through.
 import { randomBytes } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
 import { db, now } from './db.ts';
 import { emit } from './events.ts';
 import { route } from './inbox.ts';
-import { AUDIO_DIR, set, speechSeconds, speechToText, transcribe, whisperReady } from './voice.ts';
+import { keepAudio, set, speechSeconds, speechToText, transcribe, whisperReady } from './voice.ts';
 
 const RATE = 16000, BPS = 2 * RATE;   // bytes per second
 const MIN_CUT = 8 * BPS, AIM = 10 * BPS, MAX_CUT = 12 * BPS;
@@ -108,7 +107,7 @@ export function endLive(id: string, pieces: number): { item: unknown } | { error
   l.ended = true;
   const pcm = pcmOf(l);
   if (pcm.length < BPS / 2) { lives.delete(id); set(id, { status: 'new', error: 'The recording is empty.' }); return { item: db.prepare('select * from inbox where id = ?').get(id) }; }
-  writeFileSync(`${AUDIO_DIR}${id}.wav`, wavOf(pcm), { mode: 0o600 });
+  keepAudio(`${id}.wav`, wavOf(pcm));
   set(id, { audio: `${id}.wav`, status: 'transcribing', error: null });
   if (pcm.length > l.cut && !whisperReady()) piece(l, l.cut, pcm.length);   // with Whisper, the whole memo is next anyway
   void finish(l);
@@ -147,7 +146,7 @@ export function expireStale(nowMs = Date.now()) {
     // the phone still has the whole recording, it takes the item over when it arrives (addVoiceMemo).
     const pcm = pcmOf(l);
     if (pcm.length >= BPS) {
-      writeFileSync(`${AUDIO_DIR}${l.id}.wav`, wavOf(pcm), { mode: 0o600 });
+      keepAudio(`${l.id}.wav`, wavOf(pcm));
       set(l.id, { audio: `${l.id}.wav`, partial: 1 });
       void transcribe(l.id);
     } else {

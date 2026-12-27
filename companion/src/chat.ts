@@ -314,7 +314,7 @@ function update(mid: string, f: Partial<Msg>) {
 }
 
 /** Add your message, then stream Claude's answer to the phone ('chat' events). Returns at once with both messages. */
-export function say(cid: string | null, text: string, project: string | null = null, ideaId: string | null = null, code = false, activityId: string | null = null, how: { investigate?: boolean } = {}) {
+export function say(cid: string | null, text: string, project: string | null = null, ideaId: string | null = null, code = false, activityId: string | null = null, how: { investigate?: boolean; late?: boolean } = {}) {
   text = text.trim(); if (!text) throw new Error('say something first');
   const t = now();
   if (!cid) {
@@ -324,8 +324,9 @@ export function say(cid: string | null, text: string, project: string | null = n
   }
   const c = getChat(cid); if (!c) throw new Error('no such chat');
   // A card waits in this chat: a plain yes, typed or said, is the tap (they're looking at the exact command). Anything
-  // else ends the wait: nothing runs, and Claude answers what they said.
-  const held = [...holding.get(cid) ?? []], yes = held.length === 1 && JUST_YES.test(text);
+  // else ends the wait: nothing runs, and Claude answers what they said. `late`: it waited on the phone for the Mac, so it
+  // was said before this card was there: never a yes to it.
+  const held = [...holding.get(cid) ?? []], yes = !how.late && held.length === 1 && JUST_YES.test(text);
   if (!yes) for (const h of held) h.end();
   const you: Msg = { id: id(), chat_id: cid, role: 'you', text, status: 'done', error: null, cost_usd: null, at: t };
   const reply: Msg = { id: id(), chat_id: cid, role: 'claude', text: '', status: 'writing', error: null, cost_usd: null, at: new Date(Date.parse(t) + 1).toISOString() };
@@ -440,7 +441,7 @@ const hostOf = (url: unknown) => { try { return new URL(String(url)).host; } cat
 
 /** The cards a chat waits on (asks.ts), and how to end the wait. */
 type Held = { ask: string; end: () => void };
-const holding = new Map<string, Set<Held>>();
+export const holding = new Map<string, Set<Held>>();
 /** The replies being written now, by message id, and how to stop each. */
 const writing = new Map<string, { chat: string; stop: () => void }>();
 export const STOPPED = '> Stopped.';
@@ -710,10 +711,10 @@ async function geminiAnswer(sys: string, past: Msg[], last: Msg, onText: (t: str
 }
 
 /** Talk about a note: its conversation, started on first use. */
-export function noteSay(ideaId: string, text: string, code = false) {
+export function noteSay(ideaId: string, text: string, code = false, late = false) {
   const i = getIdea(ideaId); if (!i) throw new Error('no such note');
   const c = i.chat_id ? getChat(i.chat_id) : undefined;
-  return say(c ? c.id : null, text, i.project, ideaId, code);
+  return say(c ? c.id : null, text, i.project, ideaId, code, null, { late });
 }
 
 /** Answer the note itself (it asks something, or the developer tapped "Ask Claude"). */

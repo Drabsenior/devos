@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import 'busy.dart';
+import 'phone_notes.dart' show WaitingLines;
 import 'store.dart';
 
 /// Typing in a card scrolls its buttons into view too, not only the line you're on: send without closing the keyboard.
@@ -25,7 +26,9 @@ class _NeedCardState extends State<NeedCard> with AutomaticKeepAliveClientMixin 
   @override
   bool get wantKeepAlive => n['status'] == 'open';
 
-  final _text = TextEditingController();
+  /// Kept on this phone as you type, except a variable's value: a secret isn't stored here.
+  late final _draft = n['kind'] == 'env' ? null : widget.store.draftText('need:$_id');
+  late final TextEditingController _text = _draft ?? TextEditingController();
   bool _show = false;
 
   @override
@@ -38,13 +41,19 @@ class _NeedCardState extends State<NeedCard> with AutomaticKeepAliveClientMixin 
   String get _id => n['id'] as String;
 
   Future<void> _answer(String action, {String? note, String? value}) async {
-    await widget.store.answerNeed(_id, action, note: note, value: value);
+    if (note != null) {
+      widget.store.sayNeed(_id, action, note);   // kept here until the Mac has it; shown under the card
+      _draft?.done();
+      return;
+    }
+    await widget.store.answerNeed(_id, action, value: value);
     _text.clear();
   }
 
   /// "Can't": a reason, asked separately (for a variable, the box holds the secret, not words for Claude).
   Future<void> _cant() async {
-    final why = TextEditingController(text: n['kind'] == 'env' ? '' : _text.text);
+    final why = widget.store.draftText('need:$_id/cant');
+    if (why.text.isEmpty) why.text = _draft?.text ?? '';
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
@@ -57,8 +66,12 @@ class _NeedCardState extends State<NeedCard> with AutomaticKeepAliveClientMixin 
       ),
     );
     final note = why.text.trim();
-    why.dispose();
-    if (ok == true) await _answer('skip', note: note.isEmpty ? null : note);
+    try {
+      if (ok == true) await _answer('skip', note: note.isEmpty ? null : note);
+      if (ok != null) why.done();
+    } finally {
+      why.dispose();
+    }
   }
 
   @override
@@ -157,6 +170,7 @@ class _NeedCardState extends State<NeedCard> with AutomaticKeepAliveClientMixin 
               BusyButton(onPressed: () => _answer('done', note: _text.text.trim().isEmpty ? null : _text.text.trim()), icon: Icons.check, label: const Text('Done')),
             BusyButton.text(onPressed: _cant, label: const Text("Can't")),
           ]),
+          WaitingLines(store: widget.store, to: 'need:$_id'),
         ]),
       ),
     );

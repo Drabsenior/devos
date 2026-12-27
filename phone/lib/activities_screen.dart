@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import 'busy.dart';
+import 'kept.dart' show Sent;
 import 'session.dart';
 import 'note_screen.dart' show replyStyle;
 import 'screens.dart' show ConnectionChip, HomeButton, ChangesScreen;
@@ -467,9 +468,10 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
         if (_scroll.hasClients) _scroll.animateTo(_scroll.position.maxScrollExtent, duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
       });
 
-  Future<void> _ask(String text) async {
-    await store.activitySay(widget.id, text);
+  Sent _ask(String text, {String? audio}) {
+    final s = store.activitySay(widget.id, text, audio: audio);
     _toBottom();
+    return s;
   }
 
   Future<void> _build(String text) async {
@@ -662,7 +664,7 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
                       child: Text('Ask about it, or tell Claude to build it: you decide the scope. ⋮ → Investigate: Claude reads the code and tells you what\'s going on.',
                           style: theme.textTheme.bodySmall),
                     ),
-                  ...sessionTimeline(context, store, chatId: cid, taskId: taskId, onSay: _ask),
+                  ...sessionTimeline(context, store, chatId: cid, taskId: taskId, onSay: (t) async => _ask(t)),
                 ]),
               ),
               SessionComposer(
@@ -670,7 +672,9 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
                 writing: writing,
                 held: store.pendingChat(cid).isNotEmpty,
                 buildWorking: working,
+                to: 'activity:${widget.id}',
                 onAsk: _ask,
+                onVoice: (path) => _ask('', audio: path),
                 onBuild: _build,
               ),
             ]),

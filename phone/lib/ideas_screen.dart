@@ -506,7 +506,7 @@ class _NotesScreenState extends State<NotesScreen> {
               ConnectionChip(store: store, home: false),
             ],
           ),
-          floatingActionButton: picking ? null : AddFab(store: store, noteOnly: true),
+          floatingActionButton: picking ? null : AddFab(store: store),
           bottomNavigationBar: picking ? PickBar(store: store) : null,
           body: Column(
             children: [

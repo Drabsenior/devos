@@ -135,13 +135,17 @@ function save(id: string, f: Partial<Idea>, touch = true) {
 }
 const checkUrgency = (u: unknown): Urgency => { if (!URGENCY.includes(u as Urgency)) throw new Error('urgency is today, week, month or someday'); return u as Urgency; };
 const at = (ms: number) => new Date(ms).toISOString();
+/** How long a note may be. Longer is refused, never cut: the phone then still has all of it. */
+export const NOTE_MAX = 20_000;
+const fits = (text: string) => { if (text.length > NOTE_MAX) throw new Error(`that makes the note too long (${NOTE_MAX.toLocaleString('en')} characters at most): put it in a new note`); return text; };
 const titleOf = (text: string) => { const l = text.trim().split('\n')[0].replace(/^[-*]\s*/, ''); return l.length > 80 ? `${l.slice(0, 79)}…` : l; };
 
 /** `by`: who chose the project and urgency: DevOS ('ai', shown as guessed) or the developer ('you'). */
 export function createIdea(o: { project: string; text: string; title?: string; transcript?: string | null; urgency: unknown; inbox_id?: string;
-  by?: { project: 'ai' | 'you'; urgency: 'ai' | 'you' }; similar_to?: string | null; kind?: string | null }) {
+  by?: { project: 'ai' | 'you'; urgency: 'ai' | 'you' }; similar_to?: string | null; kind?: string | null; due_at?: unknown }) {
   const urgency = checkUrgency(o.urgency);
-  const text = o.text.trim(); if (!text) throw new Error('empty note'); if (text.length > 4000) throw new Error('note too long');
+  if (o.due_at && !dueDate(o.due_at)) throw new Error('a date as YYYY-MM-DD');
+  const text = o.text.trim(); if (!text) throw new Error('empty note'); fits(text);
   const project = allProjects().includes(o.project) ? o.project
     : addIdeaProject(o.project, o.project === GENERAL ? 'Notes about no particular project' : '');
   const id = randomBytes(4).toString('hex'), t = now();
@@ -151,6 +155,7 @@ export function createIdea(o: { project: string; text: string; title?: string; t
     .run(id, project, (o.title?.trim() || titleOf(text)).slice(0, 120), text, o.transcript ?? null, urgency, o.inbox_id ?? null,
       at(nextReminder(urgency, Date.now(), true)), t, t, t, o.by?.urgency ?? 'you', o.by?.project ?? 'you', similar,
       KINDS.includes(o.kind as string) ? o.kind as string : null);
+  if (o.due_at) return updateIdea(id, { due_at: o.due_at });
   const v = view(getRow(id)!); emit(null, 'idea', v); return v;
 }
 
@@ -162,7 +167,7 @@ export function addToIdea(id: string, text: string) {
   // Still writing it (the first hour): just the next paragraph. Later: dated, so you can see what came when.
   const fresh = Date.now() - Date.parse(i.created_at) < 3_600_000;
   const day = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-  return save(id, { text: `${i.text}\n\n${fresh ? '' : `(${day}) `}${text.trim()}`.slice(0, 8000), due_seen: null, refs_at: null });
+  return save(id, { text: fits(`${i.text}\n\n${fresh ? '' : `(${day}) `}${text.trim()}`), due_seen: null, refs_at: null });
 }
 /** Link a note and its conversation. */
 export const linkChat = (id: string, chatId: string) => save(id, { chat_id: chatId }, false);
@@ -174,7 +179,7 @@ export function appendToIdea(id: string, text: string, urgency: unknown) {
   const u = checkUrgency(urgency);
   const keep = i.urgency && URGENCY.indexOf(i.urgency) <= URGENCY.indexOf(u) ? i.urgency : u;
   const day = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-  return save(id, { text: `${i.text}\n\n(${day}) ${text.trim()}`.slice(0, 8000), urgency: keep, due_seen: null, refs_at: null,
+  return save(id, { text: fits(`${i.text}\n\n(${day}) ${text.trim()}`), urgency: keep, due_seen: null, refs_at: null,
     remind_at: OPEN.includes(i.status) ? at(nextReminder(keep, Date.now(), true)) : i.remind_at });
 }
 
@@ -201,7 +206,7 @@ export function updateIdea(id: string, b: { urgency?: unknown; status?: unknown;
     if (f.project !== i.project) { f.refs = null; f.refs_at = null; (f as any).based_on = null; }   // its links are found again, in the new project
   }
   if (b.title !== undefined) { const t = String(b.title).trim(); if (!t) throw new Error('empty title'); f.title = t.slice(0, 120); }
-  if (b.text !== undefined) { const t = String(b.text).trim(); if (!t) throw new Error('empty note'); f.text = t.slice(0, 8000); f.due_seen = null; f.refs_at = null; }
+  if (b.text !== undefined) { const t = String(b.text).trim(); if (!t) throw new Error('empty note'); f.text = fits(t); f.due_seen = null; f.refs_at = null; }
   if (b.due_at !== undefined) {   // their own date, or none ("no deadline"): it stands
     const d = b.due_at === null || b.due_at === '' ? null : dueDate(b.due_at);
     if (b.due_at && !d) throw new Error('a date as YYYY-MM-DD');

@@ -259,13 +259,7 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
       }
       return Scaffold(
         appBar: AppBar(
-          title: idea == null
-              ? const Text('Filing…')
-              : ProjectButton(
-                  label: '${projectLabel(idea['project'])}${guessed(idea, 'project')}',
-                  style: Theme.of(context).appBarTheme.titleTextStyle ?? Theme.of(context).textTheme.titleLarge,
-                  onTap: () => _move(idea),
-                ),
+          title: idea == null ? const Text('Filing…') : null,
           actions: [
             const HomeButton(),
             if (idea != null)
@@ -295,6 +289,19 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
         ),
         body: Column(children: [
           if (_busy) const LinearProgressIndicator(),
+          // On a line of its own, as on the task page: beside the bar's buttons it was cut to "devos-app (gues…" (2026-12-27).
+          if (idea != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: ProjectButton(
+                  label: '${projectLabel(idea['project'])}${guessed(idea, 'project')}',
+                  style: theme.textTheme.titleLarge,
+                  onTap: () => _move(idea),
+                ),
+              ),
+            ),
           ScrollDownExpanded(
             controller: _scroll,
             child: ListView(

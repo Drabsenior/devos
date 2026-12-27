@@ -2,6 +2,7 @@
 // I couldn't").
 import 'dart:io';
 
+import 'package:devos_phone/note_screen.dart';
 import 'package:devos_phone/project_picker.dart';
 import 'package:devos_phone/screens.dart';
 import 'package:devos_phone/store.dart';
@@ -55,6 +56,12 @@ Future<void> _settle(WidgetTester tester) async {
   }
 }
 
+/// The phone's own font: the test one draws every letter as a wide square.
+Future<void> _phoneFont() async {
+  final roboto = File('${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts/Roboto-Regular.ttf').readAsBytesSync();
+  await (FontLoader('Roboto')..addFont(Future.value(ByteData.sublistView(roboto)))).load();
+}
+
 void main() {
   testWidgets('a stopped task: Change project, pick, Move and start, and its page opens', (tester) async {
     final s = await _open(tester, 'interrupted');
@@ -93,9 +100,7 @@ void main() {
   });
 
   testWidgets('a long project name shows in full beside all the bar\'s buttons', (tester) async {
-    // The phone's own font: the test one draws every letter as a wide square.
-    final roboto = File('${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts/Roboto-Regular.ttf').readAsBytesSync();
-    await (FontLoader('Roboto')..addFont(Future.value(ByteData.sublistView(roboto)))).load();
+    await _phoneFont();
     const name = 'taxi-pay-driver-flutter';
     final s = await _open(tester, 'interrupted');
     s.tasks['old1'] = _task('interrupted', project: name)..['worktree'] = '/tmp/copy';
@@ -103,6 +108,18 @@ void main() {
     s.notifyListeners();
     await _settle(tester);
     final shown = tester.renderObject<RenderParagraph>(find.descendant(of: find.byType(ProjectButton), matching: find.text(name)));
+    expect(shown.didExceedMaxLines, isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('…and on a note, with "(guessed)" after it', (tester) async {
+    await _phoneFont();
+    final s = await _open(tester, 'interrupted');
+    final at = DateTime.now().toUtc().toIso8601String();
+    s.ideas['n1'] = {'id': 'n1', 'project': 'taxi-pay-passenger-flutter', 'project_by': 'ai', 'title': 'A note', 'text': 'Words', 'status': 'idea', 'urgency': 'week', 'has_code': true, 'created_at': at, 'updated_at': at};
+    await tester.pumpWidget(MaterialApp(home: NoteScreen(store: s, ideaId: 'n1')));
+    await _settle(tester);
+    final shown = tester.renderObject<RenderParagraph>(find.descendant(of: find.byType(ProjectButton), matching: find.text('taxi-pay-passenger-flutter (guessed)')));
     expect(shown.didExceedMaxLines, isFalse);
     expect(tester.takeException(), isNull);
   });

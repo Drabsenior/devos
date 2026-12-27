@@ -2,6 +2,7 @@
 // project for that task. I couldn't"). Notes and threads could be moved; a build couldn't. A session belongs to the folder
 // it ran in, so the build starts again in the right project, from the same words, and its note, activity, thread and memo
 // go along. Nothing in the wrong project is undone or thrown away.
+import { whyNoTasks } from './folders.ts';
 import { batchGoing, db, getTask, now, updateTask, type Task } from './db.ts';
 import { emit } from './events.ts';
 import { listProjects, startInFolder, startTask } from './agent.ts';
@@ -57,7 +58,7 @@ export async function moveTask(id: string, project: string, where?: string): Pro
   if (db.prepare("select 1 from events where task_id = ? and kind = 'continued' limit 1").get(id))
     throw new Error("it continues one of your Claude Code sessions, which belongs to that project's folder. Start a new task in the other project instead.");
   if (project === t.project) return { task: t, kept: false };
-  if (!listProjects().includes(project)) throw new Error(`tasks can't work in ${project}: turn on "Tasks can work here" on its page first`);
+  if (!listProjects().includes(project)) throw new Error(whyNoTasks(project));
 
   if (t.status === 'queued') {   // no copy, no conversation yet
     const task = updateTask(id, { project });

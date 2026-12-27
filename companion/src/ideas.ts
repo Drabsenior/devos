@@ -340,11 +340,15 @@ export function notePrompt(id: string): string {
   return prompt;
 }
 
+const ROUND = 5 * 60_000;   // how often reminders are looked at
 /** Send what has come due as one push, and schedule each idea's next reminder. Returns the ideas that came due.
- *  First DevOS looks whether they're already done (a time they picked themselves isn't kept waiting for that). */
+ *  First DevOS looks whether they're already done. A time they picked themselves isn't kept waiting for that, so what
+ *  comes due before the next round is looked at now, ahead of its time. */
 export async function checkReminders(nowMs = Date.now()) {
   const pick = () => (db.prepare(`select * from ideas where status in ('idea', 'building', 'built') and merged_into is null and remind_at is not null and remind_at <= ?
     order by case urgency when 'today' then 0 when 'week' then 1 when 'month' then 2 else 3 end, created_at`).all(at(nowMs)) as Idea[]);
+  const next = db.prepare("select id from ideas where status in ('idea', 'building', 'built') and merged_into is null and remind_at > ? and remind_at <= ?").all(at(nowMs), at(nowMs + ROUND + 60_000)) as { id: string }[];
+  void settle(next.map(i => keyOf('note', i.id)), ROUND);
   const first = pick();
   if (!first.some(i => i.remind_by === 'you')) await settle(first.map(i => keyOf('note', i.id)), 4 * 60_000);
   const due = pick(); if (!due.length) return [];
@@ -375,5 +379,5 @@ export function startIdeas() {
     if (i) save(i.id, done ? { status: 'built' } : { status: 'idea', task_id: null } as any, false);
   });
   setTimeout(() => void checkReminders(), 30_000).unref();
-  setInterval(() => void checkReminders(), 5 * 60_000).unref();
+  setInterval(() => void checkReminders(), ROUND).unref();
 }

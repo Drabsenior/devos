@@ -203,6 +203,15 @@ affected = ['Sound effects']; say['Sound effects'] = { verdict: 'done', says: 'S
 later(); writeFileSync(`${home}/plain/src/sound.js`, 'export const play = name => new Audio(name).play();\n'); Date.now = () => stale() + 305_000; await settled();
 check('…and again when a file changed', row('ideas', other).status === 'done' && calls.some(c => c.job === 'moved' && /since \(the folder has no git\): src\/sound\.js/.test(c.prompt)), getCheck(`note:${other}`));
 
+// ---- A reminder with a time they picked: looked at just before, never late ----
+say['Newsletter signup'] = { verdict: 'done', says: 'The signup form is there.', evidence: [{ commit: coupons.slice(0, 9) }] };
+const timed = note('Newsletter signup', { kind: 'reminder' }), errand = note('Pay the water bill', { project: 'general', kind: 'reminder' });
+for (const id of [timed, errand]) db.prepare("update ideas set remind_at = ?, remind_by = 'you' where id = ?").run(new Date(Date.now() + 4 * 60_000).toISOString(), id);
+const early = await checkReminders(); for (let i = 0; i < 100 && (row('ideas', timed).status !== 'done' || !out(`note:${errand}`)); i++) await new Promise(r => setTimeout(r, 50));
+check('a reminder at a time they picked is looked at before that time', !early.includes(timed) && row('ideas', timed).status === 'done' && looked('Newsletter signup') > 0, getCheck(`note:${timed}`));
+const rung = await checkReminders(Date.now() + 5 * 60_000);
+check('…done: it does not go off; an errand does', !rung.includes(timed) && rung.includes(errand), rung);
+
 // ---- When it can't ----
 note('Another one'); db.prepare("update ideas set created_at = ? where title = 'Another one'").run(ago(5));
 failing = 'getaddrinfo ENOTFOUND api.anthropic.com'; await sweep(5);

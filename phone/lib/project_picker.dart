@@ -7,8 +7,9 @@ import 'store.dart';
 
 /// The project name, with a ▾ saying it can be changed. Tapping it calls [onTap].
 class ProjectButton extends StatelessWidget {
-  const ProjectButton({super.key, required this.label, required this.onTap, this.style});
+  const ProjectButton({super.key, required this.label, required this.onTap, this.style, this.after = ''});
   final String label;
+  final String after;   // small, after the name: "(guessed)"
   final VoidCallback? onTap;
   final TextStyle? style;
 
@@ -16,7 +17,7 @@ class ProjectButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return Semantics(
       button: true,
-      label: '$label. Change project',
+      label: '$label$after. Change project',
       excludeSemantics: true,
       child: InkWell(
         borderRadius: BorderRadius.circular(8),
@@ -24,7 +25,12 @@ class ProjectButton extends StatelessWidget {
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 4),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
-            Flexible(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: style)),
+            Flexible(
+                child: Text.rich(
+                    TextSpan(text: label, children: [if (after.isNotEmpty) TextSpan(text: after, style: Theme.of(context).textTheme.bodySmall)]),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: style)),
             Icon(Icons.arrow_drop_down, size: (style?.fontSize ?? 20) + 4, color: style?.color),
           ]),
         ),

@@ -39,7 +39,7 @@ Json _task(String status, {String project = 'card-api', String id = 'old1', Stri
 Future<_Mac> _open(WidgetTester tester, String status) async {
   SharedPreferences.setMockInitialValues({});
   tester.view.devicePixelRatio = 1;
-  tester.view.physicalSize = const Size(411, 890);
+  tester.view.physicalSize = const Size(384, 832);   // the developer's phone (1080 × 2340 at 450 dpi)
   addTearDown(tester.view.reset);
   final s = _Mac()
     ..synced = true

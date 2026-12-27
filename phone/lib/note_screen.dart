@@ -296,7 +296,8 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: ProjectButton(
-                  label: '${projectLabel(idea['project'])}${guessed(idea, 'project')}',
+                  label: projectLabel(idea['project']),
+                  after: guessed(idea, 'project'),
                   style: theme.textTheme.titleLarge,
                   onTap: () => _move(idea),
                 ),

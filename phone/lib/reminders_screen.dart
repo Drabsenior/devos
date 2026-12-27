@@ -4,9 +4,9 @@
 import 'package:flutter/material.dart';
 
 import 'busy.dart';
+import 'checked.dart' show CheckCard, CheckLine, closedByCheck;
 import 'due_screen.dart';
 import 'inbox_screen.dart' show showError;
-import 'checked.dart' show CheckCard, CheckLine, closedByCheck;
 import 'store.dart';
 
 /// How often one comes back, by the note's urgency (ideas.ts).

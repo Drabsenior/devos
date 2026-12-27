@@ -447,8 +447,9 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   evidence and Undo. On a branch only: "Built, waiting for your review", apart from what's due. Partly: says what's left.
   Code done but a step by hand left: only that is asked, and for a test, how they want to test it. A small model looks,
   DevOS verifies the evidence, a stronger model must agree before anything closes; again only when the item or the
-  project changed; at most 60 looks a day. New page "Checked by DevOS" (menu, and a card on Home). Chats, builds and the
-  brief no longer ask whether code is done. Tested: `checks-test.ts` 45/45, 4/4 with `--claude`;
+  project changed; at most 60 looks and $2 (API prices) a day. New page "Checked by DevOS" (menu, and a card on Home). Chats, builds and the
+  brief no longer ask whether code is done. Tested: `checks-test.ts` 47/47, 4/4 with `--claude`; two of DevOS's own notes with the real
+  models, on a copy of the records;
   `phone/test/checked_test.dart`. Not run on the real phone yet.
 - **Buttons instead of typed answers** (asked 2026-12-23, ADR 0019). A push, deploy or publish in a chat shows a card, as in
   builds: what it does, the whole command, Not now / Deploy. The same reply goes on after the tap. Questions Claude ends a

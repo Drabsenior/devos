@@ -32,6 +32,7 @@ import { KINDS, buildOf, changed, getCheck, itemRow, keyOf, saveCheck, setChecke
 
 const LOOK = process.env.DEVOS_CHECK_MODEL ?? 'haiku', CONFIRM = process.env.DEVOS_CHECK_CONFIRM ?? 'sonnet';
 const DAILY = Number(process.env.DEVOS_CHECKS_DAILY ?? 60);   // looks and confirmations a day, at most: the first days work through what's there
+const DAILY_USD = Number(process.env.DEVOS_CHECKS_USD ?? 2);    // and what they may cost a day, at API prices
 const AGAIN_MS = 3 * 3_600_000;                                // a project's git is compared this often, or as soon as a build of it ends
 const FRESH_MS = 3_600_000;                                    // an item this new is still what they just said
 const HOUR = 3_600_000, DAY = 24 * HOUR;
@@ -144,7 +145,7 @@ const claude: Ask = async o => {
   let text = '', usd = 0;
   try {
     for await (const m of query({ prompt: o.prompt, options: { pathToClaudeCodeExecutable: CLAUDE_BIN, model: o.model, systemPrompt: o.system, cwd: o.root ?? DATA, abortController: ac,
-      ...(guard ? { tools: ['Read', 'Grep', 'Glob', 'Bash'], canUseTool: guard, hooks: { PreToolUse: [{ hooks: [hook] }] }, permissionMode: 'default', maxTurns: 30 } : { tools: [], maxTurns: 1 }),
+      ...(guard ? { tools: ['Read', 'Grep', 'Glob', 'Bash'], canUseTool: guard, hooks: { PreToolUse: [{ hooks: [hook] }] }, permissionMode: 'default', maxTurns: 30, ...(o.job === 'confirm' ? { effort: 'low' } : {}) } : { tools: [], maxTurns: 1 }),
       settingSources: [], persistSession: false, env: agentEnv() } as any })) if (m.type === 'result') { text = String((m as any).result ?? (m as any).errors?.join('; ') ?? ''); usd = (m as any).total_cost_usd ?? 0; }
   } finally { clearTimeout(timer); }
   const json = text.match(/<checks>\s*([\s\S]*?)\s*<\/checks>/)?.[1]?.replace(/^```(?:json)?\s*|\s*```$/g, ''), out = parse(json);
@@ -167,7 +168,8 @@ async function run(job: Job, items: { key: string }[], system: string, prompt: s
     const msg = (e as Error).message; log((e as any).usd ?? 0); lastError = msg;
     // The network or the plan's limit, not these items: everything rests a while.
     if (looksOffline(msg) || hitLimit(msg)) resting = Date.now() + 30 * 60_000;
-    else for (const i of items) { const c = getCheck(i.key); if (c) saveCheck(i.key, c.fails >= 2 ? { fails: 0, look: 0, code: c.code ?? 0, outcome: 'unsure', says: "DevOS couldn't finish checking this one.", checked_at: now() } : { fails: c.fails + 1 }); }
+    else for (const i of items) { const c = getCheck(i.key); if (c) saveCheck(i.key, c.fails < 2 ? { fails: c.fails + 1 }
+      : { fails: 0, look: 0, code: c.code ?? 0, ...(c.outcome === 'waiting' ? { outcome: 'unsure' as const, says: "DevOS couldn't finish checking this one.", checked_at: now() } : {}) }); }   // what an earlier look found stands
     throw e;
   }
 }
@@ -196,6 +198,8 @@ const FINDING = `{"id",
  "step_kind": "test" | "deploy" | "other" | "",
  "ask": for a step: a yes/no question where yes means it's finished ("Did you upload the new version to Play?"); else "",
  "ways": for a "test" step: 2 or 3 ways to test it, {"label": 2 to 5 words, "by": "you" or "claude", "how": the exact steps, short}: by "you" on their device, by "claude" when an agent can do it here (its tests, a local run, an emulator); else []}`;
+const TOOLS = `Bash here runs one plain read-only git command at a time (no pipes, no other programs; limit with -n or --stat); find text with
+Grep on code files (give type or a "*.ext" glob), and read only the lines you need (offset and limit), never whole files or diffs.`;
 const RULES = `What counts:
 - done: everything the item asks for is there, on the main branch or in the developer's checkout (committed or not, unless
   the item is about committing, pushing or merging). Work that is only on another branch is done with "branch" set.
@@ -207,14 +211,18 @@ const RULES = `What counts:
 - Never put the question whether the code is finished to the developer. That is what you're here to find out.`;
 const LOOKER = `You check whether a solo developer's open items are already finished, by reading the project's code and git yourself. They
 finish work and forget to tick it off. ${DATA_RULE}
-You are read-only: search, read files, and use read-only git (log, show, diff, branch, status) and shell commands. Search the
-history for the item's words (git log --all --oneline -i --grep=…), then read the code that would do it. An item may live in
+You are read-only: search, read files, and read git. Search the history for the item's words
+(git log --all --oneline -i --grep=…), then read the code that would do it. An item may live in
 another of their projects (the backend this frontend calls): their folders are listed. Keep it quick.
+${TOOLS}
 ${RULES}
 ${REPLY} ${FINDING}.`;
 const REFUTER = `Someone looked in a project's code and says these open items of a solo developer are finished. If you agree, DevOS takes them off
 the developer's list, so a wrong "done" makes them forget real work. Read the code and git yourself (read-only) and try to
-show that something the item asks for is missing. ${DATA_RULE}
+show that something the item asks for is missing from the code. Start from what was shown; about six commands are enough. Whether it was
+deployed, installed or tried is not your question: don't look for it, and leave "step" empty, unless the item's own words name
+a step by hand that isn't mentioned as left. ${DATA_RULE}
+${TOOLS}
 ${RULES}
 ${REPLY} ${FINDING}.`;
 
@@ -258,9 +266,11 @@ export function paused(pressing = false): string | null {
   if (full) return `your ${full.window === 'five_hour' ? 'session' : 'week'} is ${Math.round(full.utilization)}% used`;
   if (memoryState(reading()) !== 'ok') return "the Mac's memory is nearly full";
   if (!pressing && noRoom(activeTasks())) return 'builds are running';
-  return today() >= DAILY * (pressing ? 1.5 : 1) ? `${DAILY} checks done today` : null;
+  const t = today(), more = pressing ? 1.5 : 1;
+  return t.n >= DAILY * more || t.usd >= DAILY_USD * more ? "today's share of checks is used, the rest goes on tomorrow" : null;
 }
-const today = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return (db.prepare("select count(*) n from check_runs where kind in ('look', 'confirm') and at >= ?").get(d.toISOString()) as { n: number }).n; };
+const today = () => { const d = new Date(); d.setHours(0, 0, 0, 0);
+  return db.prepare("select coalesce(sum(kind in ('look', 'confirm')), 0) n, coalesce(sum(cost_usd), 0) usd from check_runs where at >= ?").get(d.toISOString()) as { n: number; usd: number }; };
 
 let line: Promise<unknown> = Promise.resolve();
 const inLine = <T>(f: () => Promise<T>): Promise<T> => { const r = line.then(f, f); line = r.catch(() => {}); return r; };
@@ -379,6 +389,8 @@ async function look(items: Item[], root: string) {
   for (const c of claims) {
     const g = said.get(c.i.key); if (!g) { settleItem(c.i, { ...c.g, verdict: 'unsure' }, c.p, s); continue; }
     const p = await prove(root, g, s);
+    // What's left by hand is the first look's finding; the second one answers for the code.
+    if (g.verdict === 'done' && !g.step && c.g.step) for (const f of ['step', 'step_kind', 'ask', 'ways']) g[f] = c.g[f];
     settleItem(c.i, g, { here: c.p.here, branch: p.branch, lines: [...new Set([...p.lines, ...c.p.lines])].slice(0, 3) }, s, true);
   }
 }
@@ -466,7 +478,7 @@ export function checksView() {
     .flatMap(c => { const [kind, id] = splitKey(c.key), r = itemRow(kind, id), x = r && show(kind, r); return x?.check.closed ? [{ ...x, closed_at: c.closed_at }] : []; });
   const d = db.prepare('select max(at) at from check_runs').get() as { at: string | null };
   return { steps: open.filter(x => x.check.ask), review: open.filter(x => x.check.state === 'review'), closed, checking: open.filter(x => x.check.state === 'waiting').length,
-    on: isOn(), paused: paused(), last_at: d.at, today: today() };
+    on: isOn(), paused: paused(), last_at: d.at, today: today().n };
 }
 
 export function startChecker() {

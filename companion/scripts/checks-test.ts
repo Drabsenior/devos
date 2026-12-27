@@ -90,7 +90,8 @@ const say: Record<string, any> = {
   'Loyalty points': { verdict: 'done', says: 'Points are counted.', evidence: [{ commit: coupons.slice(0, 9) }] },
   'Vague idea': { verdict: 'unsure', says: "Can't tell.", evidence: [] },
 };
-const refute: Record<string, any> = { 'Loyalty points': { verdict: 'not_done', says: 'That commit is about coupons.', evidence: [] } };
+const refute: Record<string, any> = { 'Loyalty points': { verdict: 'not_done', says: 'That commit is about coupons.', evidence: [] },
+  'Upload the app': { verdict: 'done', says: 'The release is all there.', evidence: [{ commit: coupons.slice(0, 9) }], step: '' } };
 let affected: string[] = [], failing = '';
 setModels(async o => {
   const items = [...o.prompt.slice(o.prompt.lastIndexOf('The items')).matchAll(/^\[(\w+:[^\]]+)\] \([^)]*\) \S+ · (.+)$/gm)].map(m => ({ id: m[1], title: m[2] }));
@@ -138,6 +139,7 @@ check('a look reads in the project folder; the sorting has no folder', calls.fil
 const region = () => listThreads().threads.find(t => t.id === T.region)! as any;
 check('code done, testing left: open, asking about that only, with ways to test', region().status === 'open' && region().ask === 'Did it work on your phone?' && region().check.ways.length === 2 && region().check.line === 'Code done. Left for you: try it on a real phone', region());
 check('a deploy is a yes or no, without ways', (getIdea(N.upload) as any).check.ask === 'Did you upload it to Play?' && (getIdea(N.upload) as any).check.ways.length === 0);
+check('the second look answers for the code: the step the first one found is still asked about', getIdea(N.upload)!.status !== 'done' && getCheck(`note:${N.upload}`)!.step === 'upload it to Play' && getCheck(`note:${N.upload}`)!.says === 'The release is all there.', getCheck(`note:${N.upload}`));
 check('both are on the "only you" list', checksView().steps.length === 2);
 answerCheck('thread', T.region, 'way', 0);
 check('they picked a way to test: kept, still to be answered', region().check.way === 0 && region().check.ask !== null);
@@ -210,6 +212,9 @@ check('…and its push still goes', await dueTick(Date.now()) >= 1 && !!db.prepa
 Date.now = () => stale() + 40 * 60_000; failing = '';
 setReadings(() => ({ pressure: 4, free_pct: 3, segments_pct: 80, load: 1 })); Date.now = () => stale() + 41 * 60_000;
 check("no checks while the Mac's memory is full", /memory/.test(paused() ?? '') && await sweep(5) === 0);
+setReadings(() => ({ pressure: 1, free_pct: 80, segments_pct: 5, load: 1 })); Date.now = () => stale() + 42 * 60_000; const free = paused();
+db.prepare("insert into check_runs (at, kind, model, items, cost_usd) values (?, 'confirm', 'sonnet', 1, 2)").run(new Date().toISOString());
+check("no more than a day's share: in the background it stops, a push may still have its items checked", free === null && /tomorrow/.test(paused() ?? '') && paused(true) === null, [free, paused(), paused(true)]);
 Date.now = stale;
 check('reminders come back only for what is open', (await checkReminders(Date.now() + 40 * 86_400_000)).every(id => !['done', 'deployed'].includes(row('ideas', id).status)));
 void getTask; finish();

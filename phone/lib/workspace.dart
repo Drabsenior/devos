@@ -1,6 +1,6 @@
 // The desktop workspace, laid out like an editor (asked 2026-12-23: "like Cursor"): your projects and a project's
 // chats on the left; in the middle a note box (no project is opened by itself, asked 2026-12-28), or the chat, Ask (talk it through, nothing changes) or Agent (Claude Code in the
-// project's folder, as in your terminal); on the right your notes (the picked project's), the project's threads and due dates, what
+// project's folder, as in your terminal), with tabs above it for the builds, chats and sessions you have open (tabs.dart); on the right your notes (the picked project's), the project's threads and due dates, what
 // changed, and what's running everywhere; a terminal in the project's folder at the bottom (⌃`).
 
 import 'package:flutter/material.dart';
@@ -13,15 +13,15 @@ import 'jobs_screen.dart' show investigationQueue;
 import 'kept.dart' show Sent;
 import 'memo.dart';
 import 'phone_notes.dart' show WaitingLines, tellSent;
-import 'live_screen.dart' show LiveSessionScreen, liveActive, liveStatus;
+import 'live_screen.dart' show liveActive, liveStatus;
 import 'needs_card.dart';
 import 'choices.dart' show askerTitle;
 import 'notices.dart' show openAsker;
-import 'note_screen.dart' show NoteScreen;
 import 'prompts_screen.dart' show ago;
 import 'screens.dart' as screens show statusLabel;
-import 'screens.dart' show TaskScreen, ApprovalCard, ChangesScreen, taskStatusIcon;
+import 'screens.dart' show ApprovalCard, ChangesScreen, taskStatusIcon;
 import 'store.dart';
+import 'tabs.dart';
 import 'terminal_panel.dart';
 import 'threads_screen.dart' show showThread;
 import 'usage_screen.dart' show usageColor;
@@ -40,20 +40,45 @@ class WorkspaceState extends State<Workspace> {
   Store get store => widget.store;
   List<Json> _projects = const [];
   String _filter = '';
-  String? _project;
-  /// The chat in the middle: `task:ID` (Agent), `note:ID` (Ask), `live:ID` (a session you ran on the Mac); null: a new chat
-  /// in the picked project, or the note box while none is picked.
-  String? _open;
-  GlobalKey<NavigatorState> _nav = GlobalKey();
+  /// The project the first tab is for; null: it is the note box.
+  String? _home;
+  GlobalKey<NavigatorState> _homeNav = GlobalKey();
+  late final _tabs = WorkTabs(store);
+  final _focus = FocusNode(debugLabel: 'workspace', skipTraversal: true);
+  String? _notesKept;
   bool _terminal = false, _right = true;
   double _termHeight = 260;
+
+  /// The tab you're on: `task:ID` (Agent), `note:ID` (Ask), `activity:ID` (an investigation), `live:ID` (a session you
+  /// ran on the Mac); null: the first one.
+  String? get _open => _tabs.selected;
+
+  /// The project of what's in the middle: the side panels, the terminal and the title follow it.
+  String? get _project => _open == null ? _home : _tabs.projectOf(_open!);
+
+  /// Whose notes are listed: the same, except that opening one of them leaves the list as it was.
+  String? get _notesProject => _open?.startsWith('note:') == true ? _notesKept : _project;
 
   @override
   void initState() {
     super.initState();
+    _tabs.sync();
+    store.addListener(_sync);
     _loadProjects();
     store.refreshSessions().catchError((_) {});
     store.refreshDue().catchError((_) {});
+  }
+
+  @override
+  void dispose() {
+    store.removeListener(_sync);
+    _focus.dispose();
+    super.dispose();
+  }
+
+  /// A build that started running gets its tab (without taking you off what you're doing).
+  void _sync() {
+    if (_tabs.sync() && mounted) setState(() {});
   }
 
   Future<void> _loadProjects() async {
@@ -67,45 +92,80 @@ class WorkspaceState extends State<Workspace> {
   // ---- what the shell's shortcuts call ----
   void toggleTerminal() => setState(() => _terminal = !_terminal);
   void newChat() {
-    if (_project == null && _open == null) return;   // the note box is there already (a rebuild would end a recording)
-    _select(null);
+    if (_project == null && _open == null) return;   // the note box is there already
+    _goHome(_project);
   }
 
-  /// Back to how it starts: no project, the note box.
+  /// Back to how it starts: the note box. Tabs stay open.
   void home() {
-    if (_project == null && _open == null) return;
-    setState(() {
-      _project = _open = null;
-      _nav = GlobalKey();
-    });
+    if (_home == null && _open == null) return;
+    _goHome(null);
   }
 
-  Json? get _proj => _projects.where((p) => p['name'] == _project).firstOrNull;
+  void closeTab() {
+    if (_open != null) _close(_open!);
+  }
+
+  /// ⌃Tab and ⌃⇧Tab.
+  void nextTab(int by) => _show(_tabs.along(by));
+
+  // ---- moving between tabs ----
+  /// Everything that changes which tab is in front goes through here.
+  void _move(VoidCallback change) {
+    if (_open?.startsWith('note:') != true) _notesKept = _project;
+    setState(change);
+    // Keys go to what's in front now, not to the page that was, and the shortcuts keep working.
+    _focus.requestFocus();
+  }
+
+  void _show(String? key) => _move(() => _tabs.selected = key);
+
+  void _close(String key) => _open == key ? _move(() => _tabs.close(key)) : setState(() => _tabs.close(key));
+
+  /// The first tab, for [project]. Kept as it was if that's what it showed already: a rebuild would end a recording.
+  void _goHome(String? project) => _move(() {
+        if (project != _home) {
+          _home = project;
+          _homeNav = GlobalKey();
+        } else {
+          _homeNav.currentState?.popUntil((r) => r.isFirst);
+        }
+        _tabs.selected = null;
+      });
+
+  Json? _projectNamed(String? name) => _projects.where((p) => p['name'] == name).firstOrNull;
+  Json? get _proj => _projectNamed(_project);
   bool get _hasCode => _proj?['folder'] != null;
 
   void _pickProject(String name) {
-    if (name == _project) return;
-    setState(() {
-      _project = name;
-      _open = null;
-      _nav = GlobalKey();
-    });
+    if (name == _home && _open == null) return;
+    _goHome(name);
   }
 
-  void _select(String? open, {String? project}) => setState(() {
-        if (project != null && project != _project) _project = project;
-        _open = open;
-        _nav = GlobalKey();
-      });
+  /// Picked in a list: its tab, on its own page (not on a diff left open above it).
+  void _select(String key, {String? project}) =>
+      _move(() => _tabs.open(key, project: project).nav.currentState?.popUntil((r) => r.isFirst));
 
-  /// Push a page into the middle (a thread, a note, a diff), above the chat; Back returns to it.
+  /// A build, conversation or session opened from inside a tab gets (or goes to) a tab of its own. From a tab you've
+  /// left since (something slow that finished), its tab is made but you stay where you are.
+  bool _take(WorkTab? from, Widget page, bool replacing) {
+    final key = tabKeyOf(page);
+    if (key == null) return false;
+    final front = _tabs.tab(_open), left = from != front;
+    _move(() {
+      replacing && from != null
+          ? _tabs.replace(from, key, page)
+          : _tabs.open(key, page: page).nav.currentState?.popUntil((r) => r.isFirst);
+      if (left) _tabs.selected = front?.key;
+    });
+    return true;
+  }
+
+  GlobalKey<NavigatorState> get _nav => _tabs.tab(_open)?.nav ?? _homeNav;
+
+  /// Push a page into the middle (a thread, a diff), above what's in front; Back returns to it.
   void _push(Widget page) => _nav.currentState?.push(MaterialPageRoute(builder: (_) => page));
   BuildContext? get _centerContext => _nav.currentContext;
-  /// A note from the list on the right: in the middle, above what's there (the note box stays as it was), one at a time.
-  void _openNote(String id) {
-    _nav.currentState?.popUntil((r) => r.isFirst);
-    _push(NoteScreen(store: store, ideaId: id));
-  }
 
   // ---- projects, most recently used first ----
   Map<String, String> _lastUsed() {
@@ -153,25 +213,50 @@ class WorkspaceState extends State<Workspace> {
     return rows;
   }
 
+  /// The first tab and each one you've looked at, all kept as you left them; only the one in front is live.
   Widget _center() {
-    final o = _open;
-    final Widget page = o == null && _project == null
+    final home = _home;
+    final Widget first = home == null
         ? NoteBox(store: store)
-        : o == null
-        ? _NewChat(
-            key: ValueKey('new-$_project'),
+        : _NewChat(
+            key: ValueKey('new-$home'),
             store: store,
-            project: _project!,
-            folder: _proj?['folder'] as String?,
-            canAgent: _hasCode,
-            onStarted: (open) => _select(open),
-          )
-        : o.startsWith('task:')
-            ? TaskScreen(store: store, taskId: o.substring(5))
-            : o.startsWith('note:')
-                ? NoteScreen(store: store, ideaId: o.substring(5))
-                : LiveSessionScreen(store: store, id: o.substring(5));
-    return Navigator(key: _nav, onGenerateRoute: (_) => MaterialPageRoute(builder: (_) => page));
+            project: home,
+            folder: _projectNamed(home)?['folder'] as String?,
+            canAgent: _projectNamed(home)?['folder'] != null,
+            // Sent, then off to another tab before Claude answered: it's in the chats, and you stay where you are.
+            onStarted: (open) {
+              if (_open == null) _select(open, project: home);
+            },
+          );
+    final current = _tabs.tab(_open);
+    current?.seen = true;
+    Widget place(Key key, bool front, Widget child) =>
+        TickerMode(key: key, enabled: front, child: ExcludeFocus(excluding: !front, child: child));
+    return IndexedStack(
+      index: current == null ? 0 : 1 + _tabs.tabs.indexOf(current),
+      sizing: StackFit.expand,
+      children: [
+        place(
+          const ValueKey('first'),
+          current == null,
+          TabNavigator(key: _homeNav, take: (page, replacing) => _take(null, page, replacing), onGenerateRoute: (_) => MaterialPageRoute(builder: (_) => first)),
+        ),
+        for (final t in _tabs.tabs)
+          place(
+            ObjectKey(t),
+            t == current,
+            !t.seen
+                ? const SizedBox.shrink()
+                : TabNavigator(
+                    key: t.nav,
+                    take: (page, replacing) => _take(t, page, replacing),
+                    onEmpty: () => _close(t.key),
+                    onGenerateRoute: (_) => MaterialPageRoute(builder: (_) => t.page(store)),
+                  ),
+          ),
+      ],
+    );
   }
 
   @override
@@ -180,14 +265,24 @@ class WorkspaceState extends State<Workspace> {
         builder: (context, _) {
           final theme = Theme.of(context);
           final p = _project;
-          return Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          return Focus(focusNode: _focus, child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             SizedBox(width: 264, child: _left(theme)),
             const VerticalDivider(width: 1),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                 _toolbar(theme),
                 const Divider(height: 1),
-                Expanded(child: _center()),
+                if (_tabs.tabs.isNotEmpty) ...[
+                  TabStrip(
+                    tabs: _tabs,
+                    first: _home == null ? 'New note' : 'New chat',
+                    firstIcon: _home == null ? Icons.edit_note : Icons.add_comment_outlined,
+                    onPick: _show,
+                    onClose: _close,
+                  ),
+                  const Divider(height: 1),
+                ],
+                Expanded(key: const ValueKey('middle'), child: _center()),
                 if (_terminal && p != null) ...[
                   MouseRegion(
                     cursor: SystemMouseCursors.resizeRow,
@@ -208,7 +303,7 @@ class WorkspaceState extends State<Workspace> {
               const VerticalDivider(width: 1),
               SizedBox(width: 340, child: _rightPanel(theme)),
             ],
-          ]);
+          ]));
         },
       );
 
@@ -300,18 +395,18 @@ class WorkspaceState extends State<Workspace> {
 
   // ---- right: notes, this project, changes, running everywhere ----
   Widget _rightPanel(ThemeData theme) {
-    final p = _project;
+    final p = _project, np = _notesProject;
     final needs = store.openNeeds, approvals = store.pending();
     final stuck = store.tasks.values.where((t) => t['status'] == 'needs_you').toList();
     final threads = p == null ? const <Json>[] : store.threads.where((t) => t['project'] == p && t['status'] == 'open').toList();
     // Every open note, or the picked project's: due reminders first, then the newest.
-    final notes = store.ideas.values.where((i) => (p == null || i['project'] == p) && (i['due'] == true || openStatuses.contains(i['status']))).toList()
+    final notes = store.ideas.values.where((i) => (np == null || i['project'] == np) && (i['due'] == true || openStatuses.contains(i['status']))).toList()
       ..sort((a, b) {
         final due = (b['due'] == true ? 1 : 0) - (a['due'] == true ? 1 : 0);
         return due != 0 ? due : '${b['created_at']}'.compareTo('${a['created_at']}');
       });
     final due = p == null ? const <Json>[] : ((store.due?['items'] as List?) ?? const []).cast<Json>().where((i) => i['project'] == p).toList();
-    final running = store.tasks.values.where((t) => const {'running', 'waiting_approval', 'waiting_you', 'paused_offline'}.contains(t['status'])).toList();
+    final running = store.tasks.values.where((t) => runningStatuses.contains(t['status'])).toList();
     final investigating = store.activities.values.where((a) => a['investigate'] == 'running').toList(), inLine = investigationQueue(store);
     final ws = (store.usage?['windows'] as List?)?.cast<Json>() ?? const [];
     Json? w(String n) => ws.where((x) => x['window'] == n).firstOrNull;
@@ -360,11 +455,11 @@ class WorkspaceState extends State<Workspace> {
               i['due'] == true ? Icons.notifications_active_outlined : priorityIcons[i['priority']] ?? Icons.notes,
               i['title'] as String? ?? 'Note',
               [
-                if (p == null) projectLabel(i['project']),
+                if (np == null) projectLabel(i['project']),
                 if (i['due'] == true) 'reminder' else if (i['status'] != 'idea') statusLabel(i),
                 if (i['created_at'] != null) ago(i['created_at'] as String),
               ].join(' · '),
-              () => _openNote(i['id'] as String),
+              () => _select('note:${i['id']}'),
             ),
         ],
       ),

@@ -90,6 +90,12 @@ class _DesktopShellState extends State<DesktopShell> {
     });
   }
 
+  /// The workspace's tabs, only while you're on it.
+  void _tab(void Function(WorkspaceState) f) {
+    final w = _workspace.currentState;
+    if (_at == 0 && w != null) f(w);
+  }
+
   @override
   Widget build(BuildContext context) {
     final store = widget.store;
@@ -100,6 +106,9 @@ class _DesktopShellState extends State<DesktopShell> {
         const SingleActivator(LogicalKeyboardKey.keyN, meta: true): () => showCompose(context, store),
         const SingleActivator(LogicalKeyboardKey.keyL, meta: true): () => _inWorkspace((w) => w.newChat()),
         const SingleActivator(LogicalKeyboardKey.backquote, control: true): () => _inWorkspace((w) => w.toggleTerminal()),
+        const SingleActivator(LogicalKeyboardKey.keyW, meta: true): () => _tab((w) => w.closeTab()),
+        const SingleActivator(LogicalKeyboardKey.tab, control: true): () => _tab((w) => w.nextTab(1)),
+        const SingleActivator(LogicalKeyboardKey.tab, control: true, shift: true): () => _tab((w) => w.nextTab(-1)),
       },
       child: Focus(
         autofocus: true,

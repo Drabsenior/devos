@@ -85,7 +85,7 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_scroll.hasClients) return;
       final p = _scroll.position;
-      if (grew || p.maxScrollExtent - p.pixels < 200) _scroll.animateTo(p.maxScrollExtent, duration: const Duration(milliseconds: 200), curve: Curves.easeOut);
+      if (grew || p.maxScrollExtent - p.pixels < 200) followToEnd(context, _scroll);
     });
   }
 

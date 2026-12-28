@@ -182,7 +182,8 @@ mixin ShowsTask<T extends StatefulWidget> on State<T> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _view = View.of(context).viewId;
-    _onTop = ModalRoute.isCurrentOf(context) ?? true;   // runs again when another page covers this one, or goes away
+    // Runs again when another page covers this one or goes away, and when its tab goes behind another (tabs.dart).
+    _onTop = (ModalRoute.isCurrentOf(context) ?? true) && TickerMode.valuesOf(context).enabled;
     WidgetsBinding.instance.addPostFrameCallback((_) => _registered.taskPagesChanged.value++);
   }
 

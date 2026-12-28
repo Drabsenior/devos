@@ -1,13 +1,14 @@
 // The desktop workspace, laid out like an editor (asked 2026-12-23: "like Cursor"): your projects and a project's
-// chats on the left; the chat in the middle, Ask (talk it through, nothing changes) or Agent (Claude Code in the
-// project's folder, as in your terminal); on the right what needs you, the project's threads, notes and due dates, what
+// chats on the left; in the middle a note box (no project is opened by itself, asked 2026-12-28), or the chat, Ask (talk it through, nothing changes) or Agent (Claude Code in the
+// project's folder, as in your terminal); on the right your notes (the picked project's), the project's threads and due dates, what
 // changed, and what's running everywhere; a terminal in the project's folder at the bottom (⌃`).
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'activities_screen.dart' show ActivityScreen, ActivitiesScreen;
-import 'ideas_screen.dart' show openStatuses, priorityIcons, projectLabel;
+import 'compose.dart' show NoteBox;
+import 'ideas_screen.dart' show openStatuses, priorityIcons, projectLabel, statusLabel;
 import 'jobs_screen.dart' show investigationQueue;
 import 'kept.dart' show Sent;
 import 'memo.dart';
@@ -18,7 +19,8 @@ import 'choices.dart' show askerTitle;
 import 'notices.dart' show openAsker;
 import 'note_screen.dart' show NoteScreen;
 import 'prompts_screen.dart' show ago;
-import 'screens.dart' show TaskScreen, ApprovalCard, ChangesScreen, taskStatusIcon, statusLabel;
+import 'screens.dart' as screens show statusLabel;
+import 'screens.dart' show TaskScreen, ApprovalCard, ChangesScreen, taskStatusIcon;
 import 'store.dart';
 import 'terminal_panel.dart';
 import 'threads_screen.dart' show showThread;
@@ -39,7 +41,8 @@ class WorkspaceState extends State<Workspace> {
   List<Json> _projects = const [];
   String _filter = '';
   String? _project;
-  /// The chat in the middle: `task:ID` (Agent), `note:ID` (Ask), `live:ID` (a session you ran on the Mac); null: a new chat.
+  /// The chat in the middle: `task:ID` (Agent), `note:ID` (Ask), `live:ID` (a session you ran on the Mac); null: a new chat
+  /// in the picked project, or the note box while none is picked.
   String? _open;
   GlobalKey<NavigatorState> _nav = GlobalKey();
   bool _terminal = false, _right = true;
@@ -57,19 +60,25 @@ class WorkspaceState extends State<Workspace> {
     try {
       final l = await store.projectsToPick();
       if (!mounted) return;
-      setState(() {
-        _projects = l;
-        if (_project == null) {
-          _project = _sorted().firstOrNull?['name'] as String?;
-          _nav = GlobalKey();   // the middle was built before the projects came: build it again for this one
-        }
-      });
+      setState(() => _projects = l);
     } catch (_) {}
   }
 
   // ---- what the shell's shortcuts call ----
   void toggleTerminal() => setState(() => _terminal = !_terminal);
-  void newChat() => _select(null);
+  void newChat() {
+    if (_project == null && _open == null) return;   // the note box is there already (a rebuild would end a recording)
+    _select(null);
+  }
+
+  /// Back to how it starts: no project, the note box.
+  void home() {
+    if (_project == null && _open == null) return;
+    setState(() {
+      _project = _open = null;
+      _nav = GlobalKey();
+    });
+  }
 
   Json? get _proj => _projects.where((p) => p['name'] == _project).firstOrNull;
   bool get _hasCode => _proj?['folder'] != null;
@@ -92,6 +101,11 @@ class WorkspaceState extends State<Workspace> {
   /// Push a page into the middle (a thread, a note, a diff), above the chat; Back returns to it.
   void _push(Widget page) => _nav.currentState?.push(MaterialPageRoute(builder: (_) => page));
   BuildContext? get _centerContext => _nav.currentContext;
+  /// A note from the list on the right: in the middle, above what's there (the note box stays as it was), one at a time.
+  void _openNote(String id) {
+    _nav.currentState?.popUntil((r) => r.isFirst);
+    _push(NoteScreen(store: store, ideaId: id));
+  }
 
   // ---- projects, most recently used first ----
   Map<String, String> _lastUsed() {
@@ -127,7 +141,7 @@ class WorkspaceState extends State<Workspace> {
     final rows = <_Chat>[
       for (final t in store.tasks.values.where((t) => t['project'] == p))
         _Chat('task:${t['id']}', t['prompt'] as String? ?? 'Task', (t['updated_at'] ?? t['created_at']) as String?,
-            taskStatusIcon(t['status'] as String), 'Agent · ${statusLabel(t)}'),
+            taskStatusIcon(t['status'] as String), 'Agent · ${screens.statusLabel(t)}'),
       for (final i in store.ideas.values.where((i) => i['project'] == p && i['chat_id'] != null))
         _Chat('note:${i['id']}', i['title'] as String? ?? 'Conversation', i['touched_at'] as String?, const Icon(Icons.forum_outlined, size: 18), 'Ask'),
       for (final s in (store.recentSessions ?? const <Json>[]).where((s) => s['project'] == p))
@@ -141,11 +155,13 @@ class WorkspaceState extends State<Workspace> {
 
   Widget _center() {
     final o = _open;
-    final Widget page = o == null
+    final Widget page = o == null && _project == null
+        ? NoteBox(store: store)
+        : o == null
         ? _NewChat(
             key: ValueKey('new-$_project'),
             store: store,
-            project: _project,
+            project: _project!,
             folder: _proj?['folder'] as String?,
             canAgent: _hasCode,
             onStarted: (open) => _select(open),
@@ -202,7 +218,7 @@ class WorkspaceState extends State<Workspace> {
       height: 44,
       child: Row(children: [
         const SizedBox(width: 16),
-        Flexible(child: Text(_project == null ? 'Pick a project' : projectLabel(_project), style: theme.textTheme.titleSmall, overflow: TextOverflow.ellipsis)),
+        Flexible(child: Text(_project != null ? projectLabel(_project) : _open == null ? 'New note' : '', style: theme.textTheme.titleSmall, overflow: TextOverflow.ellipsis)),
         if (folder != null) ...[
           const SizedBox(width: 10),
           Flexible(child: Text(folder, style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.outline), overflow: TextOverflow.ellipsis)),
@@ -266,7 +282,7 @@ class WorkspaceState extends State<Workspace> {
         Expanded(
           flex: 5,
           child: chats.isEmpty
-              ? Padding(padding: const EdgeInsets.all(16), child: Text('No chats in this project yet.', style: theme.textTheme.bodySmall))
+              ? Padding(padding: const EdgeInsets.all(16), child: Text(_project == null ? 'Pick a project to see its chats.' : 'No chats in this project yet.', style: theme.textTheme.bodySmall))
               : ListView(padding: const EdgeInsets.only(bottom: 8), children: [
                   for (final c in chats.take(60))
                     _Row(
@@ -282,17 +298,18 @@ class WorkspaceState extends State<Workspace> {
     );
   }
 
-  // ---- right: needs you, this project, changes, running everywhere ----
+  // ---- right: notes, this project, changes, running everywhere ----
   Widget _rightPanel(ThemeData theme) {
     final p = _project;
     final needs = store.openNeeds, approvals = store.pending();
     final stuck = store.tasks.values.where((t) => t['status'] == 'needs_you').toList();
-    final reminders = store.ideas.values.where((i) => i['due'] == true).toList();
     final threads = p == null ? const <Json>[] : store.threads.where((t) => t['project'] == p && t['status'] == 'open').toList();
-    final notes = p == null
-        ? const <Json>[]
-        : (store.ideas.values.where((i) => i['project'] == p && openStatuses.contains(i['status'])).toList()
-          ..sort((a, b) => _prio(a).compareTo(_prio(b))));
+    // Every open note, or the picked project's: due reminders first, then the newest.
+    final notes = store.ideas.values.where((i) => (p == null || i['project'] == p) && (i['due'] == true || openStatuses.contains(i['status']))).toList()
+      ..sort((a, b) {
+        final due = (b['due'] == true ? 1 : 0) - (a['due'] == true ? 1 : 0);
+        return due != 0 ? due : '${b['created_at']}'.compareTo('${a['created_at']}');
+      });
     final due = p == null ? const <Json>[] : ((store.due?['items'] as List?) ?? const []).cast<Json>().where((i) => i['project'] == p).toList();
     final running = store.tasks.values.where((t) => const {'running', 'waiting_approval', 'waiting_you', 'paused_offline'}.contains(t['status'])).toList();
     final investigating = store.activities.values.where((a) => a['investigate'] == 'running').toList(), inLine = investigationQueue(store);
@@ -300,13 +317,14 @@ class WorkspaceState extends State<Workspace> {
     Json? w(String n) => ws.where((x) => x['window'] == n).firstOrNull;
     final openTask = _open != null && _open!.startsWith('task:') ? store.tasks[_open!.substring(5)] : null;
     final taskStates = store.tasks.values.where((t) => t['project'] == p).map((t) => '${t['id']}${t['status']}').join();
-    final needCount = needs.length + approvals.length + stuck.length + reminders.length;
+    final needCount = needs.length + approvals.length + stuck.length;
     return ListView(padding: const EdgeInsets.only(bottom: 24), children: [
-      _Fold(
+      // Only while something waits for your tap, folded to one line: the notes are what's here (asked 2026-12-28).
+      if (needCount > 0) _Fold(
         title: 'Needs you',
         count: needCount,
+        folded: true,
         children: [
-          if (needCount == 0) const _Quiet('Nothing needs you right now.'),
           for (final n in needs)
             NeedCard(
               key: ValueKey('ws-need-${n['id']}'),
@@ -328,10 +346,26 @@ class WorkspaceState extends State<Workspace> {
                           : _select('task:${a['task_id']}', project: (a['project'] ?? store.tasks[a['task_id']]?['project']) as String?)),
             ),
           for (final t in stuck)
-            _Line(Icons.report, t['prompt'] as String, '${t['project']} · ${statusLabel(t)}', () => _select('task:${t['id']}', project: t['project'] as String?)),
-          for (final i in reminders)
-            _Line(Icons.notifications_active_outlined, i['title'] as String, '${projectLabel(i['project'])} · reminder',
-                () => _select('note:${i['id']}', project: i['project'] as String?)),
+            _Line(Icons.report, t['prompt'] as String, '${t['project']} · ${screens.statusLabel(t)}', () => _select('task:${t['id']}', project: t['project'] as String?)),
+        ],
+      ),
+      _Fold(
+        title: 'Notes',
+        count: notes.length,
+        children: [
+          Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: WaitingLines(store: store, to: 'notes')),
+          if (notes.isEmpty) const _Quiet('No open notes.'),
+          for (final i in notes)
+            _Line(
+              i['due'] == true ? Icons.notifications_active_outlined : priorityIcons[i['priority']] ?? Icons.notes,
+              i['title'] as String? ?? 'Note',
+              [
+                if (p == null) projectLabel(i['project']),
+                if (i['due'] == true) 'reminder' else if (i['status'] != 'idea') statusLabel(i),
+                if (i['created_at'] != null) ago(i['created_at'] as String),
+              ].join(' · '),
+              () => _openNote(i['id'] as String),
+            ),
         ],
       ),
       if (p != null)
@@ -346,11 +380,6 @@ class WorkspaceState extends State<Workspace> {
                 final c = _centerContext;
                 if (c != null) showThread(c, store, t);
               }),
-            const _Sub('Notes'),
-            if (notes.isEmpty) const _Quiet('No open notes.'),
-            for (final i in notes.take(12))
-              _Line(priorityIcons[i['priority']] ?? Icons.notes, i['title'] as String,
-                  [if (i['priority'] != null) '${i['priority']}', if (i['due'] == true) 'reminder'].join(' · '), () => _push(NoteScreen(store: store, ideaId: i['id'] as String))),
             const _Sub('Due'),
             if (due.isEmpty) const _Quiet('Nothing due.'),
             for (final d in due.take(10)) _Line(Icons.alarm, d['title'] as String, _dueWord((d['days'] as num).toInt()), null, late: (d['days'] as num) < 0),
@@ -389,7 +418,7 @@ class WorkspaceState extends State<Workspace> {
             _Line(Icons.hourglass_top, '${inLine.length} investigation${inLine.length == 1 ? '' : 's'} in line', 'next: ${inLine.first['title']}',
                 () => _push(ActivitiesScreen(store: store))),
           for (final t in running)
-            _Line(Icons.play_circle_outline, t['prompt'] as String, '${t['project']} · ${statusLabel(t)}', () => _select('task:${t['id']}', project: t['project'] as String?),
+            _Line(Icons.play_circle_outline, t['prompt'] as String, '${t['project']} · ${screens.statusLabel(t)}', () => _select('task:${t['id']}', project: t['project'] as String?),
                 window: 'task:${t['id']}'),
           for (final l in store.liveSessions.where(liveActive))
             _Line(Icons.terminal, (l['title'] ?? l['last'] ?? 'Session') as String, '${l['project'] ?? ''} · ${liveStatus(l['status'])}',
@@ -399,7 +428,6 @@ class WorkspaceState extends State<Workspace> {
     ]);
   }
 
-  static int _prio(Json i) => switch (i['priority']) { 'today' => 0, 'next' => 1, 'planning' => 2, _ => 3 };
   static String _dueWord(int days) => days < 0
       ? '${-days} day${days == -1 ? '' : 's'} late'
       : days == 0
@@ -427,7 +455,8 @@ class _NewChat extends StatefulWidget {
     required this.onStarted,
   });
   final Store store;
-  final String? project, folder;
+  final String project;
+  final String? folder;
   final bool canAgent;   // the project has code: Claude can build it
   final void Function(String open) onStarted;
 
@@ -436,7 +465,7 @@ class _NewChat extends StatefulWidget {
 }
 
 class _NewChatState extends State<_NewChat> {
-  late final _text = widget.store.draftText('new-chat:${widget.project ?? ''}');   // kept as you type
+  late final _text = widget.store.draftText('new-chat:${widget.project}');   // kept as you type
   late final _rec = MemoRecorder(widget.store);
   bool _busy = false, _recording = false, _hearing = false;
 
@@ -483,7 +512,7 @@ class _NewChatState extends State<_NewChat> {
 
   Future<void> _send() async {
     final words = _text.text.trim(), p = widget.project;
-    if (words.isEmpty || p == null || _busy) return;
+    if (words.isEmpty || _busy) return;
     final m = ScaffoldMessenger.of(context);
     try {
       // No Ask/Agent switch (asked 2026-12-23): Claude answers a question, and starts the build when told to build.
@@ -510,12 +539,12 @@ class _NewChatState extends State<_NewChat> {
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 720),
           child: ListView(shrinkWrap: true, padding: const EdgeInsets.all(28), children: [
-            Text(p == null ? 'Pick a project on the left' : 'New chat in ${projectLabel(p)}', style: theme.textTheme.headlineSmall),
+            Text('New chat in ${projectLabel(p)}', style: theme.textTheme.headlineSmall),
             const SizedBox(height: 16),
             Text(
               widget.canAgent
                   ? 'Ask anything, or tell Claude what to build or fix: it answers, or starts the build itself. It works as at your Mac, in ${folder ?? 'the project'}; deploys and pushes ask you first.'
-                  : 'Ask anything about ${projectLabel(p ?? '')}. This project has no code on this Mac, so nothing is built from here.',
+                  : 'Ask anything about ${projectLabel(p)}. This project has no code on this Mac, so nothing is built from here.',
               style: theme.textTheme.bodySmall,
             ),
             const SizedBox(height: 14),
@@ -527,7 +556,7 @@ class _NewChatState extends State<_NewChat> {
               child: TextField(
                 controller: _text,
                 autofocus: true,
-                enabled: p != null && !_busy,
+                enabled: !_busy,
                 minLines: 4,
                 maxLines: 12,
                 decoration: InputDecoration(
@@ -550,7 +579,7 @@ class _NewChatState extends State<_NewChat> {
               const Spacer(),
               IconButton(
                 tooltip: _recording ? 'Stop and turn it into text (⌘⇧D)' : 'Say it (⌘⇧D)',
-                onPressed: p == null || _busy || _hearing ? null : _mic,
+                onPressed: _busy || _hearing ? null : _mic,
                 style: _recording ? IconButton.styleFrom(backgroundColor: theme.colorScheme.errorContainer) : null,
                 icon: _hearing
                     ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
@@ -558,7 +587,7 @@ class _NewChatState extends State<_NewChat> {
               ),
               const SizedBox(width: 6),
               FilledButton.icon(
-                onPressed: p == null || _busy || _recording || _hearing ? null : _send,
+                onPressed: _busy || _recording || _hearing ? null : _send,
                 icon: _busy ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.send),
                 label: const Text('Send'),
               ),
@@ -784,18 +813,19 @@ class _Row extends StatelessWidget {
 
 /// A section of the side panel that folds away.
 class _Fold extends StatefulWidget {
-  const _Fold({required this.title, required this.children, this.count = 0, this.trailing});
+  const _Fold({required this.title, required this.children, this.count = 0, this.trailing, this.folded = false});
   final String title;
   final List<Widget> children;
   final int count;
   final Widget? trailing;
+  final bool folded;   // starts closed
 
   @override
   State<_Fold> createState() => _FoldState();
 }
 
 class _FoldState extends State<_Fold> {
-  bool _open = true;
+  late bool _open = !widget.folded;
 
   @override
   Widget build(BuildContext context) {

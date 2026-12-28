@@ -73,6 +73,7 @@ class _DesktopShellState extends State<DesktopShell> {
       // Again: back to the section's start.
       _navs[i].currentState?.popUntil((r) => r.isFirst);
       _splits[i].currentState?.clear();
+      if (i == 0) _workspace.currentState?.home();
       return;
     }
     setState(() {

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'busy.dart';
 import 'ideas_screen.dart' show projectLabel;
@@ -11,6 +12,7 @@ import 'note_screen.dart';
 import 'start_where.dart';
 import 'live_memo.dart';
 import 'phone_notes.dart' show closeSheet, sayKept, tellSent;
+import 'run_status.dart' show ClaudeChip;
 import 'store.dart';
 
 /// The + button: one box to type or talk into. What it becomes (a task, a chat, a note) comes after (2026-12-14).
@@ -39,16 +41,40 @@ Future<void> showCompose(BuildContext context, Store store) => showModalBottomSh
       ),
     );
 
-class _Compose extends StatefulWidget {
-  const _Compose({required this.store});
+/// The same box on a page instead of a sheet: the middle of the desktop workspace while no project is open (2026-12-28).
+class NoteBox extends StatelessWidget {
+  const NoteBox({super.key, required this.store});
   final Store store;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        body: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 720),
+            child: ListView(shrinkWrap: true, padding: const EdgeInsets.symmetric(vertical: 28), children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                child: Text('New note', style: Theme.of(context).textTheme.headlineSmall),
+              ),
+              _Compose(store: store, inline: true),
+            ]),
+          ),
+        ),
+      );
+}
+
+class _Compose extends StatefulWidget {
+  const _Compose({required this.store, this.inline = false});
+  final Store store;
+  /// On a page, not in a sheet: there is nothing to close, so it empties for the next note.
+  final bool inline;
   @override
   State<_Compose> createState() => _ComposeState();
 }
 
 class _ComposeState extends State<_Compose> {
   /// What you type is kept on this phone as you type: closed by a touch beside the sheet, it's here when you open it again.
-  late final _text = widget.store.draftText('compose');
+  late final _text = widget.store.draftText(widget.inline ? 'compose:box' : 'compose');   // each has its own words
   final _focus = FocusNode();
   LiveMemo? _live;
   /// The words just sent: saved on this phone (the box is empty again), on their way to the Mac.
@@ -75,6 +101,18 @@ class _ComposeState extends State<_Compose> {
     _focus.addListener(() => setState(() {}));
     _text.addListener(() => setState(() {}));
   }
+
+  /// Empty again, for the next note (the box on a page).
+  void _reset() {
+    _words?.dispose();
+    _words = null;
+    _sent = _held = _error = null;
+    _offline = null;
+    _busy = _chose = _offlineDone = _transcribingHere = false;
+  }
+
+  /// Done with what was in it: the sheet closes; the box on a page empties.
+  void _close() => widget.inline ? setState(_reset) : closeSheet(context);
 
   void _setWords(String id, String words) {
     _words?.dispose();
@@ -119,7 +157,7 @@ class _ComposeState extends State<_Compose> {
     final focus = FocusScope.of(context), live = LiveMemo(widget.store);   // it streams while you talk: the words come as you go
     try {
       if (!await live.hasPermission()) throw Exception('DevOS needs the microphone. Allow it in Settings → Apps → DevOS.');
-      focus.unfocus();
+      if (!widget.inline) focus.unfocus();   // the keyboard goes; on a page the box keeps ⌘⇧D to stop
       await live.start();
     } catch (e) {
       live.dispose();
@@ -192,7 +230,7 @@ class _ComposeState extends State<_Compose> {
     });
     final reply = await tellSent(context, widget.store, s);   // says so itself when it stays here, also with the sheet closed
     if (!mounted) return;
-    reply == null ? closeSheet(context) : _open((reply['item'] as Json)['id'] as String);
+    reply == null ? _close() : _open((reply['item'] as Json)['id'] as String);
   }
 
   /// The Mac didn't take it now: the memo waits on the phone. With the speech model here, its words come now, to correct.
@@ -200,7 +238,7 @@ class _ComposeState extends State<_Compose> {
     final store = widget.store;
     if (!store.speechReady || k.refused) {
       sayKept(ScaffoldMessenger.maybeOf(context), Navigator.of(context), store, k.refused ? k.error : null);
-      return closeSheet(context);
+      return _close();
     }
     k.editing = true;   // it waits for its words
     setState(() {
@@ -225,7 +263,7 @@ class _ComposeState extends State<_Compose> {
     _offlineDone = true;
     _letGo(store, k);
     sayKept(ScaffoldMessenger.maybeOf(context), Navigator.of(context), store);
-    Navigator.of(context).pop();
+    _close();
   }
 
   Future<void> _discardOffline() async {
@@ -233,7 +271,7 @@ class _ComposeState extends State<_Compose> {
     _words?.done();
     widget.store.deleteKept(_offline!);
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('Discarded')));
-    Navigator.of(context).pop();
+    _close();
   }
 
   Widget _offlineView(ThemeData theme) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -294,8 +332,14 @@ class _ComposeState extends State<_Compose> {
       await store.actOnThought(_held!, choice);
       _words?.done();
       final item = store.inbox[_held!] ?? const {};
-      if (!mounted || !(ModalRoute.of(context)?.isCurrent ?? false)) return;
-      nav.pop();
+      if (!mounted) return;
+      final current = ModalRoute.of(context)?.isCurrent ?? false;
+      if (widget.inline) {
+        setState(_reset);
+      } else if (current) {
+        nav.pop();
+      }
+      if (!current) return;
       switch (choice['action']) {
         case 'start' || 'queue' || 'follow_up' || 'new_project':
           final tid = item['task_id'] as String?;
@@ -434,11 +478,94 @@ class _ComposeState extends State<_Compose> {
 
   /// The note stays open after you add it: keep adding to it, chat about it, or start it as a task.
   void _open(String inboxId) {
-    if (!(ModalRoute.of(context)?.isCurrent ?? false)) return;   // closed by a touch meanwhile: it's among the notes
+    final current = ModalRoute.of(context)?.isCurrent ?? false;
     final nav = Navigator.of(context);
     final store = widget.store;
-    nav.pop();
+    if (widget.inline) setState(_reset);
+    if (!current) return;   // closed or covered meanwhile: it's among the notes
+    if (!widget.inline) nav.pop();
     nav.push(MaterialPageRoute(builder: (_) => NoteScreen(store: store, inboxId: inboxId)));
+  }
+
+  /// The words as they come while you talk.
+  Widget _liveWords(ThemeData theme) => ListenableBuilder(
+        listenable: widget.store,
+        builder: (context, _) {
+          final words = (widget.store.inbox[_live?.id]?['text'] as String?) ?? '';
+          return Padding(
+            padding: const EdgeInsets.only(top: 12, left: 8, right: 8),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 160),
+              child: SingleChildScrollView(
+                reverse: true,
+                child: Text(words.isEmpty ? 'Your words show here as you talk…' : words,
+                    style: words.isEmpty ? theme.textTheme.bodySmall : theme.textTheme.bodyLarge),
+              ),
+            ),
+          );
+        },
+      );
+
+  /// The box on a page, laid out like the chat's: the words, then which Claude (model and effort) beside the mic and
+  /// Send, both always there (asked 2026-12-28).
+  Widget _pageBox(ThemeData theme, bool rec, Duration d) {
+    void talk() {
+      if (!_busy) rec ? _stop() : _record();
+    }
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: CallbackShortcuts(
+        bindings: {const SingleActivator(LogicalKeyboardKey.keyD, meta: true, shift: true): talk},
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          TextField(
+            controller: _text,
+            focusNode: _focus,
+            autofocus: true,
+            readOnly: rec,
+            minLines: 4,
+            maxLines: 12,
+            keyboardType: TextInputType.text,   // wraps long lines; Enter sends instead of a new line
+            textInputAction: TextInputAction.send,
+            onSubmitted: (_) => rec ? null : _send(),
+            textCapitalization: TextCapitalization.sentences,
+            decoration: InputDecoration(
+              hintText: rec ? 'Listening… click stop (or ⌘⇧D) when done' : 'Type or talk…',
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+              contentPadding: const EdgeInsets.all(16),
+            ),
+          ),
+          if (rec && _live != null) _liveWords(theme),
+          if (_error != null) Padding(padding: const EdgeInsets.only(top: 8, left: 8), child: Text(_error!, style: TextStyle(color: theme.colorScheme.error))),
+          const SizedBox(height: 10),
+          Row(children: [
+            Expanded(
+              child: rec
+                  ? Row(children: [
+                      Icon(Icons.fiber_manual_record, color: Colors.red.shade400, size: 16),
+                      const SizedBox(width: 8),
+                      Text('Recording ${d.inMinutes}:${(d.inSeconds % 60).toString().padLeft(2, '0')}'),
+                      const SizedBox(width: 8),
+                      TextButton(onPressed: () => _stop(cancel: true), child: const Text('Cancel')),
+                    ])
+                  // A note can become a build or a chat, and each has its own pick.
+                  : Wrap(spacing: 8, runSpacing: 6, children: [ClaudeChip(store: widget.store), ClaudeChip(store: widget.store, ask: true)]),
+            ),
+            IconButton(
+              tooltip: rec ? 'Stop' : 'Record',
+              onPressed: _busy ? null : talk,
+              style: rec ? IconButton.styleFrom(backgroundColor: theme.colorScheme.errorContainer) : null,
+              icon: Icon(rec ? Icons.stop : Icons.mic_none),
+            ),
+            const SizedBox(width: 6),
+            FilledButton.icon(
+              onPressed: _busy || rec || _text.text.trim().isEmpty ? null : _send,
+              icon: _busy ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.send),
+              label: const Text('Send'),
+            ),
+          ]),
+        ]),
+      ),
+    );
   }
 
   @override
@@ -477,6 +604,7 @@ class _ComposeState extends State<_Compose> {
         ),
       );
     }
+    if (widget.inline) return _pageBox(theme, rec, d);
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
       child: SafeArea(
@@ -533,24 +661,7 @@ class _ComposeState extends State<_Compose> {
                     ),
             ),
           ]),
-          if (rec && _live != null)
-            ListenableBuilder(
-              listenable: widget.store,
-              builder: (context, _) {
-                final words = (widget.store.inbox[_live?.id]?['text'] as String?) ?? '';
-                return Padding(
-                  padding: const EdgeInsets.only(top: 12, left: 8, right: 8),
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 160),
-                    child: SingleChildScrollView(
-                      reverse: true,
-                      child: Text(words.isEmpty ? 'Your words show here as you talk…' : words,
-                          style: words.isEmpty ? theme.textTheme.bodySmall : theme.textTheme.bodyLarge),
-                    ),
-                  ),
-                );
-              },
-            ),
+          if (rec && _live != null) _liveWords(theme),
           if (_error != null) Padding(padding: const EdgeInsets.only(top: 8, left: 8), child: Text(_error!, style: TextStyle(color: theme.colorScheme.error))),
         ]),
       ),

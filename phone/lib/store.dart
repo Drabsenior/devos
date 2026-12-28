@@ -643,6 +643,18 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     } catch (_) {}
   }
 
+  /// A task the Mac refused because another session works in your folder: the same one, in its own copy.
+  Sent startInCopy(Kept k) {
+    k
+      ..body = ({...k.body}..remove('where'))
+      ..refused = false
+      ..folderBusy = false
+      ..error = null
+      ..tries = 0;   // a new request, not a late one
+    keeper.save(k);
+    return Sent(k, _send(k));
+  }
+
   /// Start a task (the reply has it). `queue`: wait for "before you leave".
   /// `inFolder`: a Claude Code session in your own checkout, as at the Mac; otherwise a build in its own copy.
   Sent startTask(String project, String prompt, {bool queue = false, bool inFolder = false}) =>
@@ -701,6 +713,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
         .post(Uri.parse('${pairing!.base}$path'), headers: _headers, body: jsonEncode(body ?? {}))
         .timeout(const Duration(seconds: 30));
     final j = jsonDecode(r.body) as Json;
+    if (j['code'] == 'folder_busy') throw FolderBusy('${j['error']}');
     if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
     return j;
   }
@@ -777,9 +790,10 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   /// Jot a note (the reply has its inbox item).
   Sent addThought(String text) => _keep('notes', '/api/inbox', {'text': text}, text: text);
 
-  /// `choice`: {action: start|queue|follow_up|new_project|note|dismiss, project?, task_id?, queue?}
+  /// `choice`: {action: start|queue|follow_up|new_project|note|dismiss, project?, task_id?, queue?, where?: copy}
+  /// Throws [FolderBusy] when it would start in your folder and another session works there.
   Future<void> actOnThought(String id, Json choice) async =>
-      _upsertInbox(await _post('/api/inbox/$id/act', {...choice, if (choice['action'] == 'start' && lastInFolder) 'where': 'folder'}));
+      _upsertInbox(await _post('/api/inbox/$id/act', {...choice, if (choice['action'] == 'start' && choice['where'] == null && lastInFolder) 'where': 'folder'}));
   Future<void> resortThought(String id) => _post('/api/inbox/$id/route');
   Future<void> retranscribe(String id) => _post('/api/inbox/$id/transcribe');
   /// A memo held in the + sheet, closed without a choice: file it like any other.
@@ -983,6 +997,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
     final client = IOClient(HttpClient()..connectionTimeout = const Duration(seconds: 10));   // a Mac that's off doesn't answer at all
     String? refused;
+    var folderBusy = false;
     try {
       final late = k.tries > 0 || DateTime.now().difference(k.at) > const Duration(seconds: 30);
       k.tries++;
@@ -1017,6 +1032,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       }
       if (r.statusCode == 403) throw Exception(_unpaired);
       if (r.statusCode ~/ 100 == 4 && j?['error'] is String) refused = j!['error'] as String;
+      folderBusy = j?['code'] == 'folder_busy';
       if (refused == null) throw Exception("Your Mac's answer didn't say it has this (HTTP ${r.statusCode})");
       k.error = refused;
     } on _Refused catch (e) {
@@ -1029,6 +1045,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       k.sending = false;
     }
     k.refused = refused != null;
+    k.folderBusy = folderBusy;
     try {
       keeper.save(k);
     } catch (_) {}   // it's still there as it was
@@ -1798,6 +1815,14 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
         .timeout(const Duration(seconds: 20));
     if (r.statusCode != 200) throw Exception((jsonDecode(r.body) as Json)['error'] ?? 'HTTP ${r.statusCode}');
   }
+}
+
+/// Another session is already working in the project's folder; the task can start in its own copy instead.
+class FolderBusy implements Exception {
+  FolderBusy(this.message);
+  final String message;
+  @override
+  String toString() => message;
 }
 
 /// The Mac heard a recording and found no words in it.

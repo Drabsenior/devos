@@ -21,6 +21,7 @@ import 'session.dart' show showSessionSettings;
 import 'phone_run_screen.dart';
 import 'project_picker.dart' show ProjectButton, pickProject;
 import 'preview_screen.dart';
+import 'start_where.dart' show offerCopy;
 import 'store.dart';
 import 'windows.dart' show OwnWindowButton;
 import 'needs_card.dart';
@@ -505,7 +506,14 @@ Future<String?> moveTask(BuildContext context, Store store, Json t) async {
     inFolder = where;
   }
   try {
-    final r = await store.moveTask(id, to, inFolder: inFolder);
+    ({String id, bool kept}) r;
+    try {
+      r = await store.moveTask(id, to, inFolder: inFolder);
+    } on FolderBusy {
+      if (!context.mounted) rethrow;
+      if (!await offerCopy(context)) return null;
+      r = await store.moveTask(id, to, inFolder: false);
+    }
     m.showSnackBar(SnackBar(content: Text(t['status'] == 'queued'
         ? 'Moved to ${projectLabel(to)}. Still queued.'
         : 'Started in ${projectLabel(to)}.${r.kept ? ' What it had changed in ${projectLabel(from)} is kept there, under Stopped.' : ''}')));

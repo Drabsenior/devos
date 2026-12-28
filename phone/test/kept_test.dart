@@ -17,7 +17,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// What the Mac does with the next requests.
-enum Does { take, takeThenBreakOff, breakOff, refuse, html, okWithoutReceipt, otherReceipt, error500, forbid, old }
+enum Does { take, takeThenBreakOff, breakOff, refuse, folderBusy, html, okWithoutReceipt, otherReceipt, error500, forbid, old }
 
 class FakeMac {
   HttpServer? _s;
@@ -58,6 +58,10 @@ class FakeMac {
         await breakOff();
       case Does.refuse:
         say(400, {'error': 'no such chat'});
+      case Does.folderBusy:   // another session works in your folder: only a copy is taken
+        if ((jsonDecode(utf8.decode(bytes)) as Json)['where'] == 'folder') return say(400, {'error': 'already working in this folder', 'code': 'folder_busy'});
+        take();
+        say(201, {'task': {'id': 'cc01', 'project': 'demo', 'status': 'running', 'prompt': 'x'}, 'received': cid});
       case Does.html:   // a page of a hotel's Wi-Fi, say
         say(200, '<html>Please log in</html>');
       case Does.okWithoutReceipt:
@@ -225,6 +229,24 @@ void main() {
           await s.sendAsNote(k).went;
           expect(mac.texts, ['to a chat that is gone']);
           expect(mac.taken.values.single['path'], '/api/inbox');
+          expect(onDisk(), isEmpty);
+        }));
+
+    test('your folder is busy: the task waits here, also after a restart, and goes to its own copy', () => real(() async {
+          final s = await start();
+          mac.does = Does.folderBusy;
+          final w = await s.startTask('demo', 'a second task', inFolder: true).went;
+          expect(w.refused, contains('already working'));
+          expect(s.waiting().single.folderBusy, isTrue);
+          final again = await start();
+          final k = again.waiting().single;
+          expect(k.folderBusy, isTrue);
+          final copy = await again.startInCopy(k).went;
+          expect((copy.reply!['task'] as Json)['id'], 'cc01');
+          expect(again.tasks['cc01'], isNotNull);   // its page can open right away
+          expect(mac.taken.values.single['prompt'], 'a second task');
+          expect(mac.taken.values.single.containsKey('where'), isFalse);
+          expect(again.waiting(), isEmpty);
           expect(onDisk(), isEmpty);
         }));
 

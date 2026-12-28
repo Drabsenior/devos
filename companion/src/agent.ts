@@ -99,6 +99,13 @@ export function continuedFrom(sessionId: string): { id: string; status: string; 
       (select task_id from events where kind = 'continued' and json_extract(data, '$.session') = ?) order by t.updated_at desc limit 5`).all(sessionId) as any;
 }
 
+/** The developer's folder takes one session at a time: two would edit the same files. The phone knows it by its code and
+ *  offers to start the task in its own copy instead (asked 2026-12-28). */
+export class FolderBusy extends Error {
+  readonly code = 'folder_busy';
+  constructor() { super('A session from the phone is already working in this folder. Follow up there, or start this one as a build in its own copy.'); }
+}
+
 /** A new Claude Code session in the developer's own checkout, as when they type `claude` in it at the Mac (2026-12-22:
  *  their choice for sessions started from the phone; "Build it" keeps its own copy). */
 export function startInFolder(project: string, prompt: string): Task {
@@ -108,7 +115,7 @@ export function startInFolder(project: string, prompt: string): Task {
   const why = whyNotContinue(folder);
   if (why) throw new Error(why.replace('this session works', 'it is'));
   const open = db.prepare("select id from tasks where folder = ? and status in ('running', 'waiting_approval')").get(folder) as { id: string } | undefined;
-  if (open) throw new Error('A session from the phone is already working in this folder. Follow up there, or start this one as a build in its own copy.');
+  if (open) throw new FolderBusy();
   const tid = id(); const t = now();
   db.prepare('insert into tasks (id, project, prompt, status, folder, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?)')
     .run(tid, project, prompt, 'running', folder, t, t);

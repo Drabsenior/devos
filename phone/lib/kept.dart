@@ -31,6 +31,7 @@ class Kept {
         edited = j['edited'] == true,
         error = j['error'] as String?,
         refused = j['refused'] == true,
+        folderBusy = j['folder_busy'] == true,
         tries = (j['tries'] as num).toInt(),
         done = j['done'] == true;
 
@@ -55,6 +56,8 @@ class Kept {
   /// Why the last try failed. [refused]: the Mac answered that it won't take it like this; only you send it again.
   String? error;
   bool refused = false;
+  /// Refused because another session works in your folder: it can start in its own copy instead.
+  bool folderBusy = false;
   int tries = 0;
   /// The Mac has it (or you deleted it): only its files are left to remove.
   bool done = false;
@@ -63,7 +66,7 @@ class Kept {
 
   Map<String, dynamic> toJson() => {
         'cid': cid, 'at': at.toIso8601String(), 'to': to, 'where': where, 'path': path, 'body': body, 'text': text, 'text_key': textKey, 'audio': audio,
-        'upload': upload, 'edited': edited, 'error': error, 'refused': refused, 'tries': tries, 'done': done,
+        'upload': upload, 'edited': edited, 'error': error, 'refused': refused, 'folder_busy': folderBusy, 'tries': tries, 'done': done,
       };
 }
 

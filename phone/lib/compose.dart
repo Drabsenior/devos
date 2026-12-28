@@ -329,7 +329,14 @@ class _ComposeState extends State<_Compose> {
     try {
       // Your corrections are what it becomes, whichever button.
       if (_edited && choice['action'] != 'dismiss' && _words!.text.trim().isNotEmpty) await _correct(route: false);
-      await store.actOnThought(_held!, choice);
+      if (!mounted) {
+        await store.actOnThought(_held!, choice);   // closed meanwhile: what you picked still happens
+        return;
+      }
+      if (!await actOrCopy(context, store, _held!, choice)) {
+        _chose = false;   // still held here, to pick something else
+        return;
+      }
       _words?.done();
       final item = store.inbox[_held!] ?? const {};
       if (!mounted) return;

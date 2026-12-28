@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class _Mac extends Store {
   final moves = <(String, String, bool)>[];
+  bool busy = false;   // another session works in that project's folder
   @override
   Future<void> loadTaskLog(String taskId) async {}
   @override
@@ -26,6 +27,7 @@ class _Mac extends Store {
   @override
   Future<({String id, bool kept})> moveTask(String taskId, String project, {required bool inFolder}) async {
     moves.add((taskId, project, inFolder));
+    if (busy && inFolder) throw FolderBusy('already working in this folder');
     tasks['new1'] = _task('running', project: project, id: 'new1');
     return (id: 'new1', kept: false);
   }
@@ -76,6 +78,22 @@ void main() {
     await _settle(tester);
     expect(s.moves, [('old1', 'devos-app', true)]);   // in the folder, as before
     expect(lastInFolder, false);   // your usual choice is untouched
+    expect(tester.widget<TaskScreen>(find.byType(TaskScreen)).taskId, 'new1');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the other folder is busy: one tap starts it there in its own copy', (tester) async {
+    final s = await _open(tester, 'interrupted')
+      ..busy = true;
+    await tester.tap(find.text('Change project'));
+    await _settle(tester);
+    await tester.tap(find.text('devos-app').last);
+    await _settle(tester);
+    await tester.tap(find.text('Move and start'));
+    await _settle(tester);
+    await tester.tap(find.text('Start in its own copy'));
+    await _settle(tester);
+    expect(s.moves, [('old1', 'devos-app', true), ('old1', 'devos-app', false)]);
     expect(tester.widget<TaskScreen>(find.byType(TaskScreen)).taskId, 'new1');
     expect(tester.takeException(), isNull);
   });

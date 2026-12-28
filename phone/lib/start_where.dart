@@ -59,6 +59,35 @@ Future<Json?> askWhere(BuildContext context, Store store, {String? guess, String
   );
 }
 
+/// Another session is working in the project's folder (2026-12-28: it only said so, and the task went nowhere). True: start
+/// this one in its own copy, beside it.
+Future<bool> offerCopy(BuildContext context) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Your folder is busy'),
+        content: const Text('Another session is working in this project\'s folder. This one can run beside it in its own copy, on its own branch: you review and merge it when it\'s done.\n\n'
+            "The copy starts from your last commit, without changes that aren't committed yet."),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Not now')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Start in its own copy')),
+        ],
+      ),
+    ) ==
+    true;
+
+/// Do what was picked for a thought; when your folder is busy, offer its own copy. False: they said not now.
+Future<bool> actOrCopy(BuildContext context, Store store, String id, Json choice) async {
+  try {
+    await store.actOnThought(id, choice);
+  } on FolderBusy {
+    if (!context.mounted) rethrow;
+    if (!await offerCopy(context)) return false;
+    await store.actOnThought(id, {...choice, 'where': 'copy'});
+  }
+  return true;
+}
+
 /// Name a new project and pick the one it's based on, if any.
 Future<Json?> askNewProject(BuildContext context, Store store, {String name = '', String basedOn = ''}) =>
     showDialog<Json>(context: context, builder: (_) => _NewProject(store: store, name: name, basedOn: basedOn));

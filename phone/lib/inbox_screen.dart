@@ -224,7 +224,7 @@ class _ThoughtCardState extends State<ThoughtCard> {
   Future<bool> _act(Json choice, {bool open = false}) async {
     setState(() => _busy = true);
     try {
-      await widget.store.actOnThought(widget.item['id'] as String, choice);
+      if (!await actOrCopy(context, widget.store, widget.item['id'] as String, choice)) return false;
       final taskId = widget.store.inbox[widget.item['id']]?['task_id'] as String?;
       if (open && taskId != null && mounted) {
         Navigator.push(

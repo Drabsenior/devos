@@ -94,6 +94,28 @@ try {
   check('a moved note lets go of its stopped build in the old project', getIdea(other.id)!.status === 'idea' && !getIdea(other.id)!.task_id);
   const g = track(ideaToTask(other.id).task);
   check('…and builds in the new one', g.project === 'shop-app');
+
+  // 7. "Your folder" is busy (2026-12-28): the phone hears why by a code, and the same request goes again for its own copy.
+  const { makeServer } = await import('../src/server.ts');
+  const srv = makeServer('move-task-test-token-0123'); await new Promise<void>(r => srv.listen(0, '127.0.0.1', () => r()));
+  try {
+    const post = async (path: string, body: unknown, cid?: string) => {
+      const r = await fetch(`http://127.0.0.1:${(srv.address() as { port: number }).port}${path}`, { method: 'POST', headers: { authorization: 'Bearer move-task-test-token-0123', 'content-type': 'application/json', ...(cid ? { 'x-devos-cid': cid } : {}) }, body: JSON.stringify(body) });
+      return { status: r.status, j: await r.json() as any };
+    };
+    const words = { project: 'shop-app', prompt: 'A second task beside the first' };
+    let r = await post('/api/tasks', { ...words, where: 'folder' }, 'busy0001');
+    check('a busy folder is refused with its code', r.status === 400 && r.j.code === 'folder_busy' && !r.j.received, r.j.error);
+    r = await post('/api/tasks', words, 'busy0001'); track(r.j.task);
+    check('…the same task then starts in its own copy, beside the running one', r.status === 201 && r.j.received === 'busy0001' && !!r.j.task.worktree && !r.j.task.folder && getTask(k.task.id)!.status === 'running');
+    db.prepare("insert into inbox (id, text, source, status, created_at, updated_at) values ('aaaa0002', 'From a memo', 'voice', 'new', ?, ?)").run(now(), now());
+    r = await post('/api/inbox/aaaa0002/act', { action: 'start', project: 'shop-app', where: 'folder' });
+    check('a memo too, and it is still there to start', r.j.code === 'folder_busy' && (db.prepare("select status from inbox where id = 'aaaa0002'").get() as any).status === 'new');
+    r = await post('/api/inbox/aaaa0002/act', { action: 'start', project: 'shop-app', where: 'copy' }); track({ id: r.j.item.task_id });
+    check('…then in its own copy', !!getTask(r.j.item.task_id)!.worktree);
+    r = await post('/api/tasks', { project: 'no-such', prompt: 'x' });
+    check('other refusals carry no code', r.status === 400 && !r.j.code);
+  } finally { srv.close(); srv.closeAllConnections(); }
 } finally {
   for (const id of all) try { stop(id); } catch { /* not started */ }
   await until(() => !all.some(id => getTask(id)!.status === 'running'), 10_000);

@@ -6,7 +6,7 @@ import { listSources, upsertSource, pull, listActivities, getActivity, bulk, rea
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
-import { listProjects, startTask, startInFolder, resume, stop, keepWaiting, continueSession, runStates, whyNotContinue, continuedFrom } from './agent.ts';
+import { FolderBusy, listProjects, startTask, startInFolder, resume, stop, keepWaiting, continueSession, runStates, whyNotContinue, continuedFrom } from './agent.ts';
 import { status as macStatus, setAway, powerAction } from './power.ts';
 import { db, listTasks, pendingApprovals } from './db.ts';
 import { projectGit } from './git.ts';
@@ -422,7 +422,7 @@ export function makeServer(token: string) {
         return send(res, 200, { approval: answer(m[1], b.decision, b.message ? String(b.message) : undefined, b.answers && typeof b.answers === 'object' ? b.answers : undefined) });
       }
       return send(res, 404, { error: 'not found' });
-    } catch (e) { return send(res, 400, { error: (e as Error).message }); }
+    } catch (e) { return send(res, 400, { error: (e as Error).message, ...(e instanceof FolderBusy ? { code: e.code } : {}) }); }
   }
 
   const wss = new WebSocketServer({ noServer: true });

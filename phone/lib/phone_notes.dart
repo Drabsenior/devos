@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 
 import 'busy.dart';
 import 'kept.dart';
+import 'start_where.dart' show offerCopy;
 import 'store.dart';
 
 /// Where something you sent is, in words.
@@ -60,10 +61,16 @@ class WaitingLines extends StatelessWidget {
 }
 
 /// After sending from a sheet or a dialog that closes: say that it's saved on this phone, and whether your Mac has it. Waits
-/// a moment for the Mac; returns its answer, or null when it's still only on this phone (you've been told).
+/// a moment for the Mac; returns its answer, or null when it's still only on this phone (you've been told). A task refused
+/// because your folder is busy is offered its own copy first.
 Future<Json?> tellSent(BuildContext context, Store store, Sent s, {Duration patience = const Duration(seconds: 5)}) async {
   final m = ScaffoldMessenger.maybeOf(context), nav = Navigator.of(context);
   final w = await s.went.timeout(store.live ? patience : const Duration(milliseconds: 300), onTimeout: () => const Went());
+  if (s.kept.folderBusy && w.refused != null && context.mounted && await offerCopy(context) && store.waiting().contains(s.kept)) {
+    if (context.mounted) return tellSent(context, store, store.startInCopy(s.kept), patience: patience);
+    store.startInCopy(s.kept);
+    return null;
+  }
   if (w.reply == null) sayKept(m, nav, store, w.refused);
   return w.reply;
 }
@@ -179,6 +186,18 @@ class _PhoneNotesScreenState extends State<PhoneNotesScreen> {
         state: Text(keptState(k), style: theme.textTheme.bodySmall?.copyWith(color: k.refused ? theme.colorScheme.error : theme.colorScheme.primary)),
         buttons: [
           BusyButton.text(onPressed: k.sending ? null : () => _sendNow(k), icon: Icons.cloud_upload_outlined, label: const Text('Send now')),
+          if (k.folderBusy)
+            BusyButton.text(
+              onPressed: k.sending
+                  ? null
+                  : () async {
+                      final w = await store.startInCopy(k).went;
+                      if (w.reply == null) throw Exception("Still on your phone: ${w.refused ?? "your Mac didn't answer"}");
+                      _say('Started in its own copy');
+                    },
+              icon: Icons.call_split,
+              label: const Text('Start in its own copy'),
+            ),
           if (k.upload && k.text.isNotEmpty) TextButton.icon(onPressed: () => _hold(k, () => _correct(k, k.text)), icon: const Icon(Icons.edit, size: 18), label: const Text('Correct')),
           if (k.upload && k.text.isEmpty && store.speechReady)
             BusyButton.text(

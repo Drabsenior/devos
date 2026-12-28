@@ -452,3 +452,11 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   notification. Under them, threads and notes due in the next two weeks. A reminder is stored as a note of kind
   `reminder` with no project, and is left out of the Notes page and of what chats, the sorter, plans and the brief read
   as notes (dates still show as due). Tested: `phone/test/reminders_test.dart`. Not run on the real phone yet.
+- **"Needs you" says what it needs** (asked 2026-12-28: "it's already built, and I'm not seeing what it needs me for"). A
+  note whose reminder went off was listed as a plain row, also when its build had ended. Now its card says which it is
+  (a question, review and merge, a clash with newer work, nothing to merge, is it live, stopped), shows what Claude asked
+  or left to do or test, and has the button for it. Read from the build's last report and git without a model
+  (`nextstep.ts`); git is looked at in the background. The same card is on the note's page. A clash can be handed to
+  Claude, there and on the review page. A note isn't due while its build runs, and is sent to the phone again when its
+  build starts, ends or is merged. Tested: `next-step-test.ts` 17/17; `phone/test/next_step_test.dart`. Not run on the
+  real phone yet.

@@ -14,6 +14,7 @@ import 'notices.dart' show ShowsTask, askingTask, askingChat;
 import 'store.dart';
 import 'windows.dart' show OwnWindowButton;
 import 'threads_screen.dart' show showThread;
+import 'next_step.dart' show NextStepCard;
 import 'phone_notes.dart' show tellSent;
 import 'project_picker.dart';
 import 'scroll_down.dart';
@@ -428,6 +429,7 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
           padding: const EdgeInsets.only(top: 6),
           child: Align(alignment: Alignment.centerLeft, child: KindChip(kind: kind)),
         ),
+      if (open) NextStepCard(store: store, idea: idea),
       if (open) ...[
         const SizedBox(height: 8),
         PriorityChips(store: store, idea: idea),

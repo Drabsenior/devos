@@ -163,7 +163,7 @@ export const merge = (id: string) => serial(() => {
   snapshot(t);
   const c = changes(id);
   if (c.merge === 'nothing') throw new Error('nothing to merge: discard this task instead');
-  if (c.merge === 'conflict') throw new Error(`conflicts with ${base} in ${c.conflicts.join(', ')}: resolving them is not built yet`);
+  if (c.merge === 'conflict') throw new Error(`conflicts with ${base} in ${c.conflicts.join(', ')}: have Claude fix it in the build's own copy first`);
   const oldTip = git(repo, ['rev-parse', base]).trim();
   let target = git(repo, ['rev-parse', branch]).trim();
   if (c.merge === 'clean') {

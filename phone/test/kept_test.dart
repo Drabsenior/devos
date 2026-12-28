@@ -96,6 +96,7 @@ File sound(String name, {int seconds = 2, String dir = 'voice-recording', bool f
 void main() {
   HttpOverrides? was;
   setUp(() async {
+    onMac = false;   // the phone's words, wherever this runs
     was = HttpOverrides.current;
     HttpOverrides.global = null;   // a real network, to the server above
     TestWidgetsFlutterBinding.ensureInitialized();
@@ -105,6 +106,7 @@ void main() {
     await HttpOverrides.runZoned(() => mac.on());
   });
   tearDown(() async {
+    onMac = Platform.isMacOS;
     HttpOverrides.global = was;
     await mac.off();
     home.deleteSync(recursive: true);
@@ -422,6 +424,18 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('the note that vanished'), findsOneWidget);
       expect(find.text('Send now'), findsOneWidget);
+    });
+
+    testWidgets('sent from the box: held for your pick; what arrives late is filed by itself', (tester) async {
+      final s = await open(tester, (s) => Scaffold(floatingActionButton: AddFab(store: s)));
+      await tester.runAsync(() => real(() async {
+            await s.addThought('now', hold: true).went;
+            await mac.off();
+            await s.addThought('from the train', hold: true).went;
+            await mac.on();
+            await s.sendKept();
+          }));
+      expect(mac.taken.values.map((t) => (t['text'], t['hold'])), [('now', true), ('from the train', false)]);
     });
 
     testWidgets('typed and not sent: there again after the sheet was closed, and after the app was', (tester) async {

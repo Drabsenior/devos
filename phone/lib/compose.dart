@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'busy.dart';
-import 'ideas_screen.dart' show projectLabel;
+import 'ideas_screen.dart' show general, projectLabel;
 import 'kept.dart';
 import 'memo.dart' show kMaxMemo;
 import 'screens.dart' show TaskScreen, WhereChoice;
@@ -14,6 +14,45 @@ import 'live_memo.dart';
 import 'phone_notes.dart' show closeSheet, sayKept, tellSent;
 import 'run_status.dart' show ClaudeChip;
 import 'store.dart';
+
+/// Where something you sent is now, in words (2026-12-29: "I click send, it disappears. Where did it go?").
+String whereIs(Store store, Json item) {
+  final status = item['status'];
+  if (item['task_id'] != null) return 'Started as a task';
+  if (const {'recording', 'transcribing', 'routing'}.contains(status)) return 'Saved. DevOS is still sorting it: you find it in Notes.';
+  if (item['idea_id'] == null) return 'Saved, nothing started: it waits in Notes, under "Needs a decision".';
+  Json? read(String k) => item[k] == null ? null : Store.decode(item[k] as String);
+  final s = read('suggestion');
+  final project = store.ideas[item['idea_id']]?['project'] ?? read('chosen')?['project'] ?? (s?['decision'] == 'idea' ? s!['project'] : general);
+  return 'Kept as a note in ${projectLabel(project)}';
+}
+
+void openWhere(NavigatorState nav, Store store, Json item) {
+  final task = item['task_id'] as String?;
+  nav.push(MaterialPageRoute(builder: (_) => task != null ? TaskScreen(store: store, taskId: task) : NoteScreen(store: store, ideaId: item['idea_id'] as String?, inboxId: item['id'] as String)));
+}
+
+/// Where a box is on the screen, to say something once the box itself is gone. [nav]: what it opens pages in; the Mac app's
+/// middle can be replaced meanwhile, and then they open in the window ([root]).
+typedef _Page = ({ScaffoldMessengerState? messenger, NavigatorState nav, NavigatorState root});
+
+/// Say it, with a button that opens it.
+void _sayWhere(_Page page, Store store, String id) {
+  final item = store.inbox[id], m = page.messenger;
+  if (item == null || m == null || !m.mounted) return;
+  m.showSnackBar(SnackBar(
+    persist: false,   // with a button, a snack bar would otherwise stay until swiped (2026-12-17)
+    duration: const Duration(seconds: 8),
+    content: Text(whereIs(store, item)),
+    action: SnackBarAction(label: 'Open', onPressed: () => openWhere(page.nav.mounted ? page.nav : page.root, store, store.inbox[id] ?? item)),
+  ));
+}
+
+/// Nobody is there to pick what it becomes: the Mac files it like any other, and you're told where.
+Future<void> _fileIt(_Page page, Store store, String id) async {
+  await store.releaseThought(id);
+  _sayWhere(page, store, id);
+}
 
 /// The + button: one box to type or talk into. What it becomes (a task, a chat, a note) comes after (2026-12-14).
 class AddFab extends StatelessWidget {
@@ -79,7 +118,7 @@ class _ComposeState extends State<_Compose> {
   LiveMemo? _live;
   /// The words just sent: saved on this phone (the box is empty again), on their way to the Mac.
   String? _sent;
-  /// A voice memo sent "on hold": the sheet stays open with its words and what DevOS thinks it is, until you pick.
+  /// Sent "on hold", typed (2026-12-29) or spoken: its words stay on screen with what DevOS thinks it is, until you pick.
   String? _held;
   bool _chose = false;   // a button on the held memo was used
   /// The memo's words, to correct before anything is done with them (asked 2026-12-18): the Mac's transcript of a held
@@ -94,6 +133,13 @@ class _ComposeState extends State<_Compose> {
 
   bool _busy = false;
   String? _error;
+  late _Page _page;   // to say where it went once this is closed
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _page = (messenger: ScaffoldMessenger.maybeOf(context), nav: Navigator.of(context), root: Navigator.of(context, rootNavigator: true));
+  }
 
   @override
   void initState() {
@@ -122,10 +168,10 @@ class _ComposeState extends State<_Compose> {
   @override
   void dispose() {
     _tick?.cancel();
-    final store = widget.store, live = _live, id = _held, waits = _offline, words = _words;
+    final store = widget.store, page = _page, live = _live, id = _held, waits = _offline, words = _words;
     final text = words?.text.trim() ?? '', edited = _edited && text.isNotEmpty, chose = _chose, offlineDone = _offlineDone;
     // Closed while recording (Back, a swipe): what was said is kept and sent, as if Stop. Only Cancel throws it away.
-    live?.stop().then((r) => r.id == null ? null : store.releaseThought(r.id!)).whenComplete(live.dispose).ignore();
+    live?.stop().then((r) => r.id == null ? null : _fileIt(page, store, r.id!)).whenComplete(live.dispose).ignore();
     // After this frame: the store tells every page about it, and none may redraw while this one goes.
     Future.microtask(() {
       if (id != null && !chose) {
@@ -133,7 +179,7 @@ class _ComposeState extends State<_Compose> {
         // "Needs a decision".
         final corrected = edited ? store.editThought(id, text, route: false).went : Future.value();
         words?.done();
-        corrected.then((_) => store.releaseThought(id)).ignore();
+        corrected.then((_) => _fileIt(page, store, id)).ignore();
       }
       if (waits != null && !offlineDone) {   // the phone's words not yet saved: they're kept with the memo
         if (text.isNotEmpty && store.waiting().contains(waits)) store.setPhoneText(waits, text, edited: edited);
@@ -184,7 +230,7 @@ class _ComposeState extends State<_Compose> {
     _tick?.cancel();
     final live = _live;
     if (live == null) return;
-    final m = ScaffoldMessenger.maybeOf(context), nav = Navigator.of(context), store = widget.store;
+    final m = ScaffoldMessenger.maybeOf(context), nav = Navigator.of(context), store = widget.store, page = _page;
     setState(() {
       _live = null;
       _recStart = null;
@@ -194,7 +240,7 @@ class _ComposeState extends State<_Compose> {
       if (cancel) return await live.cancel();
       final r = await live.stop();
       if (!mounted) {
-        if (r.id != null) await store.releaseThought(r.id!);   // nobody is here to say what it is: filed like any other
+        if (r.id != null) await _fileIt(page, store, r.id!);   // nobody is here to say what it is
         if (r.kept != null) sayKept(m, nav, store, r.kept!.refused ? r.kept!.error : null);
       } else if (r.id != null) {
         setState(() => _held = r.id);
@@ -218,7 +264,7 @@ class _ComposeState extends State<_Compose> {
     if (t.isEmpty || _sent != null) return;
     final Sent s;
     try {
-      s = widget.store.addThought(t);
+      s = widget.store.addThought(t, hold: true);
     } catch (e) {
       setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
       return;
@@ -228,9 +274,18 @@ class _ComposeState extends State<_Compose> {
       _sent = t;
       _error = null;
     });
-    final reply = await tellSent(context, widget.store, s);   // says so itself when it stays here, also with the sheet closed
-    if (!mounted) return;
-    reply == null ? _close() : _open((reply['item'] as Json)['id'] as String);
+    final store = widget.store, page = _page;
+    String? idIn(Json? reply) => (reply?['item'] as Json?)?['id'] as String?;
+    final id = idIn(await tellSent(context, store, s));   // says so itself when it stays here, also with the sheet closed
+    if (id != null && mounted) {
+      return setState(() {   // the words stay, with the buttons for what they become
+        _sent = null;
+        _held = id;
+      });
+    }
+    // Closed meanwhile, or the Mac takes long: nobody will pick, so it's filed when it's there.
+    s.went.then((w) => idIn(w.reply) == null ? null : _fileIt(page, store, idIn(w.reply)!)).ignore();
+    if (mounted) _close();
   }
 
   /// The Mac didn't take it now: the memo waits on the phone. With the speech model here, its words come now, to correct.
@@ -275,7 +330,7 @@ class _ComposeState extends State<_Compose> {
   }
 
   Widget _offlineView(ThemeData theme) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Text("Your Mac can't be reached: this note waits on your phone and goes to the Mac when it answers.", style: theme.textTheme.bodySmall),
+        Text("$theOtherUp can't be reached: this note waits on $thisDevice and goes there when it answers.", style: theme.textTheme.bodySmall),
         const SizedBox(height: 10),
         if (_transcribingHere)
           Row(children: [
@@ -303,7 +358,7 @@ class _ComposeState extends State<_Compose> {
   /// Your corrections, on the Mac. Kept on this phone either way.
   Future<void> _correct({required bool route}) async {
     final w = await widget.store.editThought(_held!, _words!.text.trim(), route: route).went;
-    if (w.reply == null) throw Exception("Your corrected words are saved on your phone. ${w.refused ?? "Your Mac isn't answering: they go there when it does."}");
+    if (w.reply == null) throw Exception("Your corrected words are saved on $thisDevice. ${w.refused ?? "$theOtherUp isn't answering: they go there when it does."}");
   }
 
   /// Check again what the memo is, with the corrected words.
@@ -322,7 +377,7 @@ class _ComposeState extends State<_Compose> {
   /// Act on the held memo: start or continue a task, chat about it, keep it as a note, or throw it away.
   Future<void> _act(Json choice) async {
     _chose = true;
-    final store = widget.store;
+    final store = widget.store, page = _page;
     final nav = Navigator.of(context);
     final m = ScaffoldMessenger.of(context);
     setState(() => _busy = true);
@@ -338,7 +393,7 @@ class _ComposeState extends State<_Compose> {
         return;
       }
       _words?.done();
-      final item = store.inbox[_held!] ?? const {};
+      final id = _held!, item = store.inbox[id] ?? const {};
       if (!mounted) return;
       final current = ModalRoute.of(context)?.isCurrent ?? false;
       if (widget.inline) {
@@ -356,12 +411,7 @@ class _ComposeState extends State<_Compose> {
           final iid = item['idea_id'] as String?;
           if (iid != null) nav.push(MaterialPageRoute(builder: (_) => NoteScreen(store: store, ideaId: iid)));
         case 'idea':
-          final iid = item['idea_id'] as String?;
-          m.showSnackBar(SnackBar(
-            persist: false,   // with a button, a snack bar would otherwise stay until swiped (2026-12-17)
-            content: const Text('Kept as a note'),
-            action: iid == null ? null : SnackBarAction(label: 'Open', onPressed: () => nav.push(MaterialPageRoute(builder: (_) => NoteScreen(store: store, ideaId: iid)))),
-          ));
+          _sayWhere(page, store, id);
         case 'dismiss':
           m.showSnackBar(const SnackBar(content: Text('Discarded')));
       }
@@ -383,6 +433,26 @@ class _ComposeState extends State<_Compose> {
         setState(() => _setWords(_held!, words));
       });
     }
+    // Settled elsewhere while this stood open (on another device, or by itself after 15 minutes).
+    if (!_chose && !_busy && (item == null ? _words != null : const {'filed', 'sent'}.contains(status))) {
+      return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        if (words.isNotEmpty) Text(words, maxLines: 6, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodyLarge),
+        const SizedBox(height: 10),
+        Text(item == null ? 'This was already sorted or discarded.' : whereIs(widget.store, item), style: theme.textTheme.bodySmall),
+        const SizedBox(height: 10),
+        Wrap(spacing: 8, children: [
+          if (item != null) FilledButton(onPressed: () => openWhere(_page.nav, widget.store, item), child: const Text('Open')),
+          TextButton(
+            onPressed: () {
+              _chose = true;   // nothing left to file
+              _close();
+            },
+            child: Text(widget.inline ? 'Write another' : 'Close'),
+          ),
+        ]),
+      ]);
+    }
+    final typed = item?['source'] == 'typed';
     final s = item?['suggestion'] == null ? null : Store.decode(item!['suggestion'] as String);
     final waiting = status == 'transcribing' || status == 'routing' || status == 'recording';
     final small = theme.textTheme.bodySmall;
@@ -395,6 +465,8 @@ class _ComposeState extends State<_Compose> {
     // A sure guess starts there; otherwise Start asks where (2026-12-25).
     final sure = !unsureWhere(s) && widget.store.projects.contains(project);
     final onProject = sure ? ' · ${projectLabel(project!)}' : '…';
+    // Kept with the project it's about, also when it reads like work to start now.
+    Json keep(String action) => {'action': action, if (decision != 'idea' && widget.store.allProjects.contains(project)) 'project': project};
     Future<void> start() async {
       final c = sure
           ? <String, dynamic>{'action': 'start', 'project': project}
@@ -410,15 +482,15 @@ class _ComposeState extends State<_Compose> {
         ('Continue task', Icons.replay, () => _act({'action': 'follow_up', 'project': project, 'task_id': s!['task_id']})),
       if (decision == 'new_project') (newProjectLabel(s), Icons.create_new_folder_outlined, startNew),
       if (decision == 'new_task' && !chatFirst) ('$taskLabel$onProject', kind == 'fix' ? Icons.build_outlined : Icons.play_arrow, start),
-      if (chatFirst) ('Chat', Icons.forum_outlined, () => _act({'action': 'chat'})),
-      if (!chatFirst && decision != 'new_task' && decision != 'follow_up' && decision != 'new_project') ('Keep as note', Icons.sticky_note_2_outlined, () => _act({'action': 'idea'})),
+      if (chatFirst) ('Chat', Icons.forum_outlined, () => _act(keep('chat'))),
+      if (!chatFirst && decision != 'new_task' && decision != 'follow_up' && decision != 'new_project') ('Keep as note', Icons.sticky_note_2_outlined, () => _act(keep('idea'))),
     ];
     final labels = buttons.map((b) => b.$1).toSet();
     final more = <(String, IconData, Future<void> Function())>[
       if (newNameOf(s).isNotEmpty && decision != 'new_project') (newProjectLabel(s), Icons.create_new_folder_outlined, startNew),
       if (!labels.any((l) => l.startsWith('Start task') || l.startsWith('Fix it'))) ('$taskLabel$onProject', kind == 'fix' ? Icons.build_outlined : Icons.play_arrow, start),
-      if (!labels.contains('Chat')) ('Chat', Icons.forum_outlined, () => _act({'action': 'chat'})),
-      if (!labels.contains('Keep as note')) ('Keep as note', Icons.sticky_note_2_outlined, () => _act({'action': 'idea'})),
+      if (!labels.contains('Chat')) ('Chat', Icons.forum_outlined, () => _act(keep('chat'))),
+      if (!labels.contains('Keep as note')) ('Keep as note', Icons.sticky_note_2_outlined, () => _act(keep('idea'))),
     ];
     return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
       if (item?['partial'] == 1)
@@ -435,7 +507,7 @@ class _ComposeState extends State<_Compose> {
           decoration: InputDecoration(
             isDense: true,
             border: const OutlineInputBorder(),
-            helperText: _edited ? 'Your corrected words are what it becomes' : 'Tap to correct anything misheard',
+            helperText: _edited ? 'Your corrected words are what it becomes' : typed ? 'Tap to change anything' : 'Tap to correct anything misheard',
           ),
         ),
         if (_edited && !waiting)
@@ -449,7 +521,7 @@ class _ComposeState extends State<_Compose> {
         Row(children: [
           const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
           const SizedBox(width: 8),
-          Text(status != 'routing' ? 'Turning speech into text…' : 'Working out what it is…', style: small),
+          Text(status != 'routing' ? 'Turning speech into text…' : 'Saved. Working out what it is…', style: small),
         ])
       else ...[
         if (item?['error'] != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(item!['error'] as String, style: small?.copyWith(color: theme.colorScheme.error))),
@@ -464,6 +536,7 @@ class _ComposeState extends State<_Compose> {
               ),
             BusyButton.text(onPressed: _busy ? null : () => _act({'action': 'dismiss'}), label: const Text('Discard')),
           ]),
+        if (words.isNotEmpty) Padding(padding: const EdgeInsets.only(bottom: 10), child: Text('Saved. What should it become?', style: theme.textTheme.titleSmall)),
         if (words.isNotEmpty)
           Wrap(spacing: 8, runSpacing: 8, children: [
             for (final (i, b) in buttons.indexed)
@@ -481,17 +554,6 @@ class _ComposeState extends State<_Compose> {
       ],
       if (_error != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_error!, style: TextStyle(color: theme.colorScheme.error))),
     ]);
-  }
-
-  /// The note stays open after you add it: keep adding to it, chat about it, or start it as a task.
-  void _open(String inboxId) {
-    final current = ModalRoute.of(context)?.isCurrent ?? false;
-    final nav = Navigator.of(context);
-    final store = widget.store;
-    if (widget.inline) setState(_reset);
-    if (!current) return;   // closed or covered meanwhile: it's among the notes
-    if (!widget.inline) nav.pop();
-    nav.push(MaterialPageRoute(builder: (_) => NoteScreen(store: store, inboxId: inboxId)));
   }
 
   /// The words as they come while you talk.
@@ -593,9 +655,9 @@ class _ComposeState extends State<_Compose> {
             Text(_sent!, maxLines: 6, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodyLarge),
             const SizedBox(height: 12),
             Row(children: [
-              Icon(Icons.phone_android, size: 18, color: theme.colorScheme.primary),
+              Icon(onMac ? Icons.laptop_mac : Icons.phone_android, size: 18, color: theme.colorScheme.primary),
               const SizedBox(width: 8),
-              Expanded(child: Text('Saved on your phone. Sending to your Mac…', style: theme.textTheme.bodySmall)),
+              Expanded(child: Text('Saved on $thisDevice. Sending to $theOther…', style: theme.textTheme.bodySmall)),
               const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
             ]),
           ]),

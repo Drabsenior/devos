@@ -1023,8 +1023,8 @@ class AppMenu extends StatelessWidget {
 List<(int, String, String)> keptOnPhone(Store store) {
   final n = store.waiting().length, refused = store.waiting().where((k) => k.refused).length, found = store.keeper.found.length;
   return [
-    (n, '$n thing${n == 1 ? '' : 's'} you sent ${n == 1 ? 'is' : 'are'} still on your phone',
-        refused > 0 ? "Your Mac didn't take $refused of them: tap to see why" : '${store.live ? 'On the way to your Mac' : 'Your Mac gets ${n == 1 ? 'it' : 'them'} when it answers'} · tap to see or send now'),
-    (found, '$found older recording${found == 1 ? '' : 's'} found on your phone', 'From before DevOS kept track of every one · tap to listen, send or delete'),
+    (n, '$n thing${n == 1 ? '' : 's'} you sent ${n == 1 ? 'is' : 'are'} still on $thisDevice',
+        refused > 0 ? "$theOtherUp didn't take $refused of them: tap to see why" : '${store.live ? 'On the way to $theOther' : '$theOtherUp gets ${n == 1 ? 'it' : 'them'} when it answers'} · tap to see or send now'),
+    (found, '$found older recording${found == 1 ? '' : 's'} found on $thisDevice', 'From before DevOS kept track of every one · tap to listen, send or delete'),
   ];
 }

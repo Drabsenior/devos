@@ -19,6 +19,7 @@ The real DevOS code. Plan: `docs/BUILD_PLAN.md`. Decisions: `docs/adr/` (follow 
 - Git status of projects: `npx tsx scripts/git-test.ts <scratch dir>` (a made-up home folder, no Claude calls; `--claude` adds three short Haiku replies); `GET /api/projects/<name>/git`.
 - Usage: `npx tsx scripts/usage-test.ts <scratch dir>` (no Claude calls); `GET /api/usage`, `POST /api/usage/refresh`.
 - Inbox and router: `npx tsx scripts/inbox-test.ts <scratch dir>` (six Haiku router calls, no agent runs).
+- Send on a note, held for your pick (Keep as note, Start task, Chat): `npx tsx scripts/hold-test.ts <scratch dir>` (no Claude calls, a stand-in sorter); the screens in `phone/test/send_choices_test.dart`.
 - Full access (chats and builds as at the Mac): `npx tsx scripts/access-test.ts <scratch dir>` (about ten small Haiku turns, 40 s); on the phone, in a separate "DevOS test" app beside the real one, `scripts/access-phone-test.ts` (its header says how to build that app). The assessments' fence: `ONLY=fence npx tsx scripts/code-chat-test.ts <scratch dir>` (no Claude calls).
 - Buttons (the push/deploy card in chats and builds, answers to closing questions, ADR 0019): `npx tsx scripts/go-ahead-test.ts <scratch dir>` (small Haiku turns).
 - Stop for a chat reply (ADR 0020): `npx tsx scripts/chat-stop-test.ts <scratch dir>` (small Haiku turns).

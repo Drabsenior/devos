@@ -11,6 +11,7 @@ import 'note_screen.dart' show replyStyle;
 import 'screens.dart' show TaskScreen, statusLabel;
 import 'prompts_screen.dart' show ago;
 import 'store.dart';
+import 'windows.dart' show OwnWindowButton;
 import 'scroll_down.dart';
 import 'preview_screen.dart';
 
@@ -45,7 +46,7 @@ class LiveRow extends StatelessWidget {
           title: Text('${session['title'] ?? 'Claude Code session'}', maxLines: 2, overflow: TextOverflow.ellipsis),
           subtitle: Text('${projectLabel(session['project'])} · ${liveStatus(session['status'])} · ${session['where']}',
               maxLines: 1, overflow: TextOverflow.ellipsis),
-          trailing: liveStatusIcon(context, session['status']),
+          trailing: Row(mainAxisSize: MainAxisSize.min, children: [liveStatusIcon(context, session['status']), OwnWindowButton('live:${session['id']}')]),
           onTap: () => Navigator.push(context,
               MaterialPageRoute(builder: (_) => LiveSessionScreen(store: store, id: session['id'] as String, title: session['title'] as String?))),
         ),
@@ -166,6 +167,7 @@ class _LiveSessionScreenState extends State<LiveSessionScreen> {
       appBar: AppBar(
         title: Text('${s?['title'] ?? widget.title ?? 'Claude Code session'}', maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: [
+          OwnWindowButton('live:${widget.id}'),
           if (s?['project'] != null)
             IconButton(
               tooltip: 'Preview',

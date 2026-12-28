@@ -22,6 +22,7 @@ import 'phone_run_screen.dart';
 import 'project_picker.dart' show ProjectButton, pickProject;
 import 'preview_screen.dart';
 import 'store.dart';
+import 'windows.dart' show OwnWindowButton;
 import 'needs_card.dart';
 import 'choices.dart';
 
@@ -624,6 +625,7 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
           appBar: AppBar(
             bottom: answering ? null : chatBuildBar(context, store, onBuild: true, taskId: taskId),
             actions: [
+              OwnWindowButton('task:$taskId'),
               if (t != null && t['worktree'] != null && !const ['merged', 'discarded', 'queued'].contains(t['status']))
                 BusyIconButton(
                   tooltip: "Terminal in this task's copy",

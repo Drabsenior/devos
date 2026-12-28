@@ -1,7 +1,7 @@
 // Buttons under what Claude says (asked 2026-12-23: "instead of typing out everything … an option button … not just here,
 // across the platform"): when a chat reply or a finished build ends with a question, Claude gives its answers as
-// options; they pick one or more and press Send (ADR 0020), which sends them as the developer's message. Nothing waits
-// for it, so it also works hours later. Questions a
+// options; a tap sends one as the developer's message, holding picks several, and tapping another afterwards replaces the
+// first (ADR 0031). Nothing waits for it, so it also works hours later. Questions a
 // build can't go on without are AskUserQuestion's, and a push or deploy has its own card (asks.ts).
 import { tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
@@ -10,7 +10,7 @@ export type Option = { label: string; send: string };
 export const OPTIONS_TOOL = 'mcp__devos__offer_options', BUILD_TOOL = 'mcp__devos__start_build';
 
 export const optionsTool = (save: (options: Option[]) => void) => tool('offer_options',
-  'Show the developer 2 to 4 answers to the question your reply ends with, as buttons under it; they pick one or more and press Send, and what they picked is their next message. '
+  'Show the developer the answers to the question your reply ends with, as buttons under it: 2, or 3 or 4 only when there really are that many. One tap sends that answer as their next message; they can also hold to pick several, which you get as a numbered list to do in that order, as one task. They can tap another afterwards to change their mind. '
   + 'Call it just BEFORE you write your final reply, then write the reply, question included. For a yes or no, a choice, or what to do next.',
   { options: z.array(z.object({
     label: z.string().describe('The button: 1 to 5 words, e.g. "Yes, fix it", "Only the footer", "Not now"'),
@@ -24,7 +24,7 @@ export const optionsTool = (save: (options: Option[]) => void) => tool('offer_op
 
 /** Told to chats and builds alike. */
 export const OPTIONS_RULE = `When what you write ends with a question they can answer by choosing (yes or no, which one, what next), call the
-  devos offer_options tool with the answers just before you write it: they pick and press Send instead of typing. Never ask
+  devos offer_options tool with the answers just before you write it, as few as will do: they tap one instead of typing. Never ask
   them to type "yes", "confirm", "go ahead" or a command back to you.`;
 
 export const DEPLOY_RULE = `When they told you to push, deploy or publish, don't ask for their go-ahead in words: run the command. DevOS holds it, shows

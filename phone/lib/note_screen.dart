@@ -7,7 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'busy.dart';
 import 'due_screen.dart' show DueEditor;
 import 'ideas_screen.dart';
-import 'inbox_screen.dart' show CaptureBar, ThoughtCard, showError;
+import 'inbox_screen.dart' show CaptureBar, ThoughtCard, showError, PickedLine, pickedThought;
 import 'session.dart';
 import 'screens.dart' show TaskScreen, HomeButton;
 import 'notices.dart' show ShowsTask, askingTask, askingChat;
@@ -305,6 +305,8 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
                 ),
               ),
             ),
+          if (idea != null)
+            if (pickedThought(store, ideaId: _ideaId) case final i?) PickedLine(store: store, item: i),
           ScrollDownExpanded(
             controller: _scroll,
             child: ListView(
@@ -339,7 +341,7 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
                     Text('Talking it through', style: theme.textTheme.titleSmall),
                   // One timeline (asked 2026-12-18): the conversation and the build's work, in order.
                   ...sessionTimeline(context, store, chatId: chatId, taskId: idea?['task_id'] as String?, onKeep: idea == null ? null : (id) => _addToNote(id),
-                      onSay: idea == null ? null : (t) async => store.noteSay(_ideaId!, t, code: _code)),
+                      onSay: idea == null ? null : (t, {of}) async => store.noteSay(_ideaId!, t, code: _code, of: of)),
                 ],
               ],
             ),

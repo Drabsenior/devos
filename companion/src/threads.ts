@@ -621,7 +621,7 @@ ${briefContext(since)}`;
 }
 
 /** The tools of the brief chat (an in-process MCP server: nothing else is reachable from it). */
-export function briefTools() {
+export function briefTools(built: (taskId: string) => void = () => {}) {
   const ok = (text: string) => ({ content: [{ type: 'text' as const, text }] });
   const fail = (e: unknown) => ({ content: [{ type: 'text' as const, text: `Failed: ${(e as Error).message}` }], isError: true });
   return createSdkMcpServer({ name: 'threads', version: '1.0.0', tools: [
@@ -633,7 +633,7 @@ export function briefTools() {
       async a => { try { const t = addThread(a.project, a.title, a.left, a.status ?? 'open'); return ok(`Added to ${t.project}: ${t.title} (${t.id})`); } catch (e) { return fail(e); } }),
     tool('start_build', 'Start a DevOS build of a thread now, in its project, with their instruction.',
       { id: z.string(), instructions: z.string().optional() },
-      async a => { try { const r = buildThread(a.id, a.instructions ?? ''); return ok(`Build started: task ${r.task.id} in ${r.task.project}`); } catch (e) { return fail(e); } }),
+      async a => { try { const r = buildThread(a.id, a.instructions ?? ''); built(r.task.id); return ok(`Build started: task ${r.task.id} in ${r.task.project}`); } catch (e) { return fail(e); } }),
   ] });
 }
 

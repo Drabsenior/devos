@@ -1,7 +1,7 @@
 # ADR 0020: Pick then Send, and Stop for a chat reply
 
 ## Status
-Proposed (2026-12-25). Replaces "a tap sends that answer" in point 3 of ADR 0019. The push/deploy card is unchanged.
+Proposed (2026-12-25). Point 1 is replaced by ADR 0031 (2026-12-29). Replaces "a tap sends that answer" in point 3 of ADR 0019. The push/deploy card is unchanged.
 
 ## Context
 Asked 2026-12-25: a tapped choice couldn't be taken back, two couldn't be picked, and a chat reply had no Stop (a build has one).

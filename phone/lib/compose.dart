@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'busy.dart';
 import 'ideas_screen.dart' show projectLabel;
+import 'inbox_screen.dart' show changePick;
 import 'kept.dart';
 import 'memo.dart' show kMaxMemo;
 import 'screens.dart' show TaskScreen, WhereChoice;
@@ -325,6 +327,7 @@ class _ComposeState extends State<_Compose> {
     final store = widget.store;
     final nav = Navigator.of(context);
     final m = ScaffoldMessenger.of(context);
+    final id = _held!, before = store.inbox[id];   // a discarded one is gone from the list afterwards
     setState(() => _busy = true);
     try {
       // Your corrections are what it becomes, whichever button.
@@ -347,11 +350,17 @@ class _ComposeState extends State<_Compose> {
         nav.pop();
       }
       if (!current) return;
+      // What was picked, so it can be changed afterwards (ADR 0031).
+      SnackBar picked(String said) => SnackBar(
+            persist: false,   // with a button, a snack bar would otherwise stay until swiped (2026-12-17)
+            content: Text(said),
+            action: SnackBarAction(label: 'Change', onPressed: () => changePick(nav.context, store, {...?before, ...item, 'id': id, 'chosen': jsonEncode(choice)})),
+          );
       switch (choice['action']) {
         case 'start' || 'queue' || 'follow_up' || 'new_project':
           final tid = item['task_id'] as String?;
           if (tid != null && choice['action'] != 'queue') nav.push(MaterialPageRoute(builder: (_) => TaskScreen(store: store, taskId: tid)));
-          if (choice['action'] == 'queue') m.showSnackBar(const SnackBar(content: Text('Queued. It runs after your "before you leave" check.')));
+          if (choice['action'] == 'queue') m.showSnackBar(picked('Queued. It runs after your "before you leave" check.'));
         case 'chat':
           final iid = item['idea_id'] as String?;
           if (iid != null) nav.push(MaterialPageRoute(builder: (_) => NoteScreen(store: store, ideaId: iid)));
@@ -363,7 +372,7 @@ class _ComposeState extends State<_Compose> {
             action: iid == null ? null : SnackBarAction(label: 'Open', onPressed: () => nav.push(MaterialPageRoute(builder: (_) => NoteScreen(store: store, ideaId: iid)))),
           ));
         case 'dismiss':
-          m.showSnackBar(const SnackBar(content: Text('Discarded')));
+          m.showSnackBar(picked('Discarded'));
       }
     } catch (e) {
       _chose = false;   // nothing was done with it: closing the sheet files it
@@ -465,14 +474,7 @@ class _ComposeState extends State<_Compose> {
             BusyButton.text(onPressed: _busy ? null : () => _act({'action': 'dismiss'}), label: const Text('Discard')),
           ]),
         if (words.isNotEmpty)
-          Wrap(spacing: 8, runSpacing: 8, children: [
-            for (final (i, b) in buttons.indexed)
-              i == 0
-                  ? BusyButton(onPressed: _busy ? null : b.$3, icon: b.$2, label: Text(b.$1))
-                  : BusyButton.tonal(onPressed: _busy ? null : b.$3, icon: b.$2, label: Text(b.$1)),
-            for (final b in more) BusyButton.outlined(onPressed: _busy ? null : b.$3, icon: b.$2, label: Text(b.$1)),
-            BusyButton.text(onPressed: _busy ? null : () => _act({'action': 'dismiss'}), label: const Text('Discard')),
-          ]),
+          MemoButtons(key: ValueKey('memo-$_held'), main: buttons, more: more, busy: _busy, onDiscard: () => _act({'action': 'dismiss'})),
         // Where Start runs, when starting it is what this memo looks like.
         if (words.isNotEmpty && decision == 'new_task' && !chatFirst) ...[
           const SizedBox(height: 12),
@@ -673,5 +675,41 @@ class _ComposeState extends State<_Compose> {
         ]),
       ),
     );
+  }
+}
+
+typedef MemoButton = (String, IconData, Future<void> Function());
+
+/// What to do with a memo just said, in few buttons (asked 2026-12-29): what it looks like and one more; "Other…" shows
+/// the rest, and Discard.
+class MemoButtons extends StatefulWidget {
+  const MemoButtons({super.key, required this.main, required this.more, required this.onDiscard, this.busy = false});
+  final List<MemoButton> main, more;
+  final Future<void> Function() onDiscard;
+  final bool busy;
+
+  @override
+  State<MemoButtons> createState() => _MemoButtonsState();
+}
+
+class _MemoButtonsState extends State<MemoButtons> {
+  bool _others = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final all = [...widget.main, ...widget.more];
+    final busy = widget.busy;
+    return Wrap(spacing: 8, runSpacing: 8, children: [
+      for (final (i, b) in (_others ? all : all.take(2)).indexed)
+        i == 0
+            ? BusyButton(onPressed: busy ? null : b.$3, icon: b.$2, label: Text(b.$1))
+            : i < widget.main.length
+                ? BusyButton.tonal(onPressed: busy ? null : b.$3, icon: b.$2, label: Text(b.$1))
+                : BusyButton.outlined(onPressed: busy ? null : b.$3, icon: b.$2, label: Text(b.$1)),
+      if (_others)
+        BusyButton.text(onPressed: busy ? null : widget.onDiscard, label: const Text('Discard'))
+      else
+        TextButton(onPressed: () => setState(() => _others = true), child: const Text('Other…')),
+    ]);
   }
 }

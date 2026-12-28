@@ -217,9 +217,9 @@ function conversation(a: Activity): string {
 }
 
 /** Talk about it: add detail, or push back on the assessment. Claude can look in the project's code (read-only). */
-export function activitySay(id: string, text: string, late = false) {
+export function activitySay(id: string, text: string, late = false, of?: string) {
   const a = getRow(id); if (!a) throw new Error('no such activity');
-  const r = say(a.chat_id, text, a.project, null, true, id, { late });
+  const r = say(a.chat_id, text, a.project, null, true, id, { late, of });
   if (!a.chat_id) save(id, { chat_id: r.chat.id });
   return r;
 }

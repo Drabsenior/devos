@@ -4,6 +4,7 @@
 import { randomBytes } from 'node:crypto';
 import type { PermissionResult } from '@anthropic-ai/claude-agent-sdk';
 import { db, now, getApproval, getTask, type Approval } from './db.ts';
+import { checkpoint } from './review.ts';
 import { emit } from './events.ts';
 import { remember, suggestedRules, outwardAction } from './memory.ts';
 
@@ -50,6 +51,9 @@ export function answer(approvalId: string, decision: 'allow' | 'deny', message?:
     const given = Object.fromEntries(Object.entries(answers ?? {}).filter(([, v]) => typeof v === 'string' && v.trim()).map(([q, v]) => [q, v.trim()]));
     if (decision === 'allow' && !Object.keys(given).length) throw new Error('no answer given');
     waiting.delete(approvalId);
+    const t = decision === 'allow' && a.task_id ? getTask(a.task_id) : undefined;   // before the build goes on: a way back
+    const point = t ? checkpoint(t) : null;
+    if (point) db.prepare('update approvals set point = ? where id = ?').run(JSON.stringify(point), approvalId);
     const updated = settle(approvalId, decision === 'allow' ? 'answered' : 'denied', decision === 'allow' ? JSON.stringify(given) : (message ?? null));
     w.before?.();
     w.resolve(decision === 'allow' ? { behavior: 'allow', updatedInput: { ...input, answers: given } }

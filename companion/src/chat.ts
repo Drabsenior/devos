@@ -28,6 +28,7 @@ import { geminiKey } from './voice.ts';
 import { absPath, bypassOn, closedToAssess, linkedFolder, projectFolders, repoDir, SECRET } from './folders.ts';
 import { guardFor, danger, outwardAction, OUTWARD } from './memory.ts';
 import { queueAsk, dropAsk, describe, answer as answerAsk } from './asks.ts';
+import type { Built } from './takeback.ts';
 import { optionsTool, beforeOptions, BUILD_TOOL, OPTIONS_TOOL, OPTIONS_RULE, DEPLOY_RULE } from './options.ts';
 import { isBriefChat, briefSystem, briefTools } from './threads.ts';
 import { projectKnowledge, projectFolder, refsText } from './context.ts';
@@ -39,7 +40,7 @@ const GEMINI_CHAT = process.env.DEVOS_GEMINI_CHAT_MODEL ?? 'gemini-3.5-flash';
 const HISTORY = 30;   // messages of the chat sent back each turn
 
 export type Chat = { id: string; project: string | null; title: string; created_at: string; updated_at: string; idea_id: string | null; activity_id?: string | null };
-export type Msg = { id: string; chat_id: string; role: 'you' | 'claude'; text: string; status: 'writing' | 'done' | 'error'; error: string | null; cost_usd: number | null; at: string; looked?: string | null; options?: string | null };
+export type Msg = { id: string; chat_id: string; role: 'you' | 'claude'; text: string; status: 'writing' | 'done' | 'error'; error: string | null; cost_usd: number | null; at: string; looked?: string | null; options?: string | null; choice_of?: string | null; built?: string | null };
 
 const id = () => randomBytes(4).toString('hex');
 const getChat = (cid: string) => db.prepare('select * from chats where id = ?').get(cid) as Chat | undefined;
@@ -219,7 +220,7 @@ const movable = (note: ReturnType<typeof getIdea>, act: ReturnType<typeof getAct
 const MOVE_TOOL = 'mcp__devos__move_note';
 /** No Ask/Build switch (asked 2026-12-23: "if I tell it to build it should build, if I ask a question it should answer"):
  *  Claude tells which from their words and starts the build itself, the way the box's Build did (session.ts). */
-function chatTools(owner: { kind: 'note' | 'activity'; id: string } | null, save: Parameters<typeof optionsTool>[0], undecided: () => boolean, stopped: () => boolean, builds = true) {
+function chatTools(owner: { kind: 'note' | 'activity'; id: string } | null, save: Parameters<typeof optionsTool>[0], undecided: () => boolean, stopped: () => boolean, built: (b: Built) => void, builds = true) {
   const look = recordTools(owner && `${owner.kind}:${owner.id}`);
   if (!owner || !builds) return createSdkMcpServer({ name: 'devos', version: '1.0.0', tools: [optionsTool(save), ...look] });
   const { kind, id } = owner;
@@ -254,6 +255,7 @@ function chatTools(owner: { kind: 'note' | 'activity'; id: string } | null, save
           if (note && !note.task_id && w.new_project) placeIdea(id, { new_project: w.new_project, based_on: w.based_on });
           else if (note && w.here) placeIdea(id, { project: note.project });
           const r = sessionBuild(kind, id, a.instructions);
+          built(r);
           const said = r.how === 'started' ? 'Build started; it shows in this conversation.' : r.how === 'sent' ? 'Sent to the build: it goes on from where it stopped.'
             : 'The build is still working: it gets this the moment it finishes.';
           return { content: [{ type: 'text' as const, text: said }] };
@@ -314,7 +316,7 @@ function update(mid: string, f: Partial<Msg>) {
 }
 
 /** Add your message, then stream Claude's answer to the phone ('chat' events). Returns at once with both messages. */
-export function say(cid: string | null, text: string, project: string | null = null, ideaId: string | null = null, code = false, activityId: string | null = null, how: { investigate?: boolean; late?: boolean } = {}) {
+export function say(cid: string | null, text: string, project: string | null = null, ideaId: string | null = null, code = false, activityId: string | null = null, how: { investigate?: boolean; late?: boolean; of?: string } = {}) {
   text = text.trim(); if (!text) throw new Error('say something first');
   const t = now();
   if (!cid) {
@@ -323,20 +325,28 @@ export function say(cid: string | null, text: string, project: string | null = n
     if (ideaId) linkChat(ideaId, cid);
   }
   const c = getChat(cid); if (!c) throw new Error('no such chat');
+  // `of`: it was picked from the buttons under that reply. Picked again, with nothing else said since, it replaces the
+  // first pick: the reply to it is stopped, and what that started is taken back (ADR 0031).
+  const all = how.of ? messages(cid) : [], at = all.findIndex(m => m.id === how.of && m.role === 'claude');
+  const since = at < 0 ? [] : all.slice(at + 1), mine = since.filter(m => m.role === 'you');
+  const of = at >= 0 && mine.every(m => m.choice_of === how.of) ? how.of! : null, again = !!of && mine.length > 0;
+  if (again && (mine.at(-1)!.text === text || mine.at(-1)!.text.endsWith(`\n${text}`))) return { chat: c, messages: [] };   // the same again
+  if (again) stopReply(cid);
+  const undo = again ? messages(cid).slice(at + 1).flatMap(m => m.role === 'claude' && m.built ? JSON.parse(m.built) as Built[] : []) : [];
   // A card waits in this chat: a plain yes, typed or said, is the tap (they're looking at the exact command). Anything
   // else ends the wait: nothing runs, and Claude answers what they said. `late`: it waited on the phone for the Mac, so it
   // was said before this card was there: never a yes to it.
-  const held = [...holding.get(cid) ?? []], yes = !how.late && held.length === 1 && JUST_YES.test(text);
+  const held = [...holding.get(cid) ?? []], yes = !how.late && !again && held.length === 1 && JUST_YES.test(text);
   if (!yes) for (const h of held) h.end();
-  const you: Msg = { id: id(), chat_id: cid, role: 'you', text, status: 'done', error: null, cost_usd: null, at: t };
+  const you: Msg = { id: id(), chat_id: cid, role: 'you', text: again ? `I changed my mind. Instead of what I picked before:\n${text}` : text, status: 'done', error: null, cost_usd: null, at: t, choice_of: of };
   const reply: Msg = { id: id(), chat_id: cid, role: 'claude', text: '', status: 'writing', error: null, cost_usd: null, at: new Date(Date.parse(t) + 1).toISOString() };
   if (yes) {
-    db.prepare('insert into chat_messages (id, chat_id, role, text, status, at) values (?, ?, ?, ?, ?, ?)').run(you.id, cid, you.role, text, you.status, t);
+    db.prepare('insert into chat_messages (id, chat_id, role, text, status, at, choice_of) values (?, ?, ?, ?, ?, ?, ?)').run(you.id, cid, you.role, you.text, you.status, t, of);
     emit(null, 'chat', { chat: c, message: you });
     answerAsk(held[0].ask, 'allow');
     return { chat: c, messages: [you] };
   }
-  for (const m of [you, reply]) db.prepare('insert into chat_messages (id, chat_id, role, text, status, error, cost_usd, at) values (?, ?, ?, ?, ?, ?, ?, ?)').run(m.id, m.chat_id, m.role, m.text, m.status, m.error, m.cost_usd, m.at);
+  for (const m of [you, reply]) db.prepare('insert into chat_messages (id, chat_id, role, text, status, error, cost_usd, at, choice_of) values (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(m.id, m.chat_id, m.role, m.text, m.status, m.error, m.cost_usd, m.at, m.choice_of ?? null);
   db.prepare('update chats set updated_at = ? where id = ?').run(t, cid);
   const ideaOf = getChat(cid)!.idea_id; if (ideaOf && getIdea(ideaOf)) touchIdea(ideaOf);
   emit(null, 'chat', { chat: getChat(cid), message: you });
@@ -347,7 +357,9 @@ export function say(cid: string | null, text: string, project: string | null = n
     update(reply.id, { text: STOPPED, status: 'done' });
     emit(null, 'chat', { chat: getChat(cid), message: db.prepare('select * from chat_messages where id = ?').get(reply.id) });
   } });
-  void withGit(c.project, messages(cid).filter(m => m.role === 'you').slice(-4).map(m => m.text), () => answer(c, reply, code, !!how.investigate));
+  // What the first pick started is stopped and taken back before Claude reads the second.
+  const undone = undo.length ? import('./takeback.ts').then(m => m.inTurn(`chat:${c.id}`, () => m.takeBack(undo))).catch(e => [`Couldn't take back the first pick: ${(e as Error).message}`]) : Promise.resolve([] as string[]);
+  void undone.then(took => withGit(c.project, messages(cid).filter(m => m.role === 'you').slice(-4).map(m => m.text), () => answer(c, reply, code, !!how.investigate, again ? took : null)));
   return { chat: getChat(cid)!, messages: [you, reply] };
 }
 
@@ -475,7 +487,8 @@ Write it for their phone:
 End with buttons (offer_options): your first question's answers when there is one, otherwise the next step, e.g. "Build
 the fix" (send: "Build the fix you found") and "Not now" (send: "Not now: I'll come back to this").)`;
 
-async function answer(c: Chat, reply: Msg, code = false, investigate = false) {
+/** `took`: set when this answers a changed pick, with what was taken back of the first. */
+async function answer(c: Chat, reply: Msg, code = false, investigate = false, took: string[] | null = null) {
   const turn = writing.get(reply.id); if (!turn) return;   // stopped before it began
   // The sandbox copy, or the real folder the developer linked to this project; with neither, no folder of its own.
   // An activity with a build not merged yet: the chat reads the build's own copy (its branch), so "is it built? tested?"
@@ -494,11 +507,14 @@ async function answer(c: Chat, reply: Msg, code = false, investigate = false) {
   const transcript = past.map(m => `${m.role === 'you' ? 'Developer' : 'You'}: ${m.text}`).join('\n\n');
   // Each reply is a new session: without this, what their instructions say to do at the start of one comes with every answer.
   const underWay = root ? '(DevOS: this conversation is under way. No start-of-conversation reminders or checklists in this reply.)\n\n' : '';
-  const prompt = (transcript ? `The chat so far:\n\n${transcript}\n\n${underWay}Developer: ${last.text}` : last.text) + (investigate && root ? `\n\n${INVESTIGATE}` : '');
+  const changed = took ? `\n\n(DevOS: they changed their mind about your buttons.${took.length ? ` Done already: ${took.join(' ')}` : ''} If you changed or ran anything yourself for the first pick, undo what can be undone and say what can't.)` : '';
+  const prompt = (transcript ? `The chat so far:\n\n${transcript}\n\n${underWay}Developer: ${last.text}` : last.text) + changed + (investigate && root ? `\n\n${INVESTIGATE}` : '');
   let text = ''; let lastSent = 0;
   let over = false, q: ReturnType<typeof query> | null = null;   // over: ended by them (Stop, or something else said at a card)
   const cut = new AbortController(), asks = new Map<string, string>();   // asks: its cards still waiting, and what each would do
-  const taps: string[] = [], words = beforeOptions(); let options: string | null = null;   // what they tapped; the reply's buttons
+  const taps: string[] = (took ?? []).map(x => `> ${x}`), words = beforeOptions(); let options: string | null = null;   // what they tapped; the reply's buttons
+  const made: Built[] = [];   // builds this reply set going, written down at once: a Stop mustn't lose them
+  const built = (b: Built) => { made.push(b); update(reply.id, { built: JSON.stringify(made) }); };
   const push = (force = false) => {   // a few updates a second is plenty for the phone
     if (over || (!force && Date.now() - lastSent < 250)) return;
     lastSent = Date.now(); flash('chat_delta', { chat_id: c.id, id: reply.id, text, doing });
@@ -565,7 +581,7 @@ async function answer(c: Chat, reply: Msg, code = false, investigate = false) {
     // The morning brief's chat (threads.ts): Claude with the developer's list, and tools to act on it; never Gemini.
     const brief = !root && isBriefChat(c.id);
     const owner = c.activity_id ? { kind: 'activity' as const, id: c.activity_id } : c.idea_id && getIdea(c.idea_id) ? { kind: 'note' as const, id: c.idea_id } : null;
-    const mcpServers = { devos: chatTools(brief ? null : owner, o => { options = JSON.stringify(o); }, words.askedWhileBuilding, () => over) };
+    const mcpServers = { devos: chatTools(brief ? null : owner, o => { options = JSON.stringify(o); }, words.askedWhileBuilding, () => over, built) };
     if (!root && !brief && !owner && engine() === 'gemini') {
       try {
         const g = await geminiAnswer(system(c.project, c.idea_id, null, true, null, last.text), past, last,
@@ -599,7 +615,7 @@ async function answer(c: Chat, reply: Msg, code = false, investigate = false) {
     const setup = root && investigate
       ? { settingSources: ['user', 'project', 'local'], permissionMode: 'default', cwd: root, maxTurns: 40,
           disallowedTools: ['AskUserQuestion', 'EnterPlanMode', ...EDITS],
-          mcpServers: { devos: chatTools(owner, o => { options = JSON.stringify(o); }, words.askedWhileBuilding, () => over, false) }, allowedTools: [OPTIONS_TOOL, ...RECORD_TOOLS],
+          mcpServers: { devos: chatTools(owner, o => { options = JSON.stringify(o); }, words.askedWhileBuilding, () => over, built, false) }, allowedTools: [OPTIONS_TOOL, ...RECORD_TOOLS],
           hooks: { PreToolUse: [{ hooks: [lookHook] }], PostToolUse: [{ hooks: [seen] }] },
           canUseTool: async (tool: string, input: Record<string, unknown>) => looks(tool, input)
             ? { behavior: 'allow' as const, updatedInput: input } : { behavior: 'deny' as const, message: LOOK_ONLY } }
@@ -613,7 +629,7 @@ async function answer(c: Chat, reply: Msg, code = false, investigate = false) {
               ? { behavior: 'allow' as const, updatedInput: input } : hold(tool, input, o) }
       : brief
         // No built-in tools at all: only its own, allowed by name (nothing else exists to ask about).
-        ? { tools: [], mcpServers: { ...mcpServers, threads: briefTools() }, allowedTools: BRIEF_TOOLS, permissionMode: 'dontAsk', maxTurns: 12, cwd: DATA }
+        ? { tools: [], mcpServers: { ...mcpServers, threads: briefTools(id => built({ how: 'started', task_id: id })) }, allowedTools: BRIEF_TOOLS, permissionMode: 'dontAsk', maxTurns: 12, cwd: DATA }
         : { tools: ['WebSearch', 'WebFetch', ...(memDir ? ['Read'] : [])], mcpServers, canUseTool: webOnly, hooks: { PreToolUse: [{ hooks: [webHook] }] }, permissionMode: 'default', maxTurns: 10, cwd: DATA };
     const instructions = system(c.project, c.idea_id, root ? { folder, started: past.length > 0 } : null, !root, c.activity_id ?? null, last.text);
     let choice = claudeChoice('chat');   // the chat's own pick, else the same Claude as builds (claude.ts)
@@ -711,10 +727,10 @@ async function geminiAnswer(sys: string, past: Msg[], last: Msg, onText: (t: str
 }
 
 /** Talk about a note: its conversation, started on first use. */
-export function noteSay(ideaId: string, text: string, code = false, late = false) {
+export function noteSay(ideaId: string, text: string, code = false, late = false, of?: string) {
   const i = getIdea(ideaId); if (!i) throw new Error('no such note');
   const c = i.chat_id ? getChat(i.chat_id) : undefined;
-  return say(c ? c.id : null, text, i.project, ideaId, code, null, { late });
+  return say(c ? c.id : null, text, i.project, ideaId, code, null, { late, of });
 }
 
 /** Answer the note itself (it asks something, or the developer tapped "Ask Claude"). */

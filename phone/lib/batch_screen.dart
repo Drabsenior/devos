@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'busy.dart';
 import 'ideas_screen.dart' show NotesScreen, general, projectLabel;
 import 'inbox_screen.dart' show showError;
+import 'look.dart';
 import 'memo.dart';
 import 'note_screen.dart' show showNote;
 import 'project_picker.dart' show pickProject;
@@ -246,7 +247,7 @@ class BatchScreen extends StatelessWidget {
     final theme = Theme.of(context), hold = b['hold'] as Json?;
     return [
       Card(
-        margin: const EdgeInsets.only(bottom: 10),
+        margin: spaced(context, const EdgeInsets.only(bottom: 10)),
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -310,7 +311,7 @@ List<Widget> _report(BuildContext context, Store store, Json b) {
     final waits = ((b['waits'] as List?) ?? const []).cast<Json>();
     return [
       Card(
-        margin: const EdgeInsets.only(bottom: 10),
+        margin: spaced(context, const EdgeInsets.only(bottom: 10)),
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -514,7 +515,7 @@ class _PrepCard extends StatelessWidget {
     final left = unanswered(store, note), unsent = asks.any((a) => a['status'] == 'pending') && left == 0;
     final settled = asks.where((a) => a['status'] != 'pending').toList();
     return Card(
-      margin: const EdgeInsets.only(bottom: 10),
+      margin: spaced(context, const EdgeInsets.only(bottom: 10)),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 8, 12),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -740,7 +741,7 @@ class _NoteResult extends StatelessWidget {
         ? showNote(context, store, note['id'] as String)
         : Navigator.push(context, MaterialPageRoute(builder: (_) => TaskScreen(store: store, taskId: task)));
     return Card(
-      margin: const EdgeInsets.only(bottom: 10),
+      margin: spaced(context, const EdgeInsets.only(bottom: 10)),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: open,

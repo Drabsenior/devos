@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 
 import 'ideas_screen.dart' show projectLabel, general;
+import 'look.dart';
 import 'store.dart';
 
 /// The project name, with a ▾ saying it can be changed. Tapping it calls [onTap].
@@ -20,7 +21,7 @@ class ProjectButton extends StatelessWidget {
       label: '$label$after. Change project',
       excludeSemantics: true,
       child: InkWell(
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: rounded(context, 8),
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 4),

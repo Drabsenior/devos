@@ -1,8 +1,11 @@
+import 'dart:math' show max;
+
 import 'package:flutter/material.dart';
 
 import 'autorun_screen.dart';
 import 'batch_screen.dart' show BatchCard, BatchScreen, batchLine, inRunningBatch;
 import 'compose.dart';
+import 'look.dart';
 import 'reminders_screen.dart';
 import 'ideas_screen.dart'
     show NotesScreen, NoteTile, ProjectsListScreen, noteRank, projectLabel, swipeNote, priorityIcons, openStatuses;
@@ -33,9 +36,10 @@ class HomeScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: store,
+    listenable: Listenable.merge([store, looks]),
     builder: (context, _) {
       final theme = Theme.of(context);
+      final gaps = LookSizes.of(context).spacing;
       // Notes you put on your Today list, in your order.
       final todayNotes = store.ideas.values.where((i) => i['priority'] == 'today' && openStatuses.contains(i['status'])).toList()
         ..sort((a, b) => ((a['priority_rank'] as num?) ?? 1e9).compareTo((b['priority_rank'] as num?) ?? 1e9));
@@ -152,9 +156,10 @@ class HomeScreen extends StatelessWidget {
 
       // The parts of Home: on the phone one list under the tiles; on the desktop, columns side by side.
       final needs = FoldedSection(
+              key: const ValueKey('home-needs'),
               total: dueNotes.length,
               builder: (open) => [
-                const SizedBox(height: 24),
+                SizedBox(height: 24 * gaps),
                 Semantics(container: true, child: Row(
                   children: [
                     // What needs you now (approvals, stuck tasks, reminders that went off). Dates are in the Due card below.
@@ -253,7 +258,7 @@ class HomeScreen extends StatelessWidget {
                 // Reminders that went off: the first few, the rest behind Show more. What waits for an answer is never folded.
                 for (final i in open ? dueNotes : dueNotes.take(FoldedSection.first))
                   Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
+                    padding: spaced(context, const EdgeInsets.only(bottom: 8)),
                     child: swipeNote(context, store, i, radius: 20, Card(
                       margin: EdgeInsets.zero,
                       child: Padding(
@@ -267,15 +272,11 @@ class HomeScreen extends StatelessWidget {
       final today = <Widget>[
             // Today: your own list for today (notes you marked), this morning's brief and its picks, then every thread.
             if (store.threads.isNotEmpty || store.brief != null || todayNotes.isNotEmpty || (store.due?['items'] as List? ?? const []).isNotEmpty) ...[
-              const SizedBox(height: 24),
+              SizedBox(height: 24 * gaps),
               Row(children: [
                 Text('Today', style: theme.textTheme.titleLarge),
-                const Spacer(),
-                TextButton(
-                  onPressed: () => go(ThreadsScreen(store: store)),
-                  // Open and moving (not the ones untouched for two weeks: those wait for a keep-or-drop on the Threads page).
-                  child: Text('All threads · ${store.threads.where((t) => t['status'] == 'open' && t['stale'] != true).length} open'),
-                ),
+                // Open and moving (not the ones untouched for two weeks: those wait for a keep-or-drop on the Threads page).
+                _headLink('All threads · ${store.threads.where((t) => t['status'] == 'open' && t['stale'] != true).length} open', () => go(ThreadsScreen(store: store))),
               ]),
               const SizedBox(height: 4),
               DueCard(store: store),
@@ -299,6 +300,32 @@ class HomeScreen extends StatelessWidget {
                 ),
               BriefCard(store: store),
             ],
+      ];
+      // In the order you gave them, without those you hid (look.dart).
+      final parts = <String, List<Widget> Function()>{
+        // Four tiles at full size (asked 2026-12-16): the Mac (with the connection), this session's and this week's
+        // usage, and tasks. The connection's details and automatic runs are a tap away (the chip, the menu).
+        'tiles': () => [_tileGrid(context, tiles)],
+        'batch': () => [BatchCard(store: store)],
+        'needs': () => [needs],
+        'active': () => _active(context, store),
+        'recent': () => _recent(context, store),
+        'today': () => today,
+      };
+      final order = shownSections(looks.now, waits: approvals.isNotEmpty || asked.isNotEmpty || stuck.isNotEmpty);
+      final page = [
+        for (final (i, s) in order.indexed) ...[
+          if (s == 'tiles' && i > 0) SizedBox(height: 24 * gaps),
+          ...parts[s]!(),
+        ],
+        if (order.isEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 48),
+            child: Column(children: [
+              const Text('Every section is hidden.', textAlign: TextAlign.center),
+              TextButton(onPressed: looks.show, child: const Text('Open Design to bring them back')),
+            ]),
+          ),
       ];
       return Scaffold(
         appBar: AppBar(
@@ -339,32 +366,26 @@ class HomeScreen extends StatelessWidget {
                 ),
               )
             : onMac
-            ? _columns([BatchCard(store: store), needs], [..._active(context, store), ..._recent(context, store)], today)
-            : ListView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
-          children: [
-            // Four tiles at full size (asked 2026-12-16): the Mac (with the connection), this session's and this week's
-            // usage, and tasks. The connection's details and automatic runs are a tap away (the chip, the menu).
-            GridView.count(
-              crossAxisCount: 2,
-              padding: EdgeInsets.zero,   // not the system bars' padding: it left a gap under the tiles
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              mainAxisSpacing: 12,
-              crossAxisSpacing: 12,
-              childAspectRatio: 1.45,
-              children: tiles,
-            ),
-            BatchCard(store: store),
-            needs,
-            ..._active(context, store),
-            ..._recent(context, store),
-            ...today,
-          ],
-        ),
+            ? _columns(order.isEmpty ? [page] : [for (final c in inColumns(order)) if (c.isNotEmpty) [for (final s in c) ...parts[s]!()]])
+            : ListView(padding: EdgeInsets.fromLTRB(16 * gaps, 8, 16 * gaps, 120), children: page),
       );
     },
   );
+
+  /// Two by two; taller when your text size or spacing needs it.
+  Widget _tileGrid(BuildContext context, List<Widget> tiles) {
+    final gaps = LookSizes.of(context).spacing, text = MediaQuery.textScalerOf(context);
+    final width = (MediaQuery.sizeOf(context).width - 32 * gaps - 12 * gaps) / 2;
+    final needs = 24 * gaps + 18 + text.scale(14) * 1.43 + text.scale(22) * 1.28 + text.scale(12) * 1.34;
+    return GridView(
+      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 2, mainAxisSpacing: 12 * gaps, crossAxisSpacing: 12 * gaps, mainAxisExtent: max(width / 1.45, needs)),
+      padding: EdgeInsets.zero,   // not the system bars' padding: it left a gap under the tiles
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      children: tiles,
+    );
+  }
 
   /// The builds stopped in the last day, the latest two.
   static List<Json> _justStopped(Store store) => stoppedBuilds(store).where((t) {
@@ -414,7 +435,7 @@ class HomeScreen extends StatelessWidget {
     final word = store.activities.values.where(waitsForWord).length;
     if (running.isEmpty && stopped.isEmpty && live.isEmpty && talks.isEmpty && mac.isEmpty && ready.isEmpty && investigating.isEmpty && inLine.isEmpty && word == 0) return const [];
     Widget row(IconData icon, String title, String sub, VoidCallback onTap, {Widget? trailing}) => Card(
-          margin: const EdgeInsets.only(bottom: 8),
+          margin: spaced(context, const EdgeInsets.only(bottom: 8)),
           child: ListTile(
             leading: Icon(icon, color: theme.colorScheme.primary),
             title: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis),
@@ -425,6 +446,7 @@ class HomeScreen extends StatelessWidget {
         );
     return [
       ActiveSection(
+        key: const ValueKey('home-active'),
         // DevOS's own tasks first (waiting for you, then working), then Claude Code sessions open on the Mac.
         rows: [
           for (final t in running)
@@ -486,7 +508,7 @@ class HomeScreen extends StatelessWidget {
         .map((i) => i['id'])
         .toSet();
     Widget row(IconData icon, String title, String sub, VoidCallback onTap, {Widget? trailing}) => Card(
-          margin: const EdgeInsets.only(bottom: 8),
+          margin: spaced(context, const EdgeInsets.only(bottom: 8)),
           child: ListTile(
             leading: Icon(icon, color: theme.colorScheme.primary),
             title: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis),
@@ -523,13 +545,13 @@ class HomeScreen extends StatelessWidget {
     if (rows.isEmpty) return const [];
     return [
       FoldedSection(
+        key: const ValueKey('home-recent'),
         total: rows.length,
         builder: (open) => [
-          const SizedBox(height: 24),
+          SizedBox(height: 24 * LookSizes.of(context).spacing),
           Semantics(container: true, child: Row(children: [
             Text('Recent', style: theme.textTheme.titleLarge),
-            const Spacer(),
-            TextButton(onPressed: () => go(JobsScreen(store: store)), child: const Text('All jobs')),
+            _headLink('All jobs', () => go(JobsScreen(store: store))),
           ])),
           const SizedBox(height: 8),
           ...(open ? rows : rows.take(FoldedSection.first)),
@@ -539,19 +561,14 @@ class HomeScreen extends StatelessWidget {
   }
 
   /// The desktop's Overview: what needs you, what's working, and today, side by side when the window is wide.
-  Widget _columns(List<Widget> a, List<Widget> b, List<Widget> c) => LayoutBuilder(builder: (context, box) {
-        Widget col(List<Widget> kids) => ListView(padding: const EdgeInsets.fromLTRB(20, 0, 20, 40), children: kids);
-        if (box.maxWidth >= 1100) {
-          return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Expanded(child: col(a)),
-            Expanded(child: col(b)),
-            Expanded(child: col(c)),
-          ]);
-        }
-        if (box.maxWidth >= 720) {
-          return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [Expanded(child: col([...a, ...b])), Expanded(child: col(c))]);
-        }
-        return col([...a, ...b, ...c]);
+  Widget _columns(List<List<Widget>> cols) => LayoutBuilder(builder: (context, box) {
+        final gaps = LookSizes.of(context).spacing;
+        Widget col(List<Widget> kids) => ListView(padding: EdgeInsets.fromLTRB(20 * gaps, 0, 20 * gaps, 40), children: kids);
+        final fit = box.maxWidth >= 1100 ? 3 : box.maxWidth >= 720 ? 2 : 1;
+        // Too narrow for all: the first ones in one column.
+        final joined = cols.length <= fit ? cols : [[for (final c in cols.take(cols.length - fit + 1)) ...c], ...cols.skip(cols.length - fit + 1)];
+        if (joined.length == 1) return col(joined.single);
+        return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [for (final c in joined) Expanded(child: col(c))]);
       });
 
   Widget _usageChip(BuildContext context, String label, Json? w, VoidCallback onTap) {
@@ -602,6 +619,11 @@ extension on String {
 String _hm(DateTime t) =>
     '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
+/// At the end of a section's heading; cut short when large text leaves it too little room.
+Widget _headLink(String words, VoidCallback onTap) => Expanded(
+      child: Align(alignment: Alignment.centerRight, child: TextButton(onPressed: onTap, child: Text(words, maxLines: 1, overflow: TextOverflow.ellipsis))),
+    );
+
 class _Tile extends StatelessWidget {
   const _Tile({
     required this.icon,
@@ -632,7 +654,7 @@ class _Tile extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+          padding: spaced(context, const EdgeInsets.fromLTRB(14, 12, 14, 12)),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -709,7 +731,7 @@ class _DueCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Card(
-    margin: const EdgeInsets.only(bottom: 8),
+    margin: spaced(context, const EdgeInsets.only(bottom: 8)),
     color: Theme.of(context).colorScheme.tertiaryContainer,
     child: ListTile(
       leading: Icon(icon),
@@ -791,11 +813,10 @@ class ActiveSection extends StatelessWidget {
         final a = open ? rows : rows.take(FoldedSection.first).toList();
         final r = open ? ready : ready.take(FoldedSection.first - a.length).toList();
         return [
-          const SizedBox(height: 24),
+          SizedBox(height: 24 * LookSizes.of(context).spacing),
           Semantics(container: true, child: Row(children: [
             Text('Active', style: theme.textTheme.titleLarge),
-            const Spacer(),
-            if (onAllTasks != null) TextButton(onPressed: onAllTasks, child: const Text('All tasks')),
+            if (onAllTasks != null) _headLink('All tasks', onAllTasks!),
           ])),
           const SizedBox(height: 8),
           ...a,
@@ -803,8 +824,7 @@ class ActiveSection extends StatelessWidget {
             if (a.isNotEmpty) const SizedBox(height: 16),
             Row(children: [
               Text('Ready to start', style: theme.textTheme.titleMedium),
-              const Spacer(),
-              if (readyTotal > ready.length) TextButton(onPressed: onAllReady, child: Text('See all $readyTotal')),
+              if (readyTotal > ready.length) _headLink('See all $readyTotal', onAllReady),
             ]),
             const SizedBox(height: 8),
             ...r,
@@ -981,6 +1001,15 @@ class AppMenu extends StatelessWidget {
           'Projects',
           'Names and descriptions',
           () => go(ProjectsListScreen(store: store)),
+        ),
+        item(
+          Icons.palette_outlined,
+          'Design',
+          'Corners, colors, text, spacing, sections',
+          () {
+            Navigator.pop(context);
+            looks.show();
+          },
         ),
         const Divider(indent: 28, endIndent: 28),
         item(

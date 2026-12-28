@@ -13,6 +13,7 @@ import 'reminders_screen.dart';
 import 'home.dart';
 import 'ideas_screen.dart';
 import 'jobs_screen.dart';
+import 'look.dart';
 import 'notices.dart';
 import 'prompts_screen.dart';
 import 'run_status.dart' show modelLabel, showClaudePicker;
@@ -155,9 +156,9 @@ class _Rail extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
             child: Material(
               color: on ? theme.colorScheme.secondaryContainer : Colors.transparent,
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: rounded(context, 10),
               child: InkWell(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: rounded(context, 10),
                 onTap: onTap,
                 child: SizedBox(
                   width: 44,
@@ -199,6 +200,7 @@ class _Rail extends StatelessWidget {
             false,
             () => showClaudePicker(context, store),
           ),
+          item(Icons.palette_outlined, 'Design: corners, colors, text, spacing, sections', false, looks.show),
           // Only when the companion isn't answering: on the Mac itself there's nothing else to know about the connection.
           if (!store.live)
             Tooltip(

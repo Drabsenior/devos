@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'busy.dart';
+import 'look.dart';
 import 'store.dart' show Json;
 
 class GitCard extends StatefulWidget {
@@ -40,7 +41,7 @@ class _GitCardState extends State<GitCard> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context), g = _g, git = g?['git'] as Json?, why = g?['why'] as String?;
     Widget card(List<Widget> children) => Card(
-        margin: const EdgeInsets.only(top: 12), clipBehavior: Clip.antiAlias, child: Column(mainAxisSize: MainAxisSize.min, children: children));
+        margin: spaced(context, const EdgeInsets.only(top: 12)), clipBehavior: Clip.antiAlias, child: Column(mainAxisSize: MainAxisSize.min, children: children));
     if (g == null) {
       return card([
         ListTile(

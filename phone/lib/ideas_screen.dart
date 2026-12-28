@@ -7,6 +7,7 @@ import 'note_screen.dart' show NoteScreen, showNote;
 import 'project_screen.dart' show showProject;
 import 'compose.dart' show AddFab;
 import 'inbox_screen.dart' show ThoughtCard, showError;
+import 'look.dart';
 import 'screens.dart';
 import 'store.dart';
 import 'swipe.dart';
@@ -250,7 +251,7 @@ class _NotesScreenState extends State<NotesScreen> {
               isDense: true,
               prefixIcon: const Icon(Icons.search, size: 20),
               hintText: 'Search notes',
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(24)),
+              border: OutlineInputBorder(borderRadius: rounded(context, 24)),
               suffixIcon: _q.text.isEmpty ? null : IconButton(icon: const Icon(Icons.close, size: 18), onPressed: () => change(_q.clear)),
             ),
           ),
@@ -981,7 +982,7 @@ class _PlanMergeCardState extends State<PlanMergeCard> {
     final m = widget.merge;
     final notes = (m['notes'] as List).cast<Json>();
     return Card(
-      margin: const EdgeInsets.only(bottom: 8),
+      margin: spaced(context, const EdgeInsets.only(bottom: 8)),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 12, 12, 8),
         child: Column(

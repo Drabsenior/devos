@@ -16,6 +16,7 @@ import 'phone_notes.dart' show WaitingLines, tellSent;
 import 'live_screen.dart' show LiveSessionScreen, liveActive, liveStatus;
 import 'needs_card.dart';
 import 'choices.dart' show askerTitle;
+import 'look.dart';
 import 'notices.dart' show openAsker;
 import 'note_screen.dart' show NoteScreen;
 import 'prompts_screen.dart' show ago;
@@ -565,7 +566,7 @@ class _NewChatState extends State<_NewChat> {
                       : _hearing
                           ? 'Turning it into text…'
                           : 'Ask, or say what to build…',
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+                  border: OutlineInputBorder(borderRadius: rounded(context, 14)),
                   contentPadding: const EdgeInsets.all(16),
                 ),
               ),
@@ -787,9 +788,9 @@ class _Row extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
       child: Material(
         color: selected ? theme.colorScheme.secondaryContainer : Colors.transparent,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: rounded(context, 8),
         child: InkWell(
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: rounded(context, 8),
           onTap: onTap,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),

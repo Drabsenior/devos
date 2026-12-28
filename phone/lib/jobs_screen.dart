@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'activities_screen.dart';
 import 'ideas_screen.dart' show projectLabel;
 import 'live_screen.dart';
+import 'look.dart';
 import 'prompts_screen.dart' show ago;
 import 'screens.dart';
 import 'store.dart';
@@ -85,7 +86,11 @@ class _JobsScreenState extends State<JobsScreen> {
 
           return Scaffold(
             appBar: AppBar(title: const Text('Jobs'), actions: [
-              TextButton(onPressed: () => _go(TasksScreen(store: store)), child: const Text('Builds by project')),
+              // On the phone an icon: in words it reached over Back while the bar says "connecting", or with large text.
+              if (!onMac)
+                IconButton(tooltip: 'Builds by project', onPressed: () => _go(TasksScreen(store: store)), icon: const Icon(Icons.folder_outlined))
+              else
+                TextButton(onPressed: () => _go(TasksScreen(store: store)), child: const Text('Builds by project')),
               IconButton(tooltip: 'New task', onPressed: store.live ? () => newTask(context, store) : null, icon: const Icon(Icons.add)),
               ConnectionChip(store: store),
             ]),
@@ -105,7 +110,7 @@ class _JobsScreenState extends State<JobsScreen> {
               ),
               if (word > 0)
                 Card(
-                  margin: const EdgeInsets.only(bottom: 8),
+                  margin: spaced(context, const EdgeInsets.only(bottom: 8)),
                   color: theme.colorScheme.tertiaryContainer,
                   child: ListTile(
                     leading: const Icon(Icons.manage_search),
@@ -188,7 +193,7 @@ class _Row extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Card(
-      margin: const EdgeInsets.only(bottom: 8),
+      margin: spaced(context, const EdgeInsets.only(bottom: 8)),
       child: ListTile(
         leading: Icon(icon, color: failed ? theme.colorScheme.error : theme.colorScheme.primary),
         title: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis),

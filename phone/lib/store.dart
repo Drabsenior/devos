@@ -40,7 +40,7 @@ class Pairing {
 typedef Json = Map<String, dynamic>;
 
 /// The desktop app on the Mac itself (same code as the phone): no push, no Run on phone, the companion on 127.0.0.1.
-final bool onMac = Platform.isMacOS;
+bool onMac = Platform.isMacOS;   // a test on a Mac sets it to see the phone's pages
 
 /// Where a task started from the phone runs: true, Claude Code in the project's own folder as at the Mac; false, a build in its own copy.
 /// One choice for New task, the + box and a memo's Start; it lasts until the app closes.

@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 
 import 'busy.dart';
 import 'kept.dart';
+import 'look.dart';
 import 'start_where.dart' show offerCopy;
 import 'store.dart';
 
@@ -37,7 +38,7 @@ class WaitingLines extends StatelessWidget {
                 InkWell(
                   key: ValueKey('waiting-${k.cid}'),
                   onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => PhoneNotesScreen(store: store))),
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: rounded(context, 12),
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
                     child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [

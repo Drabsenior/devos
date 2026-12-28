@@ -26,6 +26,7 @@ import 'store.dart';
 import 'windows.dart' show OwnWindowButton;
 import 'needs_card.dart';
 import 'choices.dart';
+import 'look.dart';
 
 class PairScreen extends StatefulWidget {
   const PairScreen({super.key, required this.store});
@@ -90,7 +91,8 @@ class ConnectionChip extends StatelessWidget {
     if (onMac) return const SizedBox.shrink();
     final (color, word) = store.live ? (Colors.green, 'live') : (store.lostSince != null ? (Colors.red, 'offline') : (Colors.amber, 'connecting'));
     // The bell sits beside it on every page that shows the connection, and Home on every page but Home.
-    return Row(mainAxisSize: MainAxisSize.min, children: [
+    // In a page's bar: large text stops growing here, so the page's name keeps its room.
+    return MediaQuery.withClampedTextScaling(maxScaleFactor: 1.2, child: Row(mainAxisSize: MainAxisSize.min, children: [
       if (home && Navigator.of(context).canPop()) const HomeButton(),
       NoticeBell(store: store),
       Padding(
@@ -102,7 +104,7 @@ class ConnectionChip extends StatelessWidget {
           onPressed: () => showConnection(context, store),
         ),
       ),
-    ]);
+    ]));
   }
 }
 
@@ -1050,7 +1052,7 @@ class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAlive
         });
     return InkWell(
       onTap: _busy ? null : tap,
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: rounded(context, 8),
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 4),
         child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1923,7 +1925,7 @@ class TaskProgress extends StatelessWidget {
     final entries = withoutRepeat((store.log[taskId] ?? const <Json>[]).where((e) => e['kind'] != 'preapproved').toList());
     final running = t['status'] == 'running';
     return Card(
-      margin: const EdgeInsets.only(top: 12),
+      margin: spaced(context, const EdgeInsets.only(top: 12)),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [

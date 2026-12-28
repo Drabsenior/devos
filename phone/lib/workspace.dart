@@ -25,6 +25,7 @@ import 'store.dart';
 import 'terminal_panel.dart';
 import 'threads_screen.dart' show showThread;
 import 'usage_screen.dart' show usageColor;
+import 'waiting.dart' show WaitingBanner, WaitingScreen;
 import 'run_status.dart' show ClaudeChip;
 import 'windows.dart';
 
@@ -187,6 +188,7 @@ class WorkspaceState extends State<Workspace> {
               child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                 _toolbar(theme),
                 const Divider(height: 1),
+                WaitingBanner(store: store, open: () => _push(WaitingScreen(store: store))),
                 Expanded(child: _center()),
                 if (_terminal && p != null) ...[
                   MouseRegion(

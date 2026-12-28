@@ -19,6 +19,7 @@ import 'run_status.dart' show modelLabel, showClaudePicker;
 import 'store.dart';
 import 'threads_screen.dart';
 import 'usage_screen.dart';
+import 'waiting.dart';
 import 'workspace.dart';
 
 class _Section {
@@ -46,6 +47,8 @@ final _sections = <_Section>[
   _Section(Icons.inbox_outlined, 'Activities', (s) => ActivitiesScreen(store: s), empty: 'Pick an activity'),
   _Section(Icons.history, 'Claude sessions', (s) => PromptsScreen(store: s), empty: 'Pick a session or a project'),
   _Section(Icons.notifications_none, 'Notifications', (s) => NoticesScreen(store: s), empty: 'Pick a notification'),
+  // Finished work that still needs a step from you (asked 2026-12-28): builds to keep, a new DevOS to install.
+  _Section(Icons.system_update_alt, 'Waiting for you', (s) => WaitingScreen(store: s), split: false),
   _Section(Icons.folder_outlined, 'Projects', (s) => ProjectsListScreen(store: s), empty: 'Pick a project', more: true),
   _Section(Icons.speed, 'Claude usage', (s) => UsageScreen(store: s), split: false, more: true),
   _Section(Icons.schedule, 'Automatic runs', (s) => AutoRunScreen(store: s), split: false, more: true),
@@ -142,6 +145,7 @@ class _Rail extends StatelessWidget {
         'Jobs' => jobsWorking(store),
         // Investigated and waiting for your word, and builds to review.
         'Activities' => store.activities.values.where((a) => waitsForWord(a) || a['status'] == 'built').length,
+        'Waiting for you' => waitingCount(store),
         _ => 0,
       };
 

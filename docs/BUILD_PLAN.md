@@ -452,3 +452,12 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   notification. Under them, threads and notes due in the next two weeks. A reminder is stored as a note of kind
   `reminder` with no project, and is left out of the Notes page and of what chats, the sorter, plans and the brief read
   as notes (dates still show as due). Tested: `phone/test/reminders_test.dart`. Not run on the real phone yet.
+- **Finished work asks for its next step, and DevOS installs itself** (asked 2026-12-28: "that task just finished … but I
+  haven't seen the UI updated", ADR 0029). "Waiting for you" lists finished builds not kept yet, in every project (Keep,
+  or Have Claude fix it when it clashes), and DevOS's own apps when their code is newer than what is installed. One line
+  at the top of the desktop and on Home has the button. "Keep and install" merges, builds the Mac app and the phone's; the
+  Mac app then offers a restart, and the phone fetches its app from the Mac. Reminders repeat until it's done; macOS
+  notifications while DevOS isn't in front, and a number on the Dock icon.
+  Tested: `waiting-test.ts` 40/40; `phone/test/waiting_test.dart`; with real builds (`apps-serve.ts`) the Mac app reported its
+  version and was reopened, and the phone app updated itself on an Android 14 emulator, keeping its pairing. Not run on the
+  real phone yet, and a macOS notification hasn't been seen on screen.

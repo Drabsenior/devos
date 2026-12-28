@@ -19,6 +19,7 @@ import 'choices.dart' show askerTitle;
 import 'notices.dart' show openAsker;
 import 'terminal_screen.dart';
 import 'usage_screen.dart';
+import 'waiting.dart' show WaitingBanner, WaitingScreen, waitingCount;
 import 'threads_screen.dart';
 import 'live_screen.dart';
 import 'activities_screen.dart';
@@ -65,6 +66,7 @@ class HomeScreen extends StatelessWidget {
           stuck.length +
           dueNotes.length +
           (store.remindersDue > 0 ? 1 : 0) +
+          waitingCount(store) +
           (decide > 0 ? 1 : 0) +
           keptOnPhone(store).where((k) => k.$1 > 0).length;
 
@@ -165,6 +167,9 @@ class HomeScreen extends StatelessWidget {
                   ],
                 )),
                 const SizedBox(height: 8),
+                // Finished work that still needs a step from you, and a new DevOS to install (asked 2026-12-28).
+                WaitingBanner(store: store, rounded: true, open: () => go(WaitingScreen(store: store))),
+                if (waitingCount(store) > 0) const SizedBox(height: 8),
                 if (dueCount == 0)
                   Card(
                     child: Padding(

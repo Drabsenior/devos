@@ -2,9 +2,12 @@
 // itself (on resume and when heartbeats stop), catching up from the last event id it saw (ADR 0010, spike 08).
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' show Abi;
 import 'dart:io';
 import 'dart:math';
+import 'dart:ui' show AppExitType;
 
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:http/http.dart' as http;
@@ -13,6 +16,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import 'app_update.dart';
 import 'kept.dart';
 import 'offline_stt.dart';
 
@@ -82,6 +86,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   List<Json> threads = const [];         // every piece of work from your Claude Code sessions: open, later, done lately
   Json? brief;                           // this morning's brief: its chat and today's picks (null before it's written)
   Json? threadsReading;                  // how many sessions the Mac has read for threads
+  Json? waits;                           // finished work that needs a step from you: builds to keep, DevOS's apps to install (waiting.dart)
   Json? due;                             // due and overdue across threads, notes and CRM activities (items, counts)
   Timer? _dueTimer;
   List<Json> planMerges = const [];      // notes DevOS thinks are one plan, waiting for you to merge them or keep them apart
@@ -233,6 +238,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     stuck.clear();
     inbox.clear();
     usage = null;
+    waits = null;
     batch = null;
     batchEarlier = const [];
     mac = null;
@@ -388,6 +394,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     await Future.wait([
       refreshNotices(), refreshUsage(), refreshIdeas(), refreshInbox(), refreshAutorun(), refreshPrompts(), refreshChats(),
       refreshThreads(), refreshPlans(), refreshDue(), refreshLive(), refreshTasks(), refreshActivities(), refreshMac(), refreshClaude(), refreshFlutterProjects(), refreshBatch(),
+      _reportBuild().then((_) => refreshWaits()),
     ].map((f) => f.catchError((_) {})));
     synced = true;
     notifyListeners();
@@ -548,6 +555,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
         _dueSoon();
       case 'batch':
         refreshBatch().catchError((_) {});
+      case 'waiting':
+        refreshWaits().catchError((_) {});
       case 'plans':
         refreshPlans().catchError((_) {});
       case 'notice':
@@ -1290,6 +1299,59 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   void _dueSoon() {
     _dueTimer?.cancel();
     _dueTimer = Timer(const Duration(milliseconds: 800), () => refreshDue().catchError((_) {}));
+  }
+
+  // ---- Finished work that needs a step from you, and DevOS's own apps (waiting.dart, ADR 0029) ----
+
+  /// What this app was built from; empty when it was built without it (by hand).
+  static const build = String.fromEnvironment('DEVOS_BUILD');
+
+  /// Tell the Mac which version this is. Not from a debug run: that isn't the app you use.
+  Future<void> _reportBuild() async {
+    if (!kReleaseMode) return;
+    if (!onMac) await AppUpdate.clean(build).catchError((_) {});
+    await _post('/api/apps/report', {'app': onMac ? 'mac' : 'phone', 'build': build, 'abi': '${Abi.current()}'}).catchError((_) => <String, dynamic>{});
+  }
+
+  void _setWaits(Json j) {
+    waits = j;
+    notifyListeners();
+  }
+
+  Future<void> refreshWaits() async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/waiting'), headers: _headers).timeout(const Duration(seconds: 15));
+    if (r.statusCode == 200) _setWaits(jsonDecode(r.body) as Json);
+  }
+
+  /// Merge a finished build; for DevOS itself, also build and install its apps.
+  Future<void> keepBuild(String taskId) async => _setWaits(await _postLong('/api/waiting/task:$taskId/keep', {}, 60));
+  /// Not now: back tomorrow morning. [key]: `install`, or `task:ID`.
+  Future<void> waitLater(String key) async => _setWaits(await _post('/api/waiting/$key/later'));
+  Future<void> installApps() async => _setWaits(await _post('/api/apps/install'));
+  /// "It's up to date already", for an app built without its version.
+  Future<void> haveApp(String app) async => _setWaits(await _post('/api/apps/have', {'app': app}));
+  /// The Mac app quits, and the companion opens the new one once it has.
+  Future<void> restartMac() async {
+    await _post('/api/apps/reopen-mac', {'pid': pid});
+    await ServicesBinding.instance.exitApplication(AppExitType.required);
+  }
+
+  /// The new phone app on its way here: 0..1, null when nothing is being fetched.
+  double? updateFetched;
+  Future<void> installUpdate() async {
+    if (updateFetched != null) return;
+    updateFetched = 0;
+    notifyListeners();
+    try {
+      final f = await AppUpdate.fetch('${pairing!.base}/api/apps/phone.apk', {'authorization': 'Bearer ${pairing!.token}'}, (p) {
+        updateFetched = p;
+        notifyListeners();
+      });
+      await _runChannel.invokeMethod('install', {'path': f.path});
+    } finally {
+      updateFetched = null;
+      notifyListeners();
+    }
   }
 
   Future<void> refreshDue() async {

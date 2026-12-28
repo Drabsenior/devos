@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+    <!-- A new DevOS, fetched from the Mac and handed to Android's installer, which asks you first (ADR 0029). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <!-- The companion is reached over Tailscale (WireGuard-encrypted), at http://100.x.y.z (ADR 0010). -->
     <application
         android:label="DevOS"
@@ -46,6 +48,14 @@
             android:value="2" />
         <!-- Run on phone (ADR 0017): the notification's Hot reload / Hot restart / Stop. -->
         <receiver android:name=".RunActionReceiver" android:exported="false" />
+        <!-- Lets the installer read the fetched app, and nothing else. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.update"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_paths"/>
+        </provider>
         <service
             android:name="com.llfbandit.record.service.AudioRecordingService"
             android:foregroundServiceType="microphone"

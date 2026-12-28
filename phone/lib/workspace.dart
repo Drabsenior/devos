@@ -24,6 +24,7 @@ import 'terminal_panel.dart';
 import 'threads_screen.dart' show showThread;
 import 'usage_screen.dart' show usageColor;
 import 'run_status.dart' show ClaudeChip;
+import 'windows.dart';
 
 class Workspace extends StatefulWidget {
   const Workspace({super.key, required this.store});
@@ -368,6 +369,7 @@ class WorkspaceState extends State<Workspace> {
       _Fold(
         title: 'Running everywhere',
         count: running.length + store.liveSessions.where(liveActive).length + investigating.length + inLine.length,
+        trailing: AllInWindowsButton(store: store, small: true),
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
@@ -382,15 +384,16 @@ class WorkspaceState extends State<Workspace> {
           ),
           if (running.isEmpty && !store.liveSessions.any(liveActive) && investigating.isEmpty && inLine.isEmpty) const _Quiet('Nothing running.'),
           for (final a in investigating)
-            _Line(Icons.manage_search, 'Investigating: ${a['title']}', '${a['project']} · answers in its conversation', () => _push(ActivityScreen(store: store, id: a['id'] as String))),
+            _Line(Icons.manage_search, 'Investigating: ${a['title']}', '${a['project']} · answers in its conversation', () => _push(ActivityScreen(store: store, id: a['id'] as String)), window: 'activity:${a['id']}'),
           if (inLine.isNotEmpty)
             _Line(Icons.hourglass_top, '${inLine.length} investigation${inLine.length == 1 ? '' : 's'} in line', 'next: ${inLine.first['title']}',
                 () => _push(ActivitiesScreen(store: store))),
           for (final t in running)
-            _Line(Icons.play_circle_outline, t['prompt'] as String, '${t['project']} · ${statusLabel(t)}', () => _select('task:${t['id']}', project: t['project'] as String?)),
+            _Line(Icons.play_circle_outline, t['prompt'] as String, '${t['project']} · ${statusLabel(t)}', () => _select('task:${t['id']}', project: t['project'] as String?),
+                window: 'task:${t['id']}'),
           for (final l in store.liveSessions.where(liveActive))
             _Line(Icons.terminal, (l['title'] ?? l['last'] ?? 'Session') as String, '${l['project'] ?? ''} · ${liveStatus(l['status'])}',
-                () => _select('live:${l['id']}', project: l['project'] as String?)),
+                () => _select('live:${l['id']}', project: l['project'] as String?), window: 'live:${l['id']}'),
         ],
       ),
     ]);
@@ -805,9 +808,12 @@ class _FoldState extends State<_Fold> {
           child: Row(children: [
             Icon(_open ? Icons.expand_more : Icons.chevron_right, size: 18),
             const SizedBox(width: 4),
-            Flexible(child: Text(widget.title.toUpperCase(), overflow: TextOverflow.ellipsis, style: theme.textTheme.labelMedium?.copyWith(letterSpacing: 0.8))),
-            if (widget.count > 0) ...[const SizedBox(width: 8), Badge(label: Text('${widget.count}'))],
-            const Spacer(),
+            Expanded(
+              child: Row(children: [
+                Flexible(child: Text(widget.title.toUpperCase(), overflow: TextOverflow.ellipsis, style: theme.textTheme.labelMedium?.copyWith(letterSpacing: 0.8))),
+                if (widget.count > 0) ...[const SizedBox(width: 8), Badge(label: Text('${widget.count}'))],
+              ]),
+            ),
             ?widget.trailing,
           ]),
         ),
@@ -839,11 +845,12 @@ class _Quiet extends StatelessWidget {
 }
 
 class _Line extends StatelessWidget {
-  const _Line(this.icon, this.title, this.sub, this.onTap, {this.late = false});
+  const _Line(this.icon, this.title, this.sub, this.onTap, {this.late = false, this.window});
   final IconData icon;
   final String title, sub;
   final VoidCallback? onTap;
   final bool late;
+  final String? window;   // it can open in a window of its own (windows.dart)
 
   @override
   Widget build(BuildContext context) {
@@ -863,6 +870,7 @@ class _Line extends StatelessWidget {
                     style: theme.textTheme.bodySmall?.copyWith(color: late ? Colors.red : theme.colorScheme.outline)),
             ]),
           ),
+          if (window != null) OwnWindowButton(window!, small: true),
         ]),
       ),
     );

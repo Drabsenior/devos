@@ -13,6 +13,7 @@ import 'note_screen.dart' show replyStyle;
 import 'screens.dart' show ConnectionChip, HomeButton, ChangesScreen;
 import 'notices.dart' show ShowsTask, askingTask, askingChat;
 import 'store.dart';
+import 'windows.dart' show OwnWindowButton;
 import 'scroll_down.dart';
 
 const _built = {'yes': 'Built', 'partly': 'Partly built', 'no': 'Not built', 'unclear': 'Unclear'};
@@ -552,6 +553,7 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
               title: Text(a['title'] as String, maxLines: 1, overflow: TextOverflow.ellipsis),
               actions: [
                 const HomeButton(),
+                OwnWindowButton('activity:${widget.id}'),
                 IconButton(
                   tooltip: 'Build settings',
                   icon: const Icon(Icons.tune),

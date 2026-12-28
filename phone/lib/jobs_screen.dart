@@ -11,6 +11,7 @@ import 'live_screen.dart';
 import 'prompts_screen.dart' show ago;
 import 'screens.dart';
 import 'store.dart';
+import 'windows.dart';
 
 /// Builds that aren't finished, waiting for you first, then working, then in line.
 const jobOrder = ['waiting_approval', 'waiting_you', 'needs_you', 'running', 'paused_offline', 'queued'];
@@ -115,12 +116,14 @@ class _JobsScreenState extends State<JobsScreen> {
                   ),
                 ),
               if (_show == 'now') ...[
+                AllInWindowsButton(store: store),
                 if (nowCount == 0) const Padding(padding: EdgeInsets.all(24), child: Text('Nothing running or waiting.', textAlign: TextAlign.center)),
                 for (final t in builds)
                   _Row(
                     icon: Icons.play_circle_outline,
                     title: '${t['prompt']}',
                     sub: ['Build', projectLabel(t['project']), statusLabel(t)].join(' · '),
+                    windowKey: 'task:${t['id']}',
                     trailing: taskStatusIcon(t['status'] as String),
                     onTap: () => _go(TaskScreen(store: store, taskId: t['id'] as String)),
                   ),
@@ -130,6 +133,7 @@ class _JobsScreenState extends State<JobsScreen> {
                     title: '${a['title']}',
                     sub: ['Investigating', projectLabel(a['project']), 'reads the code, answers in its conversation'].join(' · '),
                     trailing: const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+                    windowKey: 'activity:${a['id']}',
                     onTap: () => _go(ActivityScreen(store: store, id: a['id'] as String)),
                   ),
                 for (final (i, a) in queued.take(5).indexed)
@@ -170,12 +174,14 @@ class _JobsScreenState extends State<JobsScreen> {
 }
 
 class _Row extends StatelessWidget {
-  const _Row({required this.icon, required this.title, required this.sub, required this.onTap, this.trailing, this.note, this.failed = false});
+  const _Row({required this.icon, required this.title, required this.sub, required this.onTap, this.trailing, this.note, this.failed = false, this.windowKey});
   final IconData icon;
   final String title, sub;
   final String? note;
   final bool failed;
   final Widget? trailing;
+  /// On the Mac it can open in a window of its own.
+  final String? windowKey;
   final VoidCallback onTap;
 
   @override
@@ -191,7 +197,9 @@ class _Row extends StatelessWidget {
           if (note != null && note!.isNotEmpty)
             Text(note!, maxLines: 2, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodySmall?.copyWith(color: failed ? theme.colorScheme.error : null)),
         ]),
-        trailing: trailing ?? const Icon(Icons.chevron_right),
+        trailing: windowKey == null
+            ? trailing ?? const Icon(Icons.chevron_right)
+            : Row(mainAxisSize: MainAxisSize.min, children: [?trailing, OwnWindowButton(windowKey!)]),
         onTap: onTap,
       ),
     );

@@ -12,6 +12,7 @@ import 'session.dart';
 import 'screens.dart' show TaskScreen, HomeButton;
 import 'notices.dart' show ShowsTask, askingTask, askingChat;
 import 'store.dart';
+import 'windows.dart' show OwnWindowButton;
 import 'threads_screen.dart' show showThread;
 import 'phone_notes.dart' show tellSent;
 import 'project_picker.dart';
@@ -262,6 +263,7 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
           title: idea == null ? const Text('Filing…') : null,
           actions: [
             const HomeButton(),
+            if (idea != null) OwnWindowButton('note:$_ideaId'),
             if (idea != null)
               PopupMenuButton<String>(
                 tooltip: 'More',

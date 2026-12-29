@@ -2,7 +2,7 @@
 // one timeline and one box. "Ask" talks (read-only, chat.ts); "Build" goes to the build: it starts one (with the whole
 // conversation and this message), or sends the finished build this message plus what was discussed since its last run.
 // While the build is still working, the message waits and is sent the moment it finishes.
-import { db, getTask } from './db.ts';
+import { db, getTask, type Task } from './db.ts';
 import { emit, subscribe } from './events.ts';
 import { resume, endIdleRun } from './agent.ts';
 import { getActivity, startBuild } from './ingest.ts';
@@ -35,6 +35,20 @@ function followUp(taskId: string, chatId: string | null, text: string) {
     : text);
 }
 
+/** Give a build more to do: now when it has finished, otherwise the moment it does. */
+export function moreFor(t: Task, chatId: string | null, text: string): { how: 'sent' | 'queued' } {
+  if (WORKING.includes(t.status)) {
+    const queued = [t.next_message, text].filter(Boolean).join('\n\n');
+    db.prepare('update tasks set next_message = ? where id = ?').run(queued, t.id);
+    emit(t.id, 'task', getTask(t.id));
+    // Its turn is over and only background commands keep it up: end them, and the message goes when the run ends.
+    endIdleRun(t.id);
+    return { how: 'queued' };
+  }
+  followUp(t.id, chatId, text);
+  return { how: 'sent' };
+}
+
 /** "Build" from the one box. Returns how it went: started, sent, or waiting for the build to finish. */
 export function sessionBuild(kind: string, id: string, text: string): { how: 'started' | 'sent' | 'queued' } {
   text = text.trim(); if (!text) throw new Error('say what to build');
@@ -44,16 +58,7 @@ export function sessionBuild(kind: string, id: string, text: string): { how: 'st
   if (!t || t.status === 'discarded') return fresh();
   // Merged: the same build goes on, in a fresh copy of the merged code (2026-12-23: "it's still not fixed" after a merge).
   if (t.status === 'merged') { try { followUp(t.id, o.chatId, text); return { how: 'sent' }; } catch { return fresh(); } }
-  if (WORKING.includes(t.status)) {
-    const queued = [t.next_message, text].filter(Boolean).join('\n\n');
-    db.prepare('update tasks set next_message = ? where id = ?').run(queued, t.id);
-    emit(t.id, 'task', getTask(t.id));
-    // Its turn is over and only background commands keep it up: end them, and the message goes when the run ends.
-    endIdleRun(t.id);
-    return { how: 'queued' };
-  }
-  followUp(t.id, o.chatId, text);
-  return { how: 'sent' };
+  return moreFor(t, o.chatId, text);
 }
 
 /** A build that finishes with a message waiting gets it straight away. */

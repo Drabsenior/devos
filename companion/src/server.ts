@@ -21,7 +21,8 @@ import { addToken, notify, pushConfigured, listNotices, removeNotice, clearNotic
 import { startQueued } from './agent.ts';
 import { autoStatus, setAutoSettings, setAutoRun } from './autorun.ts';
 import { recentPrompts, promptProjects, promptsOf } from './prompts.ts';
-import { chatPrefs, setChatPrefs, chatView, deleteChat, keepAsNote, listChats, say, setChatProject, noteSay, askNote, stopReply } from './chat.ts';
+import { chatPrefs, setChatPrefs, chatView, deleteChat, keepAsNote, listChats, say, setChatProject, noteSay, askNote, stopReply, managerSay } from './chat.ts';
+import { managerView } from './manager.ts';
 import { addVoiceMemo, transcribe, geminiKey, speechToText, MAX_AUDIO } from './voice.ts';
 import { forgetFix, learn, learnFromEdit, learnFromMessage, listFixes, spokenNames } from './heard.ts';
 import { startLive, addPcm, endLive } from './voicelive.ts';
@@ -218,6 +219,12 @@ export function makeServer(token: string) {
       if (url.pathname === '/api/chat-prefs') {   // how answers are written, and by Claude or Gemini
         if (req.method === 'GET') return send(res, 200, chatPrefs(url.searchParams.get('project')));
         if (req.method === 'POST') return send(res, 200, setChatPrefs(await body(req)));
+      }
+      // The manager (manager.ts): a project's one ongoing conversation, and where everything in the project stands.
+      if (url.pathname === '/api/manager' && req.method === 'GET') return send(res, 200, managerView(String(url.searchParams.get('project') ?? ''), url.searchParams.has('lists')));
+      if (url.pathname === '/api/manager/say' && req.method === 'POST') {
+        const b = await body(req); learnFromMessage(String(b.text ?? ''));
+        return send(res, 200, managerSay(String(b.project ?? ''), String(b.text ?? ''), b.late === true));
       }
       const cm = url.pathname.match(/^\/api\/chats(?:\/([0-9a-f]{8}))?(?:\/(say|voice|keep|project|delete|stop))?$/);
       if (cm) {

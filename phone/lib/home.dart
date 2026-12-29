@@ -90,7 +90,8 @@ class _PhoneShellState extends State<PhoneShell> {
 }
 
 /// The dashboard: status tiles (connection, Mac, session, week, tasks, automatic runs), then only what's due.
-/// The "+" adds a note or a task; everything else is in the menu.
+/// The "+" adds a note or a task; everything else is in the menu. Home until 2026-12-29; since then the app opens on the
+/// manager (manager_screen.dart), and this is "Overview" in its menu.
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key, required this.store, this.bottomBar});
   final Store store;
@@ -373,7 +374,7 @@ class HomeScreen extends StatelessWidget {
       ];
       return Scaffold(
         appBar: AppBar(
-          title: Text(onMac ? 'Overview' : 'DevOS'),
+          title: const Text('Overview'),
           actions: [
             // On the desktop: Claude usage up here (no tiles), and the companion's state only when it isn't answering.
             if (onMac) ...[

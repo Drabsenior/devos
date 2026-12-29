@@ -1,12 +1,14 @@
 // Buttons instead of typing an answer (asked 2026-12-23: "a button like deploy … instead of typing out everything … not
 // just here, across the platform"): the card of a push or deploy, with the whole command and its own button, and the
-// answers to the question a reply or a finished build ends with. Companion side: asks.ts and options.ts, ADR 0019.
+// answers to the question a reply or a finished build ends with. Companion side: asks.ts and options.ts, ADR 0019. The
+// manager's Build and Merge (manager.ts, ADR 0034) use the same card, with what it builds or merges in plain words.
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
 import 'busy.dart';
 import 'ideas_screen.dart' show projectLabel;
+import 'screens.dart' show ChangesScreen;
 import 'store.dart';
 
 /// "Ready to deploy", from the button's word.
@@ -56,7 +58,14 @@ class _GoAheadCardState extends State<GoAheadCard> {
     final action = a['action'] as String, command = '${input['command'] ?? a['title']}'.trim();
     final what = '${input['description'] ?? ''}'.trim();
     final force = action.toLowerCase().contains('force');
-    final long = command.length > 200 || '\n'.allMatches(command).length > 3;
+    final build = a['tool'] == 'mcp__devos__start_build', merge = a['tool'] == 'mcp__devos__merge_build';
+    final lines = build || merge ? 12 : 4;   // instructions are read before the tap: most show whole
+    final long = command.length > lines * 50 || '\n'.allMatches(command).length > lines - 1;
+    final notes = [
+      if (build) '${input['how'] ?? ''}',
+      if (merge) '${input['files']} file${input['files'] == 1 ? '' : 's'} changed · +${input['additions']} −${input['deletions']}',
+      if (merge) 'Nothing is pushed or deployed.',
+    ].where((t) => t.isNotEmpty);
     return SafeArea(
       top: false,
       child: Card(
@@ -67,19 +76,25 @@ class _GoAheadCardState extends State<GoAheadCard> {
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             if (widget.header != null) ...[widget.header!, const SizedBox(height: 6)],
             Row(children: [
-              Icon(force ? Icons.warning_amber : Icons.rocket_launch_outlined, size: 20, color: force ? cs.error : cs.onTertiaryContainer),
+              Icon(force ? Icons.warning_amber : build ? Icons.construction : merge ? Icons.merge : Icons.rocket_launch_outlined, size: 20, color: force ? cs.error : cs.onTertiaryContainer),
               const SizedBox(width: 8),
               Expanded(child: Text(readyTo(action), style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700))),
             ]),
-            if (what.isNotEmpty) ...[const SizedBox(height: 4), Text(what, style: theme.textTheme.bodyLarge)],
+            if (build || merge) ...[
+              const SizedBox(height: 4),
+              Text('${input['title']}', style: theme.textTheme.bodyLarge),
+              Text(merge ? '${projectLabel(input['project'])} · into ${input['base']}' : 'In ${projectLabel(input['project'])}', style: theme.textTheme.titleSmall),
+              for (final t in notes) Text(t, style: theme.textTheme.bodySmall),
+              if (input['warning'] != null) Text('${input['warning']}', style: theme.textTheme.bodySmall?.copyWith(color: cs.error)),
+            ] else if (what.isNotEmpty) ...[const SizedBox(height: 4), Text(what, style: theme.textTheme.bodyLarge)],
             const SizedBox(height: 10),
             Container(
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(color: cs.surface.withValues(alpha: 0.6), borderRadius: BorderRadius.circular(10)),
               child: Text(command,
-                  maxLines: long && !_all ? 4 : null,
+                  maxLines: long && !_all ? lines : null,
                   overflow: long && !_all ? TextOverflow.ellipsis : null,
-                  style: theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace')),
+                  style: build ? theme.textTheme.bodyMedium : theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace')),
             ),
             if (long)
               Align(
@@ -87,7 +102,16 @@ class _GoAheadCardState extends State<GoAheadCard> {
                 child: TextButton(
                   style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
                   onPressed: () => setState(() => _all = !_all),
-                  child: Text(_all ? 'Show less' : 'Show the whole command'),
+                  child: Text(_all ? 'Show less' : build || merge ? 'Show all' : 'Show the whole command'),
+                ),
+              ),
+            if (merge)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  icon: const Icon(Icons.difference_outlined, size: 18),
+                  label: const Text('See the changes'),
+                  onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ChangesScreen(store: widget.store, taskId: '${input['task_id']}'))),
                 ),
               ),
             const SizedBox(height: 10),

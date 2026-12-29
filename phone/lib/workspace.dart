@@ -8,7 +8,7 @@ import 'package:flutter/services.dart';
 
 import 'activities_screen.dart' show ActivityScreen, ActivitiesScreen;
 import 'compose.dart' show NoteBox;
-import 'ideas_screen.dart' show openStatuses, priorityIcons, projectLabel, statusLabel;
+import 'ideas_screen.dart' show DoneScreen, inDone, onList, priorityIcons, projectLabel, statusLabel;
 import 'jobs_screen.dart' show investigationQueue;
 import 'kept.dart' show Sent;
 import 'memo.dart';
@@ -101,6 +101,12 @@ class WorkspaceState extends State<Workspace> {
   /// Push a page into the middle (a thread, a note, a diff), above the chat; Back returns to it.
   void _push(Widget page) => _nav.currentState?.push(MaterialPageRoute(builder: (_) => page));
   BuildContext? get _centerContext => _nav.currentContext;
+  /// The built notes, off the list on the right: in the middle too.
+  void _openDone(String? project) {
+    _nav.currentState?.popUntil((r) => r.isFirst);
+    _push(DoneScreen(store: store, project: project));
+  }
+
   /// A note from the list on the right: in the middle, above what's there (the note box stays as it was), one at a time.
   void _openNote(String id) {
     _nav.currentState?.popUntil((r) => r.isFirst);
@@ -305,11 +311,12 @@ class WorkspaceState extends State<Workspace> {
     final stuck = store.tasks.values.where((t) => t['status'] == 'needs_you').toList();
     final threads = p == null ? const <Json>[] : store.threads.where((t) => t['project'] == p && t['status'] == 'open').toList();
     // Every open note, or the picked project's: due reminders first, then the newest.
-    final notes = store.ideas.values.where((i) => (p == null || i['project'] == p) && (i['due'] == true || openStatuses.contains(i['status']))).toList()
+    final notes = store.ideas.values.where((i) => (p == null || i['project'] == p) && (i['due'] == true || onList(i))).toList()
       ..sort((a, b) {
         final due = (b['due'] == true ? 1 : 0) - (a['due'] == true ? 1 : 0);
         return due != 0 ? due : '${b['created_at']}'.compareTo('${a['created_at']}');
       });
+    final doneNotes = store.ideas.values.where((i) => (p == null || i['project'] == p) && inDone(i)).length;
     final due = p == null ? const <Json>[] : ((store.due?['items'] as List?) ?? const []).cast<Json>().where((i) => i['project'] == p).toList();
     final running = store.tasks.values.where((t) => const {'running', 'waiting_approval', 'waiting_you', 'paused_offline'}.contains(t['status'])).toList();
     final investigating = store.activities.values.where((a) => a['investigate'] == 'running').toList(), inLine = investigationQueue(store);
@@ -366,6 +373,7 @@ class WorkspaceState extends State<Workspace> {
               ].join(' · '),
               () => _openNote(i['id'] as String),
             ),
+          if (doneNotes > 0) _Line(Icons.task_alt, 'Done', '$doneNotes built', () => _openDone(p)),
         ],
       ),
       if (p != null)

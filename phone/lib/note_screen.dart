@@ -415,8 +415,10 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
 
   List<Widget> _note(ThemeData theme, Json idea) {
     final status = idea['status'] as String;
-    final similar = store.ideas[idea['similar_to']];
-    final open = openStatuses.contains(status);
+    final found = store.ideas[idea['similar_to']];
+    final similar = found != null && inDone(found) ? null : found;   // merging into a note in Done would hide this one
+    final done = inDone(idea);
+    final open = openStatuses.contains(status) && !done;
     final picked = idea['remind_by'] == 'you';
     final text = idea['text'] as String;
     final long = text.length > 280 || '\n'.allMatches(text).length > 5;
@@ -428,6 +430,21 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
           padding: const EdgeInsets.only(top: 6),
           child: Align(alignment: Alignment.centerLeft, child: KindChip(kind: kind)),
         ),
+      if (done) ...[
+        const SizedBox(height: 8),
+        Row(children: [
+          Icon(Icons.task_alt, size: 18, color: theme.colorScheme.primary),
+          const SizedBox(width: 8),
+          Expanded(child: Text('In Done: off your notes lists', style: theme.textTheme.bodyMedium)),
+          BusyButton.text(onPressed: () => bringBack(context, store, idea['id'] as String), label: const Text('Bring back')),
+        ]),
+      ] else if (idea['back_at'] != null) ...[
+        const SizedBox(height: 8),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: BusyButton.text(onPressed: () => _change({'in_done': true}), label: const Text('Move to Done')),
+        ),
+      ],
       if (open) ...[
         const SizedBox(height: 8),
         PriorityChips(store: store, idea: idea),
@@ -586,6 +603,9 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
   }
 
   List<Widget> _controls(ThemeData theme, Json idea, String status, bool open, bool picked) => [
+    if (inDone(idea))
+      Text('No reminders while it is in Done', style: theme.textTheme.bodySmall)
+    else ...[
     Text(idea['urgency_by'] == 'ai' ? 'Remind me (DevOS guessed)' : 'Remind me', style: theme.textTheme.titleSmall),
     const SizedBox(height: 4),
     UrgencyButtons(selected: picked ? null : idea['urgency'] as String?, onPick: (u) => _change({'urgency': u})),
@@ -613,6 +633,7 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
           : 'No reminders while ${statusLabel(idea).toLowerCase()}',
       style: theme.textTheme.bodySmall,
     ),
+    ],
     const SizedBox(height: 14),
     Text('Where it stands', style: theme.textTheme.titleSmall),
     const SizedBox(height: 4),

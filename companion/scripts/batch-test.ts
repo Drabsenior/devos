@@ -40,6 +40,11 @@ if (!phase) {
 Object.assign(process.env, { DEVOS_DATA: `${scratch}/data/`, DEVOS_PROJECTS: `${scratch}/projects`, DEVOS_BATCH_TICK_MS: '400', DEVOS_QUIET: '0-24', DEVOS_POWER_STANDIN: `${scratch}/power`, DEVOS_BATCH_WARN_MS: '2500' });
 if (real) process.env.DEVOS_BATCH_MODEL = 'haiku';
 else Object.assign(process.env, { DEVOS_CLAUDE: `${scratch}/claude`, DEVOS_BATCH_READ_MS: '4000', DEVOS_BATCH_BACKGROUND_MS: '500' });
+// DevOS building its own apps (apps.ts): here demo stands for its code and a slow stand-in for Flutter, which fails.
+if (only === 'off') {
+  Object.assign(process.env, { DEVOS_SELF: `${scratch}/projects/demo`, DEVOS_FLUTTER: `${scratch}/flutter` });
+  writeFileSync(`${scratch}/flutter`, '#!/bin/sh\nsleep 1.5\nexit 1\n'); chmodSync(`${scratch}/flutter`, 0o755);
+}
 
 // ---- The stand-in for Claude Code ----
 const Q = (o: object) => `<questions>${JSON.stringify(o)}</questions>`;
@@ -412,6 +417,11 @@ db.prepare("insert into chat_messages (id, chat_id, role, text, status, at) valu
 check('a chat reply that begins during the warning takes it back', await until(() => off().state === 'waiting', 2000) && /chat reply/.test(off().why ?? '') && off().at === null, off());
 db.prepare("insert into approvals (id, task_id, tool, input, title, status, created_at, chat_id) values ('a1', '', 'Bash', '{}', 'Push', 'pending', ?, 'c1')").run(now());
 check('one that waits for their tap doesn\'t hold it', await until(() => off().state === 'warned', 2000), off());
+mkdirSync(`${scratch}/projects/demo/phone/lib`, { recursive: true }); writeFileSync(`${scratch}/projects/demo/phone/lib/main.dart`, 'void main() {}\n');
+db.prepare("insert into projects (name, description, updated_at, folder, works) values ('devos-app', '', ?, ?, 1)").run(now(), `${scratch}/projects/demo`);
+(await import('../src/apps.ts')).install();
+check('DevOS building its own app: it waits for that too', await until(() => off().state === 'waiting', 2000) && /its own app/.test(off().why ?? ''), off());
+check('…and warns again once it has ended', await until(() => off().state === 'warned', 8000) && power() === '', off());
 
 // DevOS or the Mac starting again meanwhile, and a Mac that slept
 batch.shutdownAfterRestart(Date.now() - 86_400_000);

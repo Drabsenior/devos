@@ -200,7 +200,9 @@ db.prepare("update ideas set task_id = 't2', status = 'idea' where id = ?").run(
 const looked = dc.candidates().map(c => c.id);
 check('built notes (in Done), ones brought back and ones reopened after their build merged are left alone',
   ![inList.id, brought.id, reopened.id].some(id => looked.includes(id)) && !due(inList.id) && !!due(brought.id) && !!due(reopened.id));
-check('what DevOS marks done goes to the Done list', (getIdea(named.id) as any).in_done === true);
+const shelved = note('Add a CSV export of the gifts');
+await dc.checkDone({ only: [`note:${shelved.id}`], nowMs: t0 + 8 * LATER });
+check('a note DevOS marks done goes to the Done list; a reminder stays on its own page', (getIdea(shelved.id) as any).in_done === true && (getIdea(named.id) as any).in_done === false);
 
 // ---- Before a reminder or a due push goes out ----
 // (the clock stays ahead: the wait after the failed check is over)

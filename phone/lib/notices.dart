@@ -19,6 +19,7 @@ import 'brief_screen.dart';
 import 'threads_screen.dart';
 import 'due_screen.dart' show DueScreen;
 import 'reminders_screen.dart';
+import 'waiting.dart' show WaitingScreen;
 import 'windows.dart';
 
 /// Where a notification leads: its task, Notes, the morning brief, Threads, usage, or nowhere (Home).
@@ -29,6 +30,7 @@ void openNotice(NavigatorState nav, Store store, Json data) {
     'brief' => data['chat_id'] is String ? BriefScreen(store: store, chatId: data['chat_id'] as String) : ThreadsScreen(store: store),
     'work' || 'threads' => ThreadsScreen(store: store),
     'due' => DueScreen(store: store),
+    'waiting' => WaitingScreen(store: store),
     'reminders' => RemindersScreen(store: store),
     'usage' => UsageScreen(store: store),
     'batch' => BatchScreen(store: store),

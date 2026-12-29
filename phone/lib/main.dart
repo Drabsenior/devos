@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'compose.dart' show openTalk;
 import 'desktop_shell.dart';
 import 'home.dart';
+import 'mac_attention.dart';
 import 'notices.dart';
 import 'push.dart';
 import 'screens.dart';
@@ -23,8 +24,12 @@ void main([List<String> args = const []]) {
   } else {
     runApp(DevOSApp(store: store));
   }
-  // Push is the phone's (Firebase); the desktop app is live while it's open.
-  if (!onMac) Push(store, navigatorKey).init();
+  // Push is the phone's (Firebase); the desktop app is live while it's open, and shows macOS's own notifications.
+  if (!onMac) {
+    Push(store, navigatorKey).init();
+  } else {
+    macAttention.start(store, navigatorKey);
+  }
 }
 
 class DevOSApp extends StatelessWidget {

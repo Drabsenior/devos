@@ -10,6 +10,7 @@ import { changes, discard } from './review.ts';
 import { getIdea, updateIdea } from './ideas.ts';
 import { getActivity } from './ingest.ts';
 import { moveThread } from './threads.ts';
+import { moveNext } from './session.ts';
 
 /** What can be moved: stopped, or not started yet. A running one is stopped first. */
 const MOVABLE = ['queued', 'interrupted', 'failed', 'needs_you'];
@@ -24,8 +25,9 @@ function wordsOf(t: Task): string {
   return added.length ? `${asked}\n\nThe developer added since (their latest word wins):\n\n${added.join('\n\n')}` : asked;
 }
 
-/** Its note, activity, thread and memo follow it to the new project. */
+/** Its note, activity, thread and memo follow it to the new project, and what waits to be done after it. */
 function bringAlong(from: Task, to: Task) {
+  moveNext(from.id, to.id);
   const ids = (table: string) => (db.prepare(`select id from ${table} where task_id = ?`).all(from.id) as { id: string }[]).map(r => r.id);
   for (const id of ids('ideas')) {
     db.prepare('update ideas set task_id = ? where id = ?').run(to.id, id);   // first: the note then knows its build is there already

@@ -20,7 +20,7 @@ const _followable = {'done', 'failed', 'interrupted', 'needs_you', 'paused_offli
 /// Type or talk, at the bottom of a screen: a note by default, or a message in the conversation it's under. Sent, it's saved
 /// on this phone first (the box empties at once), and shown above the box until the Mac has it.
 class CaptureBar extends StatefulWidget {
-  const CaptureBar({super.key, required this.store, this.to = 'notes', this.hint = 'Jot a note…', this.onText, this.onVoice, this.onWent});
+  const CaptureBar({super.key, required this.store, this.to = 'notes', this.hint = 'Jot a note…', this.onText, this.onVoice, this.onWent, this.onRecording, this.padding = const EdgeInsets.fromLTRB(12, 4, 12, 12)});
   final Store store;
   /// Where it sends (Store.whereOf): what you type is kept for that place, and what still waits to go there shows here.
   final String to;
@@ -31,6 +31,9 @@ class CaptureBar extends StatefulWidget {
   final Sent Function(String path)? onVoice;
   /// The Mac has it, and answered this (only while this is still on screen).
   final void Function(Json reply)? onWent;
+  /// The microphone went on or off: a page that would take this bar away waits until you're done talking.
+  final ValueChanged<bool>? onRecording;
+  final EdgeInsets padding;
 
   @override
   State<CaptureBar> createState() => _CaptureBarState();
@@ -75,6 +78,7 @@ class _CaptureBarState extends State<CaptureBar> {
     }
     if (!mounted) return _rec.cancel();
     setState(() => _recStart = DateTime.now());
+    widget.onRecording?.call(true);
     _recTick = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
       if (DateTime.now().difference(_recStart!) >= kMaxMemo) {
@@ -92,12 +96,15 @@ class _CaptureBarState extends State<CaptureBar> {
     final path = await _rec.stop();
     if (mounted) setState(() => _recStart = null);
     if (path != null) _send(() => save(path), went);
+    if (mounted) widget.onRecording?.call(false);   // last: the bar may go now
   }
 
   Future<void> _cancel() async {
     _recTick?.cancel();
     await _rec.cancel();
-    if (mounted) setState(() => _recStart = null);
+    if (!mounted) return;
+    setState(() => _recStart = null);
+    widget.onRecording?.call(false);
   }
 
   void _send(Sent Function() save, void Function(Json)? went) {
@@ -135,7 +142,7 @@ class _CaptureBarState extends State<CaptureBar> {
     return SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+        padding: widget.padding,
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           WaitingLines(store: widget.store, to: widget.to),
           _recStart != null

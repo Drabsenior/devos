@@ -1,7 +1,7 @@
 // The phone's way in: a small HTTP API plus one WebSocket for live events. Bound only to the Tailscale address
 // (or 127.0.0.1), and every request needs the token (ADR 0010). Liveness comes from heartbeats, and the phone
 // catches up from its last event id after any reconnect.
-import { sessionBuild } from './session.ts';
+import { sessionBuild, addNext, actOnNext } from './session.ts';
 import { listSources, upsertSource, pull, listActivities, getActivity, bulk, reassess, startBuild, setBackground, markDone, markDoneThere, activitySay, buildAgreed } from './ingest.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
@@ -406,6 +406,18 @@ export function makeServer(token: string) {
       }
       const mv = url.pathname.match(/^\/api\/tasks\/([0-9a-f]+)\/move$/);   // started in the wrong project
       if (mv && req.method === 'POST') { const b = await body(req); return send(res, 200, await moveTask(mv[1], String(b.project ?? ''), b.where ? String(b.where) : undefined)); }
+      // Up next (session.ts, ADR 0033): said or typed while a build works, done after it. The words are made before the
+      // answer goes out, so a recording leaves the phone only once they're kept here.
+      const nx = url.pathname.match(/^\/api\/tasks\/([0-9a-f]+)\/next(?:\/(voice)|\/([0-9a-f]{8})\/(remove|start))?$/);
+      if (nx && req.method === 'POST') {
+        if (nx[3]) return send(res, 200, { task: actOnNext(nx[1], nx[3], nx[4] as 'remove' | 'start') });
+        if (!nx[2]) { const b = await body(req); learnFromMessage(String(b.text ?? '')); return send(res, 200, { task: addNext(nx[1], String(b.text ?? '')) }); }
+        const audio = await raw(req, MAX_AUDIO), h = req.headers['x-devos-text'];
+        const phone = typeof h === 'string' ? Buffer.from(h, 'base64').toString('utf8').trim() : '';   // the phone's own words: used when you corrected them, or when the Mac can't make any
+        const r = phone && req.headers['x-devos-text-edited'] === '1' ? { text: phone } : await speechToText(audio, String(url.searchParams.get('ext') ?? 'wav')).catch(e => ({ error: (e as Error).message }));
+        if ('error' in r && !phone) return send(res, 422, { error: r.error });
+        return send(res, 200, { task: addNext(nx[1], 'error' in r ? phone : r.text, true) });
+      }
       const tm = url.pathname.match(/^\/api\/tasks\/([0-9a-f]+)\/(changes|merge|discard|resume|stop|keep-waiting|start|autorun)$/);
       if (tm && req.method === 'GET' && tm[2] === 'changes') return send(res, 200, changes(tm[1]));
       if (tm && req.method === 'POST' && tm[2] === 'merge') return send(res, 200, { task: await merge(tm[1]) });

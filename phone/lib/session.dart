@@ -12,6 +12,7 @@ import 'phone_notes.dart' show WaitingLines;
 import 'run_status.dart';
 import 'screens.dart' show TaskEntry, ApprovalCard, workingLine, withoutRepeat, DontAskSwitch, EnvSwitch, ChangesScreen, TaskScreen;
 import 'store.dart';
+import 'up_next.dart';
 
 const _working = ['running', 'waiting_approval', 'queued', 'paused_offline'];
 
@@ -62,6 +63,7 @@ List<Widget> sessionTimeline(BuildContext context, Store store,
 
   // Waiting to be sent when the build finishes; and its questions, at the end where you're looking.
   if (t?['next_message'] != null) out.add(_YouToBuild(text: '${t!['next_message']}', waiting: true));
+  if (t != null) out.add(UpNext(store: store, task: t));
   if (taskId != null) {
     for (final ap in store.pending(taskId)) {
       out.add(Padding(padding: const EdgeInsets.only(top: 6), child: ApprovalCard(key: ValueKey('s-approval-${ap['id']}'), store: store, approval: ap)));

@@ -9,6 +9,7 @@ import 'kept.dart';
 import 'memo.dart';
 import 'phone_notes.dart' show PhoneNotesScreen, WaitingLines, closeSheet, tellSent;
 import 'ideas_screen.dart' show projectLabel;
+import 'inbox_screen.dart' show CaptureBar;
 import 'note_screen.dart' show replyStyle;
 import 'notices.dart' show NoticeBell, ShowsTask;
 
@@ -23,6 +24,7 @@ import 'project_picker.dart' show ProjectButton, pickProject;
 import 'preview_screen.dart';
 import 'start_where.dart' show offerCopy;
 import 'store.dart';
+import 'up_next.dart';
 import 'windows.dart' show OwnWindowButton;
 import 'needs_card.dart';
 import 'choices.dart';
@@ -628,7 +630,7 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
             ),
         ];
         // Typing an answer: the keyboard takes half the screen, so the rest of the page steps aside for the card.
-        final answering = asks.isNotEmpty && _inAsks && MediaQuery.viewInsetsOf(context).bottom > 0;
+        final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0, answering = asks.isNotEmpty && _inAsks && keyboard;
         return Scaffold(
           appBar: AppBar(
             bottom: answering ? null : chatBuildBar(context, store, onBuild: true, taskId: taskId),
@@ -720,7 +722,7 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
                 ]),
               ),
             ),
-            if (t != null) Visibility(visible: !answering, maintainState: true, child: _TaskActions(store: store, task: t, onMove: () => _move(t))),
+            if (t != null) Visibility(visible: !answering, maintainState: true, child: _TaskActions(store: store, task: t, onMove: () => _move(t), page: true, keyboard: keyboard)),
           ]),
         );
       },
@@ -1452,10 +1454,11 @@ extension on MacSheet {
 
 /// Stop, stuck, paused and follow-up controls for one task, plus Review changes.
 class _TaskActions extends StatefulWidget {
-  const _TaskActions({required this.store, required this.task, this.onMove});
+  const _TaskActions({required this.store, required this.task, this.onMove, this.page = false, this.keyboard = false});
   final Store store;
   final Json task;
   final Future<void> Function()? onMove;   // the build's own page goes on to the moved build
+  final bool page, keyboard;   // on the build's own page; the keyboard is up, so there's little room
 
   @override
   State<_TaskActions> createState() => _TaskActionsState();
@@ -1467,6 +1470,20 @@ class _TaskActionsState extends State<_TaskActions> {
   // Say the follow-up instead of typing it: the words land in the box to check, then Send.
   late final _rec = MemoRecorder(widget.store);
   bool _recording = false, _hearing = false;
+  bool _sayingNext = false;   // recording the next thought: the build may finish meanwhile, the microphone stays on
+
+  /// The box for the next thought and the one for a follow-up keep the same words: what you were typing when the build
+  /// finished (or started again) is in the other one.
+  void _sameWords() {
+    final kept = widget.store.keeper.draft(_msg.key) ?? '';
+    if (_msg.text != kept) _msg.text = kept;
+  }
+
+  @override
+  void didUpdateWidget(_TaskActions old) {
+    super.didUpdateWidget(old);
+    if (old.task['status'] != widget.task['status']) _sameWords();
+  }
 
   @override
   void dispose() {
@@ -1542,6 +1559,8 @@ class _TaskActionsState extends State<_TaskActions> {
     // A merged build too (2026-12-23): "it's still not fixed" continues the same conversation in a fresh copy of the merged code.
     final canFollowUp = const {'done', 'failed', 'interrupted', 'needs_you', 'waiting_you', 'merged'}.contains(status);
     final finished = status == 'done' || status == 'merged';
+    // While it works: say or type the next thing, for when it finishes (ADR 0033).
+    final next = widget.page && (working || status == 'paused_offline' || _sayingNext);
     final banner = Theme.of(context).colorScheme.tertiaryContainer;
     return SafeArea(
       top: false,
@@ -1646,10 +1665,23 @@ class _TaskActionsState extends State<_TaskActions> {
                 ),
               ),
             ]),
-          WaitingLines(store: widget.store, to: 'task:$id'),
-          if (canFollowUp)
+          UpNext(store: widget.store, task: t, brief: widget.keyboard),
+          if (next)
+            CaptureBar(
+              key: const ValueKey('next'),
+              store: widget.store,
+              to: 'task:$id',
+              hint: 'Next, when this finishes…',
+              padding: const EdgeInsets.only(top: 8),
+              onText: (s) => widget.store.sayNext(id, s),
+              onVoice: (path) => widget.store.recordNext(id, path),
+              onRecording: (on) => setState(() => _sayingNext = on),
+            )
+          else
+            WaitingLines(store: widget.store, to: 'task:$id'),
+          if (canFollowUp && !next)
             Align(alignment: Alignment.centerLeft, child: Padding(padding: const EdgeInsets.only(top: 6), child: ClaudeChip(store: widget.store))),
-          if (canFollowUp)
+          if (canFollowUp && !next)
             Padding(
               padding: const EdgeInsets.only(top: 4),
               child: Row(children: [

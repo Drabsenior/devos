@@ -1801,6 +1801,13 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> resume(String taskId) => _post('/api/tasks/$taskId/resume', {'message': 'continue'});
   /// Tell a finished or stopped task what to do next.
   Sent taskSay(String taskId, String message) => _keep('task:$taskId', '/api/tasks/$taskId/resume', {'message': message}, text: message);
+  /// Something for after what a build is doing now, typed or recorded: it waits on the Mac, which starts on it by itself when
+  /// the build finishes (ADR 0033). In one line with the messages to that build, so they arrive in order.
+  Sent sayNext(String taskId, String text) => _keep('task:$taskId', '/api/tasks/$taskId/next', {'text': text}, text: text);
+  Sent recordNext(String taskId, String path) =>
+      _keep('task:$taskId', '/api/tasks/$taskId/next/voice?ext=${path.split('.').last}', const {}, audio: path, upload: true);
+  /// Take one off that list ([action] remove), or start it now although the build didn't finish (start).
+  Future<void> actOnNext(String taskId, String id, String action) async => _show(await _post('/api/tasks/$taskId/next/$id/$action'));
   /// Your answers to Claude's questions, in words or picked. (Allow, Deny and Deploy are never kept to go later: those go
   /// now, through [answer], or not at all.)
   Sent sayAnswers(String approvalId, Map<String, String> answers) =>

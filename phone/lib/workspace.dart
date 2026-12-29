@@ -16,6 +16,7 @@ import 'memo.dart';
 import 'phone_notes.dart' show WaitingLines, tellSent;
 import 'live_screen.dart' show LiveSessionScreen, liveActive, liveStatus;
 import 'needs_card.dart';
+import 'next_step.dart' show nextStepLine, nextStepOf;
 import 'choices.dart' show askerTitle;
 import 'notices.dart' show openAsker;
 import 'note_screen.dart' show NoteScreen;
@@ -390,7 +391,7 @@ class WorkspaceState extends State<Workspace> {
               i['title'] as String? ?? 'Note',
               [
                 if (p == null) projectLabel(i['project']),
-                if (i['due'] == true) 'reminder' else if (i['status'] != 'idea') statusLabel(i),
+                if (nextStepOf(i) case final n?) nextStepLine(n) else if (i['due'] == true) 'reminder' else if (i['status'] != 'idea') statusLabel(i),
                 if (i['created_at'] != null) addedLabel(i['created_at'] as String),
               ].join(' · '),
               () => _openNote(i['id'] as String),

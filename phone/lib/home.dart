@@ -16,6 +16,7 @@ import 'run_status.dart';
 import 'screens.dart';
 import 'store.dart';
 import 'needs_card.dart';
+import 'next_step.dart' show NextStepCard, nextStepOf;
 import 'choices.dart' show askerTitle;
 import 'notices.dart' show openAsker;
 import 'terminal_screen.dart';
@@ -318,7 +319,8 @@ class HomeScreen extends StatelessWidget {
                 for (final i in open ? dueNotes : dueNotes.take(FoldedSection.first))
                   Padding(
                     padding: const EdgeInsets.only(bottom: 8),
-                    child: swipeNote(context, store, i, radius: 20, Card(
+                    // One whose build has ended says what it needs you for, with the buttons for it (asked 2026-12-28).
+                    child: swipeNote(context, store, i, radius: 20, nextStepOf(i) != null ? NextStepCard(store: store, idea: i, onHome: true) : Card(
                       margin: EdgeInsets.zero,
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 12),

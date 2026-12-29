@@ -25,6 +25,7 @@ import 'start_where.dart' show offerCopy;
 import 'store.dart';
 import 'windows.dart' show OwnWindowButton;
 import 'needs_card.dart';
+import 'next_step.dart' show fixClash;
 import 'choices.dart';
 
 class PairScreen extends StatefulWidget {
@@ -1143,8 +1144,9 @@ class _ChangesScreenState extends State<ChangesScreen> {
                           child: BusyButton.outlined(onPressed: _busy ? null : () => _confirm('discard', c), label: const Text('Discard')),
                         ),
                         const SizedBox(width: 12),
+                        // Conflicts: Claude merges the newer work into the build's own branch, then it can be merged here.
                         Expanded(
-                          child: BusyButton(
+                          child: c['merge'] == 'conflict' ? BusyButton(onPressed: _busy ? null : () => _fix(c), label: const Text('Have Claude fix it', textAlign: TextAlign.center)) : BusyButton(
                             onPressed: _busy || !const {'fast-forward', 'clean'}.contains(c['merge']) ? null : () => _confirm('merge', c),
                             label: Text(_busy ? 'Working…' : 'Merge'),
                           ),
@@ -1154,6 +1156,12 @@ class _ChangesScreenState extends State<ChangesScreen> {
                   ),
                 ]),
     );
+  }
+
+  Future<void> _fix(Json c) async {
+    final nav = Navigator.of(context);
+    await tellSent(context, widget.store, widget.store.taskSay(widget.taskId, fixClash(c['base'])));
+    if (mounted) nav.pop();
   }
 
   Future<void> _confirm(String action, Json c) async {
@@ -1206,7 +1214,7 @@ class _Summary extends StatelessWidget {
     final (IconData icon, Color color, String text) = switch (c['merge']) {
       'fast-forward' || 'clean' => (Icons.check_circle, Colors.green, 'Merges cleanly into $base'),
       'conflict' => (Icons.warning, Colors.orange,
-          'Conflicts with $base in ${(c['conflicts'] as List).join(', ')}. Resolving conflicts from the phone isn\'t built yet: resolve on the Mac, or discard.'),
+          'Conflicts with $base in ${(c['conflicts'] as List).join(', ')}. Claude can fix it in the build\'s own copy; then you merge.'),
       _ => (Icons.info, Colors.grey, 'No changes. Nothing to merge.'),
     };
     return Card(

@@ -15,6 +15,7 @@ import 'kept.dart' show Sent;
 import 'store.dart';
 import 'windows.dart' show OwnWindowButton;
 import 'threads_screen.dart' show showThread;
+import 'next_step.dart' show NextStepCard;
 import 'phone_notes.dart' show tellSent;
 import 'project_picker.dart';
 import 'scroll_down.dart';
@@ -451,6 +452,7 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
           child: BusyButton.text(onPressed: () => _change({'in_done': true}), label: const Text('Move to Done')),
         ),
       ],
+      if (open) NextStepCard(store: store, idea: idea),
       if (open) ...[
         const SizedBox(height: 8),
         PriorityChips(store: store, idea: idea),

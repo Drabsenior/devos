@@ -10,6 +10,7 @@ import 'package:devos_phone/kept.dart';
 import 'package:devos_phone/screens.dart';
 import 'package:devos_phone/session.dart';
 import 'package:devos_phone/store.dart';
+import 'package:devos_phone/talking.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -156,6 +157,42 @@ void main() {
     await _close(tester);
     expect(s.recorded, hasLength(1));
     expect(tester.takeException(), isNull);
+  });
+
+  group('on the phone, where a memo goes on across pages', () {
+    setUp(() {
+      keepsTalking = true;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(memoNotice, (_) async => null);
+    });
+    tearDown(() => keepsTalking = false);
+
+    testWidgets('the page is left and the build finishes: it keeps recording, and Stop sends it up next', (tester) async {
+      final s = await _open(tester);
+      await tester.tap(find.byTooltip('Record a voice memo'));
+      await _settle(tester);
+      await tester.pumpWidget(const SizedBox());
+      await _settle(tester);
+      s.put({'status': 'done'});
+      expect(s.talk.recording, isTrue);
+      expect(s.recorded, isEmpty);
+      s.talk.stop();
+      await _settle(tester);
+      expect(s.recorded, hasLength(1));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a follow-up being said when the build starts again keeps its Stop button', (tester) async {
+      final s = await _open(tester, status: 'done');
+      await tester.tap(find.byTooltip('Say it'));
+      await _settle(tester);
+      s.put({'status': 'running'});
+      await _settle(tester);
+      expect(find.byTooltip('Stop'), findsOneWidget);
+      await tester.runAsync(() => s.talk.cancel());
+      await _settle(tester);
+      expect(find.byTooltip('Record a voice memo'), findsOneWidget);   // then the box for what comes next
+      await _close(tester);
+    });
   });
 
   testWidgets('typed works too', (tester) async {

@@ -132,27 +132,35 @@ export function toWav(audio: Buffer, ext: string): Buffer {
 // Whisper on the Mac (asked 2026-12-16): free, no daily limit, nothing leaves the Mac. Gemini's free tier allows 20
 // requests a day per model, which ran out in one afternoon of testing. Whisper goes first when it's installed
 // (brew install whisper-cpp, and a model in data/whisper/); Gemini is the fallback when Whisper fails or isn't there.
-const WHISPER_BIN = ['/opt/homebrew/bin/whisper-cli', '/usr/local/bin/whisper-cli'].find(f => existsSync(f));
+const WHISPER_BIN = [process.env.DEVOS_WHISPER_BIN ?? '', '/opt/homebrew/bin/whisper-cli', '/usr/local/bin/whisper-cli'].find(f => f && existsSync(f));   // the variable: a stand-in, for tests
 const WHISPER_MODEL = process.env.DEVOS_WHISPER_MODEL ?? `${DATA}whisper/ggml-large-v3-turbo-q5_0.bin`;
 export const whisperReady = () => !!WHISPER_BIN && existsSync(WHISPER_MODEL) && statSync(WHISPER_MODEL).size > 100e6 && process.env.DEVOS_STT !== 'off';   // DEVOS_STT=off: no speech to text (tests)
 let whisperQueue: Promise<unknown> = Promise.resolve();   // one at a time: they share the GPU
 
-async function whisper(wav: Buffer, hint: string): Promise<string> {
+/** On music, a TV or noise Whisper can loop one made-up line (2026-12-23: "I want to make a set of eyes for the whole of
+ *  the world." six times over 36 s of music): a line that is most of the memo, three times or more, is no words. */
+export function looped(text: string): boolean {
+  const lines = text.split(/(?<=[.!?"])\s+/).map(l => l.trim().toLowerCase()).filter(Boolean);
+  const counts = new Map<string, number>(); for (const l of lines) counts.set(l, (counts.get(l) ?? 0) + 1);
+  const top = Math.max(0, ...counts.values());
+  if (lines.length >= 3 && top >= 3 && top / lines.length > 0.6) return true;
+  return text.length > 60 && unloop(text).length < text.length * 0.4;   // the same without full stops: "Baby Baby Baby …"
+}
+/** The same words three times or more in a row, once: "Baby! Baby! Baby! Stop it." → "Baby! Stop it." */
+export const unloop = (text: string) => text.replace(/(?<!\S)(\S+(?:\s+\S+){0,11}?)(?:\s+\1){2,}(?!\S)/giu, '$1');
+
+/** `fresh`: without the hint and without carrying words over from one part of the memo to the next, which is what keeps
+ *  a loop going. */
+async function whisper(wav: Buffer, hint: string, fresh = false): Promise<string> {
   const run = whisperQueue.then(async () => {
     const tmp = `${DATA}tmp-${randomBytes(4).toString('hex')}.wav`;
     writeFileSync(tmp, wav, { mode: 0o600 });
     try {
       const { stdout } = await execFileP(WHISPER_BIN!, ['-m', WHISPER_MODEL, '-f', tmp, '-l', 'auto', '-nt', '-np', '-t', '4',
-        '--prompt', hint.slice(-800)], { timeout: 120_000, maxBuffer: 4 << 20 });
+        ...(fresh ? ['-mc', '0'] : ['--prompt', hint.slice(-800)])], { timeout: 120_000, maxBuffer: 4 << 20 });
       // Whisper marks silence and noise in brackets ("[BLANK_AUDIO]", "(music)"); those aren't words.
       const text = stdout.replace(/\[[^\]]*\]|\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
-      if (!/[\p{L}\p{N}]/u.test(text)) return '';   // "... ..." for noise is no words
-      // On music or noise Whisper can loop one made-up line (2026-12-23: "I want to make a set of eyes for the whole of
-      // the world." six times over 36 s of music): a line that is most of the memo, three times or more, is no words.
-      const lines = text.split(/(?<=[.!?"])\s+/).map(l => l.trim().toLowerCase()).filter(Boolean);
-      const counts = new Map<string, number>(); for (const l of lines) counts.set(l, (counts.get(l) ?? 0) + 1);
-      const top = Math.max(0, ...counts.values());
-      return lines.length >= 3 && top >= 3 && top / lines.length > 0.6 ? '' : text;
+      return /[\p{L}\p{N}]/u.test(text) ? text : '';   // "... ..." for noise is no words
     } finally { try { unlinkSync(tmp); } catch {} }
   });
   whisperQueue = run.catch(() => {});
@@ -182,14 +190,24 @@ export async function speechToText(audio: Buffer, ext: string, force = false, pa
   const hint = `A software developer's voice memo about their projects. Words they use: ${words}. API, endpoint, repo, commit, `
     + `merge, backend, frontend, deploy, feature. Their projects: ${projects}.${part?.before ? ` ${part.before.slice(-300)}` : ''}`;
   const t = Date.now();
-  let raw: string;
-  try { raw = await whisper(audio, hint); }
+  let raw: string, noise = false;
+  try {
+    raw = await whisper(audio, hint);
+    // A loop is tried once more from a clean start: real words can be in there too. Until 2026-12-29 it was only dropped,
+    // and "Try again" ran exactly the same thing, so it never helped. Now "Try again" (force) keeps whatever was heard.
+    if (looped(raw)) {
+      const again = part ? '' : await whisper(audio, hint, true);
+      noise = !force && looped(again);
+      raw = noise ? '' : unloop(again || (force && !part ? raw : ''));
+    }
+  }
   catch (e) { throw new Error(`Whisper failed: ${(e as Error).message.slice(0, 200)}`); }
   const text = applyFixes(raw);   // what they corrected before, in every mic
   if (text !== raw) console.log('[voice] corrected from earlier fixes');
   if (text) heardNow(raw, text);
   if (process.env.DEVOS_VOICE_DEBUG) console.log(`[voice] whisper ${Date.now() - t} ms:`, JSON.stringify(text).slice(0, 120));
-  if (!text) return { error: "Didn't catch any words in this memo." };
+  if (noise) return { error: 'Heard sound but no clear words: maybe music, a TV or people talking nearby. Try again keeps whatever was heard.' };
+  if (!text) return { error: force && !part ? "Still no words in this memo. Trying again won't change that: record it again, or discard it." : "Didn't catch any words in this memo." };
   return { text, usd: 0, engine: 'whisper' };
 }
 

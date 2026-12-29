@@ -39,6 +39,20 @@ function followUp(taskId: string, chatId: string | null, text: string) {
     : text);
 }
 
+/** Give a build more to do: now when it has finished, otherwise the moment it does. */
+export function moreFor(t: Task, chatId: string | null, text: string): { how: 'sent' | 'queued' } {
+  if (WORKING.includes(t.status)) {
+    const queued = [t.next_message, text].filter(Boolean).join('\n\n');
+    db.prepare('update tasks set next_message = ? where id = ?').run(queued, t.id);
+    emit(t.id, 'task', getTask(t.id));
+    // Its turn is over and only background commands keep it up: end them, and the message goes when the run ends.
+    endIdleRun(t.id);
+    return { how: 'queued' };
+  }
+  followUp(t.id, chatId, text);
+  return { how: 'sent' };
+}
+
 /** "Build" from the one box. Returns how it went: started, sent, or waiting for the build to finish. */
 export function sessionBuild(kind: string, id: string, text: string): { how: 'started' | 'sent' | 'queued' } {
   text = text.trim(); if (!text) throw new Error('say what to build');
@@ -48,16 +62,7 @@ export function sessionBuild(kind: string, id: string, text: string): { how: 'st
   if (!t || t.status === 'discarded') return fresh();
   // Merged: the same build goes on, in a fresh copy of the merged code (2026-12-23: "it's still not fixed" after a merge).
   if (t.status === 'merged') { try { followUp(t.id, o.chatId, text); return { how: 'sent' }; } catch { return fresh(); } }
-  if (WORKING.includes(t.status)) {
-    const queued = [t.next_message, text].filter(Boolean).join('\n\n');
-    db.prepare('update tasks set next_message = ? where id = ?').run(queued, t.id);
-    emit(t.id, 'task', getTask(t.id));
-    // Its turn is over and only background commands keep it up: end them, and the message goes when the run ends.
-    endIdleRun(t.id);
-    return { how: 'queued' };
-  }
-  followUp(t.id, o.chatId, text);
-  return { how: 'sent' };
+  return moreFor(t, o.chatId, text);
 }
 
 // ---- Up next (ADR 0033; asked by voice: "while it's building, I wanna record and queue my next chain of thoughts …

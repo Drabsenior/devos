@@ -18,8 +18,10 @@ import android.net.nsd.NsdServiceInfo
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import androidx.core.content.FileProvider
 import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
+import java.io.File
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
@@ -38,6 +40,13 @@ object RunOnPhone {
             "adbPort" -> findAdbPort(ctx, result)
             "openDevSettings" -> {
                 ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                result.success(true)
+            }
+            "install" -> {   // a new DevOS (ADR 0029): Android's installer takes it from here, and asks
+                val file = File(args?.get("path") as String)
+                val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.update", file)
+                ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
                 result.success(true)
             }
             "notify" -> {

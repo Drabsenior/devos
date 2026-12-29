@@ -50,6 +50,7 @@ class DevOSWindows: NSObject, NSWindowDelegate {
     RegisterGeneratedPlugins(registry: engine)
     channel = FlutterMethodChannel(name: "devos/windows", binaryMessenger: engine.binaryMessenger)
     channel.setMethodCallHandler { [weak self] call, result in self?.handle(call, result) }
+    DevOSAttention.shared.start(engine.binaryMessenger)
     NotificationCenter.default.addObserver(self, selector: #selector(cameToFront), name: NSWindow.didBecomeKeyNotification, object: nil)
     return mainView
   }

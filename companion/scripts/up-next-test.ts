@@ -61,7 +61,8 @@ const { merge, discard } = await import('../src/review.ts');
 const { moveTask } = await import('../src/movetask.ts');
 const { addNeed, answerNeed } = await import('../src/needs.ts');
 const { makeServer } = await import('../src/server.ts');
-setClaudeChoice('haiku', 'low'); startSessions();
+const { startManager, managerChat } = await import('../src/manager.ts');
+setClaudeChoice('haiku', 'low'); startSessions(); startManager();
 const TOKEN = 'up-next-test-token-0123';
 const srv = makeServer(TOKEN); await new Promise<void>(r => srv.listen(0, '127.0.0.1', () => r()));
 const post = async (path: string, body: unknown, o: { cid?: string; headers?: Record<string, string> } = {}) => {
@@ -82,6 +83,9 @@ const build = async (prompt: string) => { const t = startTask('card-api', prompt
 try {
   if (only === 'order') {   // Two thoughts while it works: in order, each its own turn, in the same build and the same conversation.
     const a = await build('Add a cart'), session = getTask(a)!.session_id;
+    const chat = managerChat('card-api');
+    db.prepare('insert into manager_builds (task_id, chat_id, title) values (?, ?, ?)').run(a, chat, 'Cart');
+    const told = () => (db.prepare("select text from chat_messages where chat_id = ? and role = 'claude'").all(chat) as { text: string }[]).map(m => m.text);
     let r = await post(`/api/tasks/${a}/next`, { text: 'Then add a total' }, { cid: 'next0001' });
     check('taken while it works, with a receipt, and the build goes on undisturbed', r.status === 200 && r.j.received === 'next0001' && status(a) === 'running' && said(a).length === 1);
     await post(`/api/tasks/${a}/next`, { text: 'Then add a total' }, { cid: 'next0001' });
@@ -95,7 +99,9 @@ try {
     end(a, 'ok'); await until(() => said(a).length === 2);
     check('the build finishes: the first starts by itself, the second waits', last(a) === 'Then add a total' && status(a) === 'running' && texts(a) === 'Then a coupon field', `${last(a)}; ${texts(a)}`);
     check('…in the same conversation and copy, with what was built committed before it', await until(() => getTask(a)!.session_id === session) && Number(git(getTask(a)!.worktree!, 'rev-list', '--count', `${getTask(a)!.base_commit}..HEAD`)) === 1);
+    check("the project's manager says nothing while there is more to do", told().length === 0, told().join(' / '));
     end(a, 'ok'); await until(() => said(a).length === 3); end(a, 'ok'); await until(() => status(a) === 'done');
+    check('…and says it is built once, at the very end', await until(() => told().length === 1) && /Cart/.test(told()[0]), told().join(' / '));
     check('…then the second, and then it is done', said(a).join(' | ') === 'Add a cart | Then add a total | Then a coupon field' && !getTask(a)!.up_next && status(a) === 'done');
     await post(`/api/tasks/${a}/next`, { text: 'It arrived after the build finished' });
     check('one that arrives when the build has just finished starts at once', await until(() => last(a) === 'It arrived after the build finished') && !getTask(a)!.up_next);
@@ -104,9 +110,13 @@ try {
 
   if (only === 'stops') {   // The build doesn't finish: they wait, and say why.
     const b = await build('Add search');
+    const chat = managerChat('card-api');
+    db.prepare('insert into manager_builds (task_id, chat_id, title) values (?, ?, ?)').run(b, chat, 'Search');
+    const told = () => (db.prepare("select text from chat_messages where chat_id = ? and role = 'claude'").all(chat) as { text: string }[]).map(m => m.text);
     await post(`/api/tasks/${b}/next`, { text: 'Then filters' }); await post(`/api/tasks/${b}/next`, { text: 'Then sorting' });
     end(b, 'fail'); await until(() => status(b) === 'failed' && !!next(b).held); await wait(300);
     check('it failed: nothing starts, both wait and say why', said(b).length === 1 && next(b).items.length === 2 && /didn't finish/.test(next(b).held!), next(b).held!);
+    check('…and the manager says the build stopped', await until(() => told().length === 1) && /stopped before finishing/.test(told()[0]), told().join(' / '));
     await post(`/api/tasks/${b}/resume`, { message: 'Try again' }); await until(() => said(b).length === 2 && next(b).held === null);
     check('…told to go on, it works and they wait for its end again', status(b) === 'running' && next(b).items.length === 2);
     stop(b); await until(() => status(b) === 'interrupted' && !!next(b).held); await wait(300);

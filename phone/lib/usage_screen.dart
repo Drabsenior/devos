@@ -2,6 +2,7 @@
 // Percentages are readings of the whole plan; dollars are estimates at API prices.
 import 'package:flutter/material.dart';
 
+import 'clock.dart';
 import 'store.dart';
 
 Color usageColor(num? pct, BuildContext context) => pct == null
@@ -12,7 +13,6 @@ Color usageColor(num? pct, BuildContext context) => pct == null
             ? Colors.amber.shade600
             : Theme.of(context).colorScheme.primary;
 
-String _hm(DateTime t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 const _days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 /// "17:29 (in 2 h 8 min)", or "Wed 03:59 (in 3 days)".
@@ -20,8 +20,8 @@ String resetText(String? iso) {
   final t = iso == null ? null : DateTime.tryParse(iso)?.toLocal();
   if (t == null) return 'reset time unknown';
   final d = t.difference(DateTime.now());
-  if (d.isNegative) return 'reset at ${_hm(t)}';
-  final when = d.inHours >= 20 ? '${_days[t.weekday - 1]} ${_hm(t)}' : _hm(t);
+  if (d.isNegative) return 'reset at ${clock(t)}';
+  final when = d.inHours >= 20 ? '${_days[t.weekday - 1]} ${clock(t)}' : clock(t);
   final left = d.inDays >= 1
       ? '${d.inDays} day${d.inDays == 1 ? '' : 's'}'
       : d.inHours >= 1
@@ -204,10 +204,10 @@ class _Window extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 6),
-        Text(w['reset_since'] != null ? 'Reset at ${_hm(DateTime.parse(w['reset_since'] as String).toLocal())}, no reading since' : resetText(w['resets_at'] as String?),
+        Text(w['reset_since'] != null ? 'Reset at ${clock(DateTime.parse(w['reset_since'] as String).toLocal())}, no reading since' : resetText(w['resets_at'] as String?),
             style: theme.textTheme.bodySmall),
         Text(
-          'as of ${asOf == null ? '?' : _hm(asOf)} · ${w['source']}${stale ? ' · old reading' : ''}'
+          'as of ${asOf == null ? '?' : clock(asOf)} · ${w['source']}${stale ? ' · old reading' : ''}'
           '${w['poll_lagging'] == true ? ' · a newer check read lower, so this keeps the task\'s reading' : ''}',
           style: small,
         ),

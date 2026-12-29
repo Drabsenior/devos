@@ -4,9 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 
+import 'clock.dart';
 import 'busy.dart';
 import 'kept.dart';
-import 'memo.dart';
+import 'talking.dart';
 import 'phone_notes.dart' show PhoneNotesScreen, WaitingLines, closeSheet, tellSent;
 import 'ideas_screen.dart' show projectLabel;
 import 'note_screen.dart' show replyStyle;
@@ -22,9 +23,11 @@ import 'phone_run_screen.dart';
 import 'project_picker.dart' show ProjectButton, pickProject;
 import 'preview_screen.dart';
 import 'start_where.dart' show offerCopy;
+import 'sessions.dart' show costLabel;
 import 'store.dart';
 import 'windows.dart' show OwnWindowButton;
 import 'needs_card.dart';
+import 'next_step.dart' show fixClash;
 import 'choices.dart';
 
 class PairScreen extends StatefulWidget {
@@ -81,7 +84,7 @@ class ConnectionChip extends StatelessWidget {
   const ConnectionChip({super.key, required this.store, this.home = true});
   final Store store;
 
-  /// Off on Notes (asked 2026-12-24): Back is enough there.
+  /// Off on Notes (asked 2026-12-24): Back is enough there. And on Home itself.
   final bool home;
 
   @override
@@ -91,7 +94,7 @@ class ConnectionChip extends StatelessWidget {
     final (color, word) = store.live ? (Colors.green, 'live') : (store.lostSince != null ? (Colors.red, 'offline') : (Colors.amber, 'connecting'));
     // The bell sits beside it on every page that shows the connection, and Home on every page but Home.
     return Row(mainAxisSize: MainAxisSize.min, children: [
-      if (home && Navigator.of(context).canPop()) const HomeButton(),
+      if (home && !(ModalRoute.of(context)?.isFirst ?? true)) const HomeButton(),   // not canPop(): Home takes Back while a memo records
       NoticeBell(store: store),
       Padding(
         padding: const EdgeInsets.only(right: 4),
@@ -106,7 +109,7 @@ class ConnectionChip extends StatelessWidget {
   }
 }
 
-/// Straight back to the dashboard, however many pages deep (Back alone can go round in circles: note → task → note).
+/// Straight back to Home, however many pages deep (Back alone can go round in circles: note → task → note).
 class HomeButton extends StatelessWidget {
   const HomeButton({super.key});
 
@@ -135,7 +138,7 @@ class _ConnectionDialog extends StatelessWidget {
             title: Text(store.live ? 'Connected to your Mac' : since != null ? 'Mac not responding' : 'Connecting…'),
             content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
               if (store.live) const Text('Updates arrive live.'),
-              if (since != null) Text('No word from the Mac since ${_hm(since)}.'),
+              if (since != null) Text('No word from the Mac since ${clock(since)}.'),
               if (!store.live) ...[
                 const SizedBox(height: 12),
                 const Text('Check that:'),
@@ -164,7 +167,6 @@ class _ConnectionDialog extends StatelessWidget {
       );
 }
 
-String _hm(DateTime t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
 const _statusLabels = {
   'running': 'Running',
@@ -656,7 +658,8 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
                   ProjectButton(label: t['project'] as String, style: Theme.of(context).textTheme.titleLarge, onTap: () => _move(t))
                 else
                   Text(t?['project'] as String? ?? 'Task', maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.titleLarge),
-                if (t != null) Text(statusLabel(t), style: Theme.of(context).textTheme.bodySmall),
+                if (t != null)
+                  Text([statusLabel(t), if (costLabel(t) case final c when c.isNotEmpty) '$c of Claude'].join(' · '), style: Theme.of(context).textTheme.bodySmall),
               ]),
             ),
             Visibility(
@@ -1141,8 +1144,9 @@ class _ChangesScreenState extends State<ChangesScreen> {
                           child: BusyButton.outlined(onPressed: _busy ? null : () => _confirm('discard', c), label: const Text('Discard')),
                         ),
                         const SizedBox(width: 12),
+                        // Conflicts: Claude merges the newer work into the build's own branch, then it can be merged here.
                         Expanded(
-                          child: BusyButton(
+                          child: c['merge'] == 'conflict' ? BusyButton(onPressed: _busy ? null : () => _fix(c), label: const Text('Have Claude fix it', textAlign: TextAlign.center)) : BusyButton(
                             onPressed: _busy || !const {'fast-forward', 'clean'}.contains(c['merge']) ? null : () => _confirm('merge', c),
                             label: Text(_busy ? 'Working…' : 'Merge'),
                           ),
@@ -1152,6 +1156,12 @@ class _ChangesScreenState extends State<ChangesScreen> {
                   ),
                 ]),
     );
+  }
+
+  Future<void> _fix(Json c) async {
+    final nav = Navigator.of(context);
+    await tellSent(context, widget.store, widget.store.taskSay(widget.taskId, fixClash(c['base'])));
+    if (mounted) nav.pop();
   }
 
   Future<void> _confirm(String action, Json c) async {
@@ -1204,7 +1214,7 @@ class _Summary extends StatelessWidget {
     final (IconData icon, Color color, String text) = switch (c['merge']) {
       'fast-forward' || 'clean' => (Icons.check_circle, Colors.green, 'Merges cleanly into $base'),
       'conflict' => (Icons.warning, Colors.orange,
-          'Conflicts with $base in ${(c['conflicts'] as List).join(', ')}. Resolving conflicts from the phone isn\'t built yet: resolve on the Mac, or discard.'),
+          'Conflicts with $base in ${(c['conflicts'] as List).join(', ')}. Claude can fix it in the build\'s own copy; then you merge.'),
       _ => (Icons.info, Colors.grey, 'No changes. Nothing to merge.'),
     };
     return Card(
@@ -1267,7 +1277,7 @@ class _FileDiff extends StatelessWidget {
 String _hhmm(String? iso) {
   if (iso == null) return '';
   final t = DateTime.parse(iso).toLocal();
-  return '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+  return clock(t);
 }
 
 void _toast(BuildContext context, Object e) =>
@@ -1463,44 +1473,45 @@ class _TaskActionsState extends State<_TaskActions> {
   late final _msg = widget.store.draftText('task:${widget.task['id']}');   // kept as you type
   bool _busy = false;
   // Say the follow-up instead of typing it: the words land in the box to check, then Send.
-  late final _rec = MemoRecorder(widget.store);
-  bool _recording = false, _hearing = false;
+  late final _talk = keepsTalking ? widget.store.talk : Talking(widget.store);
+  String get _key => 'task:${widget.task['id']}';
+  bool get _recording => _talk.recordingFor(_key);
+  bool get _hearing => _talk.hearing(_key);
+
+  @override
+  void initState() {
+    super.initState();
+    _talk
+      ..attach(_key, _msg)
+      ..addListener(_talked);
+  }
+
+  void _talked() {
+    if (mounted) setState(() {});
+  }
 
   @override
   void dispose() {
-    // Closed while recording: what you said still ends up in the box, there when you open the task again.
-    _rec.recording ? _heard().whenComplete(_rec.dispose).ignore() : _rec.dispose();
+    _talk
+      ..removeListener(_talked)
+      ..detach(_key, _msg);
+    if (!keepsTalking) _talk.stop();   // the Mac: what you said still ends up in the box
     _msg.dispose();
     super.dispose();
   }
 
-  Future<String?> _heard() async {
-    final store = widget.store, box = _msg, path = await _rec.stop();
-    if (mounted) {
-      setState(() {
-        _recording = false;
-        _hearing = path != null;
-      });
-    }
-    return path == null ? null : dictate(store, path, box);
-  }
-
   Future<void> _mic() async {
-    final m = ScaffoldMessenger.of(context);
+    if (_recording) return _talk.stop();
+    final m = ScaffoldMessenger.of(context), talk = _talk, key = _key;
+    final of = 'the follow-up box of the ${widget.task['project']} build';
     try {
-      if (_recording) {
-        final said = await _heard();
-        if (said != null) m.showSnackBar(SnackBar(content: Text(said)));
-        return;
-      }
-      if (!await _rec.hasPermission()) throw Exception('DevOS needs the microphone. Allow it in Settings → Apps → DevOS.');
-      await _rec.start();
-      if (!mounted) return _rec.cancel();
-      setState(() => _recording = true);
+      await talk.record(key, label: 'A follow-up on the ${widget.task['project']} build', done: (path) async {
+        final r = await talk.intoBox(key, path);
+        final say = r.error ?? (r.elsewhere ? 'What you said is in $of.' : null);
+        if (say != null && m.mounted) m.showSnackBar(SnackBar(content: Text(say)));
+      });
     } catch (e) {
       m.showSnackBar(SnackBar(content: Text(busyError(e))));
-    } finally {
-      if (mounted) setState(() => _hearing = false);
     }
   }
 
@@ -1531,7 +1542,9 @@ class _TaskActionsState extends State<_TaskActions> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => MicShown(talk: _talk, owner: _key, child: _actions(context));
+
+  Widget _actions(BuildContext context) {
     final t = widget.task;
     final id = t['id'] as String;
     final status = t['status'] as String;

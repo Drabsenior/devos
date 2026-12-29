@@ -1,4 +1,4 @@
-// The tabs in the middle of the Mac's workspace (ADR 0029): running builds get one by themselves, chats and sessions
+// The tabs in the middle of the Mac's workspace (ADR 0036): running builds get one by themselves, chats and sessions
 // when you open them.
 import 'package:devos_phone/compose.dart';
 import 'package:devos_phone/desktop_shell.dart';
@@ -218,6 +218,24 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
+  testWidgets('the Done list is for the same project as the notes, and stays so from a note tab', (t) async {
+    await _open(t, (s) {
+      s.ideas['n1'] = {'id': 'n1', 'title': 'A thought', 'text': 'A thought', 'project': 'demo', 'status': 'idea', 'created_at': '2026-12-20T10:00:00Z'};
+      s.ideas['n2'] = {'id': 'n2', 'title': 'Built one', 'text': 'Built one', 'project': 'shop', 'status': 'deployed', 'in_done': true, 'created_at': '2026-12-19T10:00:00Z', 'updated_at': '2026-12-21T10:00:00Z'};
+    });
+    await t.tap(find.text('A thought'));
+    await _settle(t);
+    expect(_tab('A thought'), findsOneWidget);
+    expect(find.text('1 built'), findsOneWidget);   // every project's, as the list is
+    await t.tap(find.text('1 built'));
+    await _settle(t);
+    await t.tap(find.text('Built one'));
+    await _settle(t);
+    expect(_tab('Built one'), findsOneWidget);
+    expect(_tab('A thought'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('pages opened from a tab: a diff stays in it, a build or a conversation gets its own', (t) async {
     final (store, _) = await _open(t, (s) {
       s.ideas['n1'] = {'id': 'n1', 'title': 'The idea', 'text': 'The idea', 'project': 'demo', 'status': 'building', 'task_id': 'a1', 'created_at': '2026-12-20T10:00:00Z'};
@@ -292,7 +310,15 @@ void main() {
       await _settle(t);
     }
 
+    await keys(LogicalKeyboardKey.metaLeft, LogicalKeyboardKey.digit2);   // Workspace: the app opens on Manager
     await keys(LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.tab);
+    expect(_front(t), 'a1');
+    // Elsewhere the shortcuts leave the tabs alone.
+    await keys(LogicalKeyboardKey.metaLeft, LogicalKeyboardKey.digit1);
+    await keys(LogicalKeyboardKey.metaLeft, LogicalKeyboardKey.keyW);
+    await keys(LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.tab);
+    await keys(LogicalKeyboardKey.metaLeft, LogicalKeyboardKey.digit2);
+    expect(_tab('● First'), findsOneWidget);
     expect(_front(t), 'a1');
     await keys(LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.tab);
     expect(_front(t), 'a2');

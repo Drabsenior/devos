@@ -1,7 +1,9 @@
 // The desktop app on the Mac: the same screens as the phone, laid out for a big window, like an editor. An icon bar
-// on the far left; first the workspace (projects, the chat, side panels, a terminal: workspace.dart), then lists with
-// what you open in them beside the list, and an Overview in columns. What only the phone needs (the Mac's power and
-// internet, Run on phone, Preview in the phone's browser, offline voice notes, pairing) isn't here.
+// on the far left; first the projects' managers, then the workspace (projects, the chat, side panels, a terminal:
+// workspace.dart), then lists with what you open in them beside the list, and an Overview in columns. What only the phone
+// needs (the Mac's power and internet, Run on phone, Preview in the phone's browser, offline voice notes, pairing) isn't here.
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -13,12 +15,14 @@ import 'reminders_screen.dart';
 import 'home.dart';
 import 'ideas_screen.dart';
 import 'jobs_screen.dart';
+import 'manager_screen.dart';
 import 'notices.dart';
 import 'prompts_screen.dart';
 import 'run_status.dart' show modelLabel, showClaudePicker;
 import 'store.dart';
 import 'threads_screen.dart';
 import 'usage_screen.dart';
+import 'waiting.dart';
 import 'workspace.dart';
 
 class _Section {
@@ -35,21 +39,28 @@ class _Section {
 }
 
 final _sections = <_Section>[
+  // First, and what the app opens on (asked 2026-12-28): one manager per project (ADR 0034).
+  _Section(Icons.support_agent, 'Manager', (s) => ManagerScreen(store: s), split: false),
   _Section(Icons.code, 'Workspace', (s) => Workspace(store: s), split: false),
-  _Section(Icons.dashboard_outlined, 'Overview', (s) => HomeScreen(store: s), split: false),
-  // Builds and investigations, working and finished (asked 2026-12-24: "I'm not seeing active jobs going on").
-  _Section(Icons.work_outline, 'Jobs', (s) => JobsScreen(store: s), empty: 'Pick a job to see it'),
-  _Section(Icons.account_tree_outlined, 'Threads', (s) => ThreadsScreen(store: s), empty: 'Pick a thread to see where it stands'),
+  // Near the top (asked 2026-12-29: "where I navigate most").
   _Section(Icons.notes, 'Notes', (s) => NotesScreen(store: s), empty: 'Pick a note'),
+  _Section(Icons.dashboard_outlined, 'Overview', (s) => HomeScreen(store: s), split: false),
+  // What needs you, what's working, and what finished lately (asked 2026-12-24, and again 2026-12-28).
+  _Section(Icons.bolt_outlined, 'Now', (s) => JobsScreen(store: s), empty: 'Pick something to see it'),
+  _Section(Icons.account_tree_outlined, 'Threads', (s) => ThreadsScreen(store: s), empty: 'Pick a thread to see where it stands'),
   _Section(Icons.checklist, 'Reminders', (s) => RemindersScreen(store: s), split: false),
   _Section(Icons.alarm, 'Due', (s) => DueScreen(store: s), empty: 'Pick something due'),
   _Section(Icons.inbox_outlined, 'Activities', (s) => ActivitiesScreen(store: s), empty: 'Pick an activity'),
   _Section(Icons.history, 'Claude sessions', (s) => PromptsScreen(store: s), empty: 'Pick a session or a project'),
   _Section(Icons.notifications_none, 'Notifications', (s) => NoticesScreen(store: s), empty: 'Pick a notification'),
+  // Finished work that still needs a step from you (asked 2026-12-28): builds to keep, a new DevOS to install.
+  _Section(Icons.system_update_alt, 'Waiting for you', (s) => WaitingScreen(store: s), split: false),
   _Section(Icons.folder_outlined, 'Projects', (s) => ProjectsListScreen(store: s), empty: 'Pick a project', more: true),
   _Section(Icons.speed, 'Claude usage', (s) => UsageScreen(store: s), split: false, more: true),
   _Section(Icons.schedule, 'Automatic runs', (s) => AutoRunScreen(store: s), split: false, more: true),
 ];
+
+final _workspaceAt = _sections.indexWhere((s) => s.label == 'Workspace');
 
 class DesktopShell extends StatefulWidget {
   const DesktopShell({super.key, required this.store});
@@ -67,23 +78,35 @@ class _DesktopShellState extends State<DesktopShell> {
   final _navs = List.generate(_sections.length, (_) => GlobalKey<NavigatorState>());
   final _splits = List.generate(_sections.length, (_) => GlobalKey<_SplitPaneState>());
   final _workspace = GlobalKey<WorkspaceState>();
+  final _keys = FocusNode(debugLabel: 'shell');
+
+  @override
+  void dispose() {
+    _keys.dispose();
+    super.dispose();
+  }
 
   void _go(int i) {
     if (i == _at) {
       // Again: back to the section's start.
       _navs[i].currentState?.popUntil((r) => r.isFirst);
       _splits[i].currentState?.clear();
-      if (i == 0) _workspace.currentState?.home();
+      if (i == _workspaceAt) _workspace.currentState?.home();
       return;
     }
     setState(() {
       _at = i;
       _opened.add(i);
     });
+    // Leaving a section drops the focus its page had, to above the shortcuts: take it back, or ⌘1, ⌘W and ⌃Tab do
+    // nothing until you click into something. After the frame and the focus changes it made.
+    WidgetsBinding.instance.addPostFrameCallback((_) => scheduleMicrotask(() {
+          if (mounted && !_keys.hasFocus) _keys.requestFocus();
+        }));
   }
 
   void _inWorkspace(void Function(WorkspaceState) f) {
-    if (_at != 0) _go(0);
+    if (_at != _workspaceAt) _go(_workspaceAt);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final w = _workspace.currentState;
       if (w != null) f(w);
@@ -93,7 +116,7 @@ class _DesktopShellState extends State<DesktopShell> {
   /// The workspace's tabs, only while you're on it.
   void _tab(void Function(WorkspaceState) f) {
     final w = _workspace.currentState;
-    if (_at == 0 && w != null) f(w);
+    if (_at == _workspaceAt && w != null) f(w);
   }
 
   @override
@@ -111,6 +134,7 @@ class _DesktopShellState extends State<DesktopShell> {
         const SingleActivator(LogicalKeyboardKey.tab, control: true, shift: true): () => _tab((w) => w.nextTab(-1)),
       },
       child: Focus(
+        focusNode: _keys,
         autofocus: true,
         child: Scaffold(
           body: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -123,7 +147,7 @@ class _DesktopShellState extends State<DesktopShell> {
                   for (final (i, s) in _sections.indexed)
                     !_opened.contains(i)
                         ? const SizedBox.shrink()
-                        : i == 0
+                        : i == _workspaceAt
                             ? Workspace(key: _workspace, store: store)
                             : s.split
                                 ? SplitPane(key: _splits[i], list: s.page(store), empty: s.empty, listKey: _navs[i])
@@ -148,20 +172,26 @@ class _Rail extends StatelessWidget {
   int _badge(String label) => switch (label) {
         'Overview' => store.pending().length + store.openNeeds.length,
         'Notifications' => store.unseenNotices,
-        'Jobs' => jobsWorking(store),
+        'Now' => needsYouCount(store),
         // Investigated and waiting for your word, and builds to review.
         'Activities' => store.activities.values.where((a) => waitsForWord(a) || a['status'] == 'built').length,
+        'Waiting for you' => waitingCount(store),
         _ => 0,
       };
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(builder: (context, box) => _bar(context, box.maxHeight));
+
+  Widget _bar(BuildContext context, double height) {
     final theme = Theme.of(context);
+    // In a low window the icons sit closer together, so that all of them show: the sections, "+" and Claude for builds; 65 is
+    // the rest of the bar (its line, the dot, the space at both ends).
+    final each = ((height - 65) / (_sections.length + 2)).clamp(30.0, 46.0);
     Widget item(IconData icon, String tip, bool on, VoidCallback onTap, {int badge = 0}) => Tooltip(
           message: tip,
           waitDuration: const Duration(milliseconds: 300),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            padding: EdgeInsets.symmetric(horizontal: 8, vertical: each < 40 ? 1 : 3),
             child: Material(
               color: on ? theme.colorScheme.secondaryContainer : Colors.transparent,
               borderRadius: BorderRadius.circular(10),
@@ -170,7 +200,7 @@ class _Rail extends StatelessWidget {
                 onTap: onTap,
                 child: SizedBox(
                   width: 44,
-                  height: 40,
+                  height: each - (each < 40 ? 2 : 6),
                   child: Center(
                     child: Badge(
                       isLabelVisible: badge > 0,

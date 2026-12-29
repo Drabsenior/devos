@@ -11,9 +11,11 @@ import 'inbox_screen.dart' show CaptureBar, ThoughtCard, showError;
 import 'session.dart';
 import 'screens.dart' show TaskScreen, HomeButton;
 import 'notices.dart' show ShowsTask, askingTask, askingChat;
+import 'kept.dart' show Sent;
 import 'store.dart';
 import 'windows.dart' show OwnWindowButton;
 import 'threads_screen.dart' show showThread;
+import 'next_step.dart' show NextStepCard;
 import 'phone_notes.dart' show tellSent;
 import 'project_picker.dart';
 import 'scroll_down.dart';
@@ -376,7 +378,7 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
               held: store.pendingChat(chatId).isNotEmpty,
               buildWorking: const ['running', 'waiting_approval', 'queued', 'paused_offline'].contains(store.tasks[idea['task_id']]?['status']),
               onAsk: (t) => store.noteSay(_ideaId!, t, code: _code),
-              onVoice: (path) => store.sendRecording(path, toNote: _ideaId!, code: _code),
+              onVoice: _voice(store, _ideaId!, _code),
               onBuild: (t) async {
                 final m = ScaffoldMessenger.of(context);
                 final how = await store.sessionBuild('note', _ideaId!, t);
@@ -389,7 +391,7 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
               to: 'note:$_ideaId',
               hint: store.pendingChat(chatId).isNotEmpty ? 'Tap a button above, or say something else…' : writing ? 'Claude is writing…' : 'Ask, or say what to fix or build…',
               onText: (t) => store.noteSay(_ideaId!, t, code: _code),
-              onVoice: (path) => store.sendRecording(path, toNote: _ideaId!, code: _code),
+              onVoice: _voice(store, _ideaId!, _code),
             ),
         ]),
       );
@@ -415,19 +417,42 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
 
   List<Widget> _note(ThemeData theme, Json idea) {
     final status = idea['status'] as String;
-    final similar = store.ideas[idea['similar_to']];
-    final open = openStatuses.contains(status);
+    final found = store.ideas[idea['similar_to']];
+    final similar = found != null && inDone(found) ? null : found;   // merging into a note in Done would hide this one
+    final done = inDone(idea);
+    final open = openStatuses.contains(status) && !done;
     final picked = idea['remind_by'] == 'you';
     final text = idea['text'] as String;
     final long = text.length > 280 || '\n'.allMatches(text).length > 5;
     final kind = idea['kind'] as String?;
     return [
       Text(idea['title'] as String, style: theme.textTheme.titleLarge),
+      if (idea['created_at'] != null)
+        Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: Text('Added ${addedLabel(idea['created_at'] as String?)}', style: theme.textTheme.bodySmall),
+        ),
       if (kind != null)
         Padding(
           padding: const EdgeInsets.only(top: 6),
           child: Align(alignment: Alignment.centerLeft, child: KindChip(kind: kind)),
         ),
+      if (done) ...[
+        const SizedBox(height: 8),
+        Row(children: [
+          Icon(Icons.task_alt, size: 18, color: theme.colorScheme.primary),
+          const SizedBox(width: 8),
+          Expanded(child: Text('In Done: off your notes lists', style: theme.textTheme.bodyMedium)),
+          BusyButton.text(onPressed: () => bringBack(context, store, idea['id'] as String), label: const Text('Bring back')),
+        ]),
+      ] else if (idea['back_at'] != null) ...[
+        const SizedBox(height: 8),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: BusyButton.text(onPressed: () => _change({'in_done': true}), label: const Text('Move to Done')),
+        ),
+      ],
+      if (open) NextStepCard(store: store, idea: idea),
       if (open) ...[
         const SizedBox(height: 8),
         PriorityChips(store: store, idea: idea),
@@ -586,6 +611,9 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
   }
 
   List<Widget> _controls(ThemeData theme, Json idea, String status, bool open, bool picked) => [
+    if (inDone(idea))
+      Text('No reminders while it is in Done', style: theme.textTheme.bodySmall)
+    else ...[
     Text(idea['urgency_by'] == 'ai' ? 'Remind me (DevOS guessed)' : 'Remind me', style: theme.textTheme.titleSmall),
     const SizedBox(height: 4),
     UrgencyButtons(selected: picked ? null : idea['urgency'] as String?, onPick: (u) => _change({'urgency': u})),
@@ -613,6 +641,7 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
           : 'No reminders while ${statusLabel(idea).toLowerCase()}',
       style: theme.textTheme.bodySmall,
     ),
+    ],
     const SizedBox(height: 14),
     Text('Where it stands', style: theme.textTheme.titleSmall),
     const SizedBox(height: 4),
@@ -1007,3 +1036,6 @@ class KindChip extends StatelessWidget {
     );
   }
 }
+
+/// Holds what it needs itself: a memo can be stopped after its page is gone.
+Sent Function(String path) _voice(Store store, String note, bool code) => (path) => store.sendRecording(path, toNote: note, code: code);

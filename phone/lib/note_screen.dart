@@ -438,6 +438,7 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
           Expanded(child: Text('In Done: off your notes lists', style: theme.textTheme.bodyMedium)),
           BusyButton.text(onPressed: () => bringBack(context, store, idea['id'] as String), label: const Text('Bring back')),
         ]),
+        if (notMerged(idea)) const Align(alignment: Alignment.centerLeft, child: NotMergedLabel()),
       ] else if (idea['back_at'] != null) ...[
         const SizedBox(height: 8),
         Align(

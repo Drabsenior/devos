@@ -77,12 +77,15 @@ export const STATUS = ['idea', 'building', 'built', 'deployed', 'dropped'] as co
 type Urgency = typeof URGENCY[number]; type Status = typeof STATUS[number];
 const OPEN: string[] = ['idea', 'building', 'built'];
 /** The Done list (asked 2026-12-29: built notes "gone" from the list, but still there to see or bring back). A note goes
- *  there once it's built, which for a build means merged, or is marked deployed; it stays off the notes lists and stops
- *  reminding. back_at: the developer brought it back (it keeps its mark), until its status next changes. */
-export const inDone = (i: { status: string; kind?: string | null; back_at?: string | null }) =>
-  i.kind !== REMINDER && (i.status === 'built' || i.status === 'deployed') && !i.back_at;
-/** For queries that already take only open statuses: leaves out the built notes in Done. */
-export const NOT_IN_DONE = "not (status = 'built' and back_at is null)";
+ *  there once it's built, as soon as its build finishes, merged or not (their choice the same day: the phone labels those
+ *  "Not merged"), or is marked deployed; it stays off the notes lists and stops reminding. back_at: the developer brought
+ *  it back (it keeps its mark), until its status next changes or its build runs again. */
+type Stands = { status: string; task_id?: string | null };
+const isBuilt = (i: Stands) => i.status === 'built' || i.status === 'deployed' || buildState({ status: i.status as Status, task_id: i.task_id ?? null }) === 'review';
+export const inDone = (i: Stands & { kind?: string | null; back_at?: string | null }) => i.kind !== REMINDER && !i.back_at && isBuilt(i);
+/** For queries that already take only open statuses: leaves out the notes in Done. */
+export const NOT_IN_DONE = `not (back_at is null and (status = 'built' or (status = 'building'
+  and exists (select 1 from tasks where tasks.id = ideas.task_id and tasks.status = 'done'))))`;
 if (!icols.has('back_at')) db.exec('alter table ideas add column back_at text');
 export type Idea = { id: string; project: string; title: string; text: string; transcript: string | null; urgency: Urgency | null; kind?: string | null;
   status: Status; inbox_id: string | null; task_id: string | null; remind_at: string | null; reminded_at: string | null;
@@ -228,11 +231,12 @@ export function updateIdea(id: string, b: { urgency?: unknown; status?: unknown;
     Object.assign(f, { due_at: d, due_text: d ? (i.due_at === d ? i.due_text : '') : null, due_by: 'you', due_ok: d ? 'yes' : null, due_set_at: now() });
   }
   const status = f.status ?? i.status, urgency = f.urgency ?? i.urgency;
+  const task_id = f.task_id !== undefined ? f.task_id : i.task_id;
   if (b.in_done !== undefined) {   // brought back from Done, or put there again
-    if (status !== 'built' && status !== 'deployed') throw new Error('only a built note goes to Done');
+    if (!isBuilt({ status, task_id })) throw new Error('only a built note goes to Done');
     f.back_at = b.in_done === false ? now() : null;
   }
-  const done = inDone({ status, kind: f.kind ?? i.kind, back_at: f.back_at !== undefined ? f.back_at : status === i.status ? i.back_at : null });
+  const done = inDone({ status, task_id, kind: f.kind ?? i.kind, back_at: f.back_at !== undefined ? f.back_at : status === i.status ? i.back_at : null });
   if (!OPEN.includes(status) || done) { f.remind_at = null; f.remind_by = null; }      // in Done, or dropped: no more reminders
   else if (b.remind_at !== undefined && b.remind_at !== null) {                           // a date and time the developer picked
     const ms = Date.parse(String(b.remind_at));
@@ -363,15 +367,21 @@ export async function checkReminders(nowMs = Date.now()) {
 }
 
 export function startIdeas() {
-  // An idea's task merged, or finished in your own folder (nothing to merge): it's built (not deployed yet) and goes to
-  // Done. Set aside (discarded): it's a to-do again.
+  // An idea's task merged, or finished in your own folder (nothing to merge): it's built (not deployed yet). Finished in
+  // its own copy, it stays "building" until you merge it, and is in Done meanwhile; running again, stopped or set aside
+  // (discarded), it's back on your notes.
   subscribe(e => {
     const d = e.data as any;
     if (e.kind !== 'task') return;
-    const done = d?.status === 'merged' || (d?.status === 'done' && !d?.worktree);
-    if (!done && d?.status !== 'discarded') return;
     const i = db.prepare("select * from ideas where task_id = ? and status = 'building'").get(d.id) as Idea | undefined;
-    if (i) save(i.id, done ? { status: 'built' } : { status: 'idea', task_id: null } as any, false);
+    if (!i) return;
+    if (d.status === 'merged' || (d.status === 'done' && !d.worktree)) { save(i.id, { status: 'built' }, false); return; }
+    if (d.status === 'done') { save(i.id, {}, false); return; }   // tells the phone: it's in Done now
+    // Back on the list: it reminds again, later rather than for what came due while it was in Done.
+    const again = i.urgency && (!i.remind_at || Date.parse(i.remind_at) <= Date.now())
+      ? { remind_at: at(nextReminder(i.urgency, Date.now(), true)), remind_by: null } : {};
+    if (d.status === 'discarded') save(i.id, { status: 'idea', task_id: null, ...again }, false);
+    else save(i.id, { back_at: null, ...again }, false);
   });
   setTimeout(() => void checkReminders(), 30_000).unref();
   setInterval(() => void checkReminders(), 5 * 60_000).unref();

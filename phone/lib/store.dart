@@ -16,6 +16,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import 'clock.dart';
 import 'app_update.dart';
 import 'kept.dart';
 import 'talking.dart';
@@ -45,7 +46,7 @@ class Pairing {
 typedef Json = Map<String, dynamic>;
 
 /// The desktop app on the Mac itself (same code as the phone): no push, no Run on phone, the companion on 127.0.0.1.
-final bool onMac = Platform.isMacOS;
+bool onMac = Platform.isMacOS;   // a test (they run on a Mac) turns it off to see the phone's pages
 
 /// Where a task started from the phone runs: true, Claude Code in the project's own folder as at the Mac; false, a build in its own copy.
 /// One choice for New task, the + box and a memo's Start; it lasts until the app closes.
@@ -266,7 +267,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     if (live) return 'live';
     if (lostSince != null) {
       final t = lostSince!.toLocal();
-      return 'Mac not responding since ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+      return 'Mac not responding since ${clock(t)}';
     }
     return 'connecting';
   }

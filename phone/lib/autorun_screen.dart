@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'clock.dart';
 import 'busy.dart';
 import 'ideas_screen.dart' show addedLabel, noteRank, urgencyColor, urgencyLabels;
 import 'inbox_screen.dart' show showError;
@@ -21,7 +22,7 @@ String whenText(String? iso) {
   final t = iso == null ? null : DateTime.tryParse(iso)?.toLocal();
   if (t == null) return '';
   const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-  final hm = '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+  final hm = clock(t);
   final d = t.difference(DateTime.now());
   if (d.inHours < 20 && t.day == DateTime.now().day) return 'today $hm';
   return '${days[t.weekday - 1]} $hm';

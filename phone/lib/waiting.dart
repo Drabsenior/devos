@@ -4,11 +4,12 @@
 import 'package:flutter/material.dart';
 
 import 'busy.dart';
-import 'ideas_screen.dart' show projectLabel;
+import 'ideas_screen.dart' show inDone, projectLabel;
 import 'mac_attention.dart';
+import 'note_screen.dart' show showNote;
 import 'phone_notes.dart' show tellSent;
 import 'prompts_screen.dart' show ago;
-import 'screens.dart' show ChangesScreen, HomeButton, TaskScreen;
+import 'screens.dart' show ChangesScreen, ConnectionChip, HomeButton, TaskScreen;
 import 'store.dart';
 
 int waitingCount(Store store) => (store.waits?['count'] as num?)?.toInt() ?? 0;
@@ -106,9 +107,36 @@ class WaitingBanner extends StatelessWidget {
       );
 }
 
-class WaitingScreen extends StatelessWidget {
-  const WaitingScreen({super.key, required this.store});
+/// What was finished in the last month: merged builds, and notes marked done without one. Newest first.
+List<({String at, String title, String about, Json? task, Json? note})> doneLately(Store store) {
+  final since = DateTime.now().subtract(const Duration(days: 30));
+  bool recent(Object? iso) => DateTime.tryParse('$iso')?.isAfter(since) ?? false;
+  final noteOf = {for (final i in store.ideas.values) if (i['task_id'] != null) i['task_id']: i};
+  return [
+    for (final t in store.tasks.values)
+      if (t['status'] == 'merged' && recent(t['updated_at']))
+        (at: '${t['updated_at']}', title: '${noteOf[t['id']]?['title'] ?? t['prompt']}', about: '${projectLabel(t['project'])} · merged ${ago(t['updated_at'] as String?)}', task: t, note: null),
+    for (final i in store.ideas.values)
+      if (inDone(i) && recent(i['updated_at']) && store.tasks[i['task_id']]?['status'] != 'merged')
+        (at: '${i['updated_at']}', title: '${i['title']}', about: '${projectLabel(i['project'])} · done ${ago(i['updated_at'] as String?)}', task: null, note: i),
+  ]..sort((a, b) => b.at.compareTo(a.at));
+}
+
+/// What isn't with you yet, then what is (asked 2026-12-29: "a separate page … what is already done, built, not merged … the
+/// phone feature but the phone doesn't reflect the new update").
+class WaitingScreen extends StatefulWidget {
+  const WaitingScreen({super.key, required this.store, this.bottomBar});
   final Store store;
+  /// The phone's tabs, when this is one of them.
+  final Widget? bottomBar;
+
+  @override
+  State<WaitingScreen> createState() => _WaitingScreenState();
+}
+
+class _WaitingScreenState extends State<WaitingScreen> {
+  bool _done = false;
+  Store get store => widget.store;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -119,18 +147,55 @@ class WaitingScreen extends StatelessWidget {
           final steps = _steps(store), apps = _apps(install);
           final now = steps.where((s) => s['later'] != true).toList(), later = steps.where((s) => s['later'] == true).toList();
           final installLater = install?['later'] == true && apps.isNotEmpty;
+          final done = doneLately(store);
           Widget head(String t) => Padding(padding: const EdgeInsets.fromLTRB(4, 16, 4, 6), child: Text(t, style: theme.textTheme.titleMedium));
           Widget card(Json s) => BuildStepCard(key: ValueKey('waiting-${s['task_id']}'), store: store, step: s);
+          Widget nothing(String t) => Padding(padding: const EdgeInsets.symmetric(vertical: 40), child: Text(t, textAlign: TextAlign.center));
           return Scaffold(
-            appBar: AppBar(title: const Text('Waiting for you'), actions: const [HomeButton()]),
-            body: store.waits == null
-                ? Center(child: Text(store.live ? 'Your Mac runs an older DevOS that has no such list yet.' : 'Waiting for your Mac…'))
-                : RefreshIndicator(
-                    onRefresh: store.refreshWaits,
-                    child: Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 820),
-                        child: ListView(padding: const EdgeInsets.fromLTRB(16, 4, 16, 32), children: [
+            appBar: AppBar(
+              title: const Text('Waiting for you'),
+              actions: [widget.bottomBar == null ? const HomeButton() : ConnectionChip(store: store)],
+              bottom: PreferredSize(
+                preferredSize: const Size.fromHeight(56),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                  child: SegmentedButton<bool>(
+                    showSelectedIcon: false,
+                    segments: [
+                      ButtonSegment(value: false, label: Text(steps.isEmpty ? 'Not merged' : 'Not merged · ${steps.length}')),
+                      ButtonSegment(value: true, label: Text(done.isEmpty ? 'Done' : 'Done · ${done.length}')),
+                    ],
+                    selected: {_done},
+                    onSelectionChanged: (v) => setState(() => _done = v.first),
+                  ),
+                ),
+              ),
+            ),
+            bottomNavigationBar: widget.bottomBar,
+            body: RefreshIndicator(
+              onRefresh: store.refreshWaits,
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 820),
+                  child: _done
+                      ? ListView(key: const PageStorageKey('waiting-done'), padding: const EdgeInsets.fromLTRB(16, 4, 16, 32), children: [
+                          if (done.isEmpty) nothing('Nothing merged or done in the last month.'),
+                          for (final d in done)
+                            Card(
+                              margin: const EdgeInsets.only(bottom: 8),
+                              child: ListTile(
+                                leading: Icon(d.task != null ? Icons.merge : Icons.task_alt, color: Colors.green),
+                                title: Text(d.title, maxLines: 2, overflow: TextOverflow.ellipsis),
+                                subtitle: Text(d.about, maxLines: 1, overflow: TextOverflow.ellipsis),
+                                trailing: const Icon(Icons.chevron_right),
+                                onTap: () => d.note != null
+                                    ? showNote(context, store, d.note!['id'] as String)
+                                    : Navigator.push(context, MaterialPageRoute(builder: (_) => TaskScreen(store: store, taskId: d.task!['id'] as String))),
+                              ),
+                            ),
+                        ])
+                      : ListView(key: const PageStorageKey('waiting-builds'), padding: const EdgeInsets.fromLTRB(16, 4, 16, 32), children: [
+                          if (store.waits == null) nothing(store.live ? 'Your Mac runs an older DevOS that has no such list yet.' : 'Waiting for your Mac…'),
                           if (onMac && macAttention.denied)
                             const Card(
                               child: ListTile(
@@ -139,22 +204,21 @@ class WaitingScreen extends StatelessWidget {
                                 subtitle: Text('Turn them on in System Settings, Notifications, DevOS. Until then the Dock icon shows how many steps wait.'),
                               ),
                             ),
-                          if (now.isEmpty && later.isEmpty && apps.isEmpty)
-                            const Padding(
-                              padding: EdgeInsets.symmetric(vertical: 40),
-                              child: Center(child: Text('Nothing finished is waiting for you.')),
-                            ),
-                          if (install != null && !installLater && apps.isNotEmpty) InstallCard(store: store, install: install),
+                          if (store.waits != null && now.isEmpty && later.isEmpty && apps.isEmpty) nothing('Nothing finished is waiting for you.'),
+                          if (install != null && !installLater && apps.isNotEmpty) ...[
+                            head('Built, not in your apps yet'),
+                            InstallCard(store: store, install: install),
+                          ],
                           if (install?['service'] == true) const _ServiceCard(),
-                          if (now.isNotEmpty) head('Finished builds to keep (${now.length})'),
+                          if (now.isNotEmpty) head('Built, not merged (${now.length})'),
                           for (final s in now) card(s),
                           if (later.isNotEmpty || installLater) head('Put off until tomorrow'),
                           if (installLater) InstallCard(store: store, install: install!),
                           for (final s in later) card(s),
                         ]),
-                      ),
-                    ),
-                  ),
+                ),
+              ),
+            ),
           );
         },
       );

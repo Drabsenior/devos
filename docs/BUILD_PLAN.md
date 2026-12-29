@@ -466,6 +466,6 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   at the top of the desktop and on Home has the button. "Keep and install" merges, builds the Mac app and the phone's; the
   Mac app then offers a restart, and the phone fetches its app from the Mac. Reminders repeat until it's done; macOS
   notifications while DevOS isn't in front, and a number on the Dock icon.
-  Tested: `waiting-test.ts` 40/40; `phone/test/waiting_test.dart`; with real builds (`apps-serve.ts`) the Mac app reported its
+  Tested: `waiting-test.ts` 42/42; `phone/test/waiting_test.dart`; with real builds (`apps-serve.ts`) the Mac app reported its
   version and was reopened, and the phone app updated itself on an Android 14 emulator, keeping its pairing. Not run on the
   real phone yet, and a macOS notification hasn't been seen on screen.

@@ -44,12 +44,11 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('Home shows a build stopped today once, under Active', (tester) async {
+  testWidgets('Home lists a stopped build among the sessions that ended, to continue', (tester) async {
     await _open(tester, HomeScreen(store: _store()));
-    expect(find.text('Active'), findsOneWidget);
     expect(find.text('Build fresh'), findsOneWidget);
-    expect(find.textContaining('open to continue'), findsOneWidget);
-    expect(tester.getTopLeft(find.text('Build fresh')).dy, lessThan(tester.getTopLeft(find.text('Recent')).dy));
+    expect(find.textContaining('Stopped · 5 min ago · demo · open to continue'), findsOneWidget);
+    expect(tester.getTopLeft(find.text('Build fresh')).dy, lessThan(tester.getTopLeft(find.text('Build ready')).dy));
   });
 
   testWidgets('Builds by project counts the stopped ones', (tester) async {

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'clock.dart';
 import 'batch_screen.dart' show BatchButton, PickBar, pickNote, pickable, stopPicking;
 import 'busy.dart';
 import 'due_screen.dart' show dueDay, daysUntil;
@@ -227,12 +228,14 @@ String dateLabel(String? iso) {
   if (t == null) return '';
   const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  return '${days[t.weekday - 1]} ${t.day} ${months[t.month - 1]}, ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+  return '${days[t.weekday - 1]} ${t.day} ${months[t.month - 1]}, ${clock(t)}';
 }
 
 class NotesScreen extends StatefulWidget {
-  const NotesScreen({super.key, required this.store});
+  const NotesScreen({super.key, required this.store, this.bottomBar});
   final Store store;
+  /// The phone's tabs, when this is one of them.
+  final Widget? bottomBar;
   @override
   State<NotesScreen> createState() => _NotesScreenState();
 }
@@ -472,6 +475,17 @@ class _NotesScreenState extends State<NotesScreen> {
     ];
   }
 
+  /// Newest first, under the day they were added.
+  List<Widget> _byDay(List<Json> notes, Widget Function(String, [int?]) header) {
+    String? day;
+    return [
+      for (final i in notes) ...[
+        if (DateTime.tryParse('${i['created_at']}')?.toLocal() case final t? when dayName(t) != day) header(day = dayName(t)),
+        NoteTile(store: widget.store, idea: i, showProject: true, underDay: true),
+      ],
+    ];
+  }
+
   /// One list in your order: drag the handle to move a note up or down.
   Widget _ordered(Store store, String p, List<Json> items) => ReorderableListView(
     shrinkWrap: true,
@@ -560,7 +574,11 @@ class _NotesScreenState extends State<NotesScreen> {
             ],
           ),
           floatingActionButton: picking ? null : AddFab(store: store),
-          bottomNavigationBar: picking ? PickBar(store: store) : null,
+          bottomNavigationBar: picking && widget.bottomBar != null
+              ? Column(mainAxisSize: MainAxisSize.min, children: [PickBar(store: store), widget.bottomBar!])
+              : picking
+              ? PickBar(store: store)
+              : widget.bottomBar,
           body: Column(
             children: [
               Expanded(
@@ -600,8 +618,7 @@ class _NotesScreenState extends State<NotesScreen> {
                         ],
                         if (_tab == 'lists') ..._lists(context, store, all, header),
                         if (_tab == 'recent')
-                          for (final i in _matching(all))
-                            if (i['status'] != 'dropped') NoteTile(store: store, idea: i, showProject: true),
+                          ..._byDay(_matching(all).where((i) => i['status'] != 'dropped').toList(), header),
                         if (_tab == 'projects' && due.isNotEmpty) ...[
                           header('Reminders', due.length),
                           for (final i in due) NoteTile(store: store, idea: i, showProject: true),
@@ -771,11 +788,18 @@ Widget swipeNote(BuildContext context, Store store, Json idea, Widget child, {do
   child: child,
 );
 
+/// One that matters to you now: on your Today or Next list, or that you said is for today. It stands out in Notes.
+bool isImportant(Json i) =>
+    openStatuses.contains(i['status']) && !inDone(i) && (const {'today', 'next'}.contains(i['priority']) || (i['priority'] == null && i['urgency'] == 'today' && i['urgency_by'] != 'ai'));
+
 class NoteTile extends StatelessWidget {
-  const NoteTile({super.key, required this.store, required this.idea, this.showProject = false, this.swipe = true, this.number, this.trailing});
+  const NoteTile({super.key, required this.store, required this.idea, this.showProject = false, this.swipe = true, this.number, this.trailing, this.underDay = false});
   final Store store;
   final Json idea;
   final bool showProject;
+
+  /// It's listed under the day it was added: only the time then.
+  final bool underDay;
 
   /// Its place in a priority list (shown instead of the urgency dot).
   final int? number;
@@ -792,6 +816,17 @@ class NoteTile extends StatelessWidget {
     // Picking notes for a batch, on the Notes page: a tap ticks it.
     final pick = store.picking != null && context.findAncestorWidgetOfExactType<NotesScreen>() != null;
     final id = idea['id'] as String;
+    final gold = theme.brightness == Brightness.dark ? Colors.amber.shade300 : Colors.orange.shade900;
+    final important = isImportant(idea), inNotes = context.findAncestorWidgetOfExactType<NotesScreen>() != null;
+    // One tap away from a list, not only behind a long press.
+    final flag = inNotes && !pick && onList(idea)
+        ? IconButton(
+            tooltip: 'Mark as important',
+            visualDensity: VisualDensity.compact,
+            icon: Icon(important ? Icons.flag : Icons.outlined_flag, size: 20, color: important ? gold : theme.colorScheme.outline),
+            onPressed: () => showPriorityPicker(context, store, idea),
+          )
+        : null;
     final tile = Semantics(
       container: true,
       child: ListTile(
@@ -811,10 +846,32 @@ class NoteTile extends StatelessWidget {
               )
             : CircleAvatar(radius: 6, backgroundColor: urgencyColor(u)),
         minLeadingWidth: 12,
-        title: Text(idea['title'] as String, style: theme.textTheme.bodyLarge),
+        // When it was added, on a line of its own above the title (asked 2026-12-29: it was lost among the rest below).
+        title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Flexible(
+              child: Text(
+                addedLine(idea['created_at'] as String?, underDay: underDay),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelMedium?.copyWith(color: theme.colorScheme.primary, fontWeight: FontWeight.w700),
+              ),
+            ),
+            if (important) ...[
+              const SizedBox(width: 8),
+              Icon(Icons.flag, size: 14, color: gold),
+              const SizedBox(width: 2),
+              Text(
+                idea['priority'] == null ? 'Urgent' : priorityLabels[idea['priority']]!,
+                style: theme.textTheme.labelMedium?.copyWith(color: gold, fontWeight: FontWeight.w700),
+              ),
+            ],
+          ]),
+          const SizedBox(height: 2),
+          Text(idea['title'] as String, style: theme.textTheme.bodyLarge?.copyWith(fontWeight: important ? FontWeight.w600 : null)),
+        ]),
         subtitle: Text(
           [
-            addedLabel(idea['created_at'] as String?),
             if (showProject) projectLabel(idea['project']),
             if (idea['kind'] == 'plan') 'Plan',
             if (idea['due_at'] != null && openStatuses.contains(status) && !inDone(idea))
@@ -822,7 +879,7 @@ class NoteTile extends StatelessWidget {
             if (idea['priority'] != null)
               number != null && idea['priority'] == 'today' && sinceLabel(idea['priority_at'] as String?).isNotEmpty
                   ? sinceLabel(idea['priority_at'] as String?)
-                  : number == null
+                  : number == null && !important   // its flag says it
                   ? priorityLabels[idea['priority']] ?? ''
                   : ''
             else
@@ -850,11 +907,23 @@ class NoteTile extends StatelessWidget {
                       Text('${idea['replies']}', style: theme.textTheme.bodySmall),
                     ],
                   )
-                : null),
+                : flag),
         onTap: pick ? () => pickNote(store, id) : () => showNote(context, store, id),
       ),
     );
-    return swipe && !pick ? swipeNote(context, store, idea, tile) : tile;
+    final row = important && inNotes
+        ? Container(
+            margin: const EdgeInsets.symmetric(vertical: 4),
+            padding: const EdgeInsets.only(left: 10),
+            decoration: BoxDecoration(
+              color: Colors.amber.withValues(alpha: theme.brightness == Brightness.dark ? 0.14 : 0.2),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: gold.withValues(alpha: 0.6)),
+            ),
+            child: Material(type: MaterialType.transparency, child: tile),
+          )
+        : tile;
+    return swipe && !pick ? swipeNote(context, store, idea, row) : row;
   }
 }
 

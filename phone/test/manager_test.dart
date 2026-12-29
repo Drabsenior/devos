@@ -246,7 +246,7 @@ void main() {
     final s = _store();
     Kept kept(String to, {String? error}) => Kept(cid: newCid(), at: DateTime.now(), to: to, where: 'x', path: '/', text: 'x')..error = error;
     s.keeper.items.addAll([kept('notes', error: 'no answer'), kept('chat:c7'), kept('manager:demo')]);   // not live: all but this chat's own
-    await _open(tester, ManagerScreen(store: s, home: true));
+    await _open(tester, ManagerScreen(store: s));
     expect(find.textContaining('2 things you sent are still on'), findsOneWidget);
     expect(find.byTooltip('Home'), findsNothing);
     await tester.tap(find.textContaining('2 things you sent are still on'));

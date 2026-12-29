@@ -8,6 +8,7 @@ import { emit, subscribe } from './events.ts';
 import { notify } from './push.ts';
 import { repoDir } from './folders.ts';
 import { merge } from './review.ts';
+import { tellWaiting, type StillWaiting } from './manager.ts';
 import { outOfQuiet } from './ideas.ts';
 import { APPS, appView, devosProject, install, installing, isDevos, look, lookAtMacApp, merged, onInstalled, serviceChanged, settled, startApps, type AppView } from './apps.ts';
 
@@ -91,6 +92,14 @@ function installLine(apps: AppView[]): string {
   ].filter(Boolean).join('; ').replace(/^./, c => c.toUpperCase());
 }
 
+/** By name, so the notification says what it's about: '"Bigger buttons" (shop) and "New logo" (shop) are built but not merged.' */
+function buildsLine(l: { title: string; project: string }[]): string {
+  if (!l.length) return '';
+  const name = (s: { title: string; project: string }) => `"${s.title.length > 48 ? `${s.title.slice(0, 47).trimEnd()}…` : s.title}" (${s.project})`;
+  const names = l.slice(0, 2).map(name), more = l.length - names.length;
+  return `${more ? `${names.join(', ')} and ${more} more` : names.join(' and ')} ${l.length === 1 ? 'is' : 'are'} built but not merged.`;
+}
+
 /** Keep the rows in step with what waits, then tell the developer about everything whose time has come, in one notification. */
 export async function remind(nowMs = Date.now()): Promise<string | null> {
   const apps = devosProject() ? waitingApps().filter(a => a.state !== 'building') : [];
@@ -110,10 +119,13 @@ export async function remind(nowMs = Date.now()): Promise<string | null> {
   const due = can.filter(r => Date.parse(r.next_at) <= nowMs + (r.told ? 12 * H : 0));
   for (const r of due) db.prepare('update waiting set told = told + 1, next_at = ?, later_until = null where key = ?').run(at(nowMs + again(r.told + 1)), r.key);
   const builds = steps.filter(s => due.some(r => r.key === s.key));
-  const per = new Map<string, number>(); for (const s of builds) per.set(s.project, (per.get(s.project) ?? 0) + 1);
-  const text = [due.some(r => r.key === INSTALL) ? installLine(apps) : '',
-    builds.length ? `${builds.length} finished build${builds.length === 1 ? ' waits' : 's wait'} for your next step (${[...per].map(([p, n]) => (per.size > 1 && n > 1 ? `${p}: ${n}` : p)).slice(0, 4).join(', ')}${per.size > 4 ? ', …' : ''})` : '',
-  ].filter(Boolean).join('. ');
+  const install = due.some(r => r.key === INSTALL) ? installLine(apps) : '';
+  const text = [install && !/[.?]$/.test(install) ? `${install}.` : install, buildsLine(builds)].filter(Boolean).join(' ');
+  const per = new Map<string, StillWaiting>();
+  const of = (p: string) => per.get(p) ?? per.set(p, { project: p, builds: [] }).get(p)!;
+  for (const s of builds) of(s.project).builds.push({ title: s.title, clash: s.merge === 'conflict' });
+  if (install) of(devosProject()!).install = install;
+  try { tellWaiting([...per.values()]); } catch (e) { console.error(`[waiting] manager: ${(e as Error).message}`); }
   await notify('DevOS', text, { screen: 'waiting' }, 'waiting', 'loud').catch(e => console.error(`[waiting] push: ${(e as Error).message}`));
   return text;
 }

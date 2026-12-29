@@ -318,8 +318,40 @@ function tellEnd(t: Task, b: { chat_id: string; title: string }) {
     : `**The build "${b.title}" ended.** ${shortly(stands.says)}.`;
   const options: Option[] = t.status === 'failed' ? [{ label: 'Go on with it', send: `Go on with the build "${b.title}"` }, { label: 'What went wrong?', send: `What went wrong in the build "${b.title}"?` }]
     : ready ? [{ label: 'Merge it', send: `Merge "${b.title}"` }, { label: 'What changed?', send: `What did "${b.title}" change, and how do I check it?` }] : [];
-  const m = { id: randomBytes(4).toString('hex'), text: `${head}${first ? `\n\n${first}` : ''}`, at: now() };
-  db.prepare("insert into chat_messages (id, chat_id, role, text, status, at, options) values (?, ?, 'claude', ?, 'done', ?, ?)").run(m.id, b.chat_id, m.text, m.at, options.length ? JSON.stringify(options) : null);
-  db.prepare('update chats set updated_at = ? where id = ?').run(m.at, b.chat_id);
-  emit(null, 'chat', { chat: db.prepare('select * from chats where id = ?').get(b.chat_id), message: db.prepare('select * from chat_messages where id = ?').get(m.id) });
+  say(b.chat_id, `${head}${first ? `\n\n${first}` : ''}`, options);
+}
+
+/** A message from the manager that DevOS wrote itself: no Claude call. */
+function say(chatId: string, text: string, options: Option[]) {
+  const m = { id: randomBytes(4).toString('hex'), text, at: now() };
+  db.prepare("insert into chat_messages (id, chat_id, role, text, status, at, options) values (?, ?, 'claude', ?, 'done', ?, ?)").run(m.id, chatId, m.text, m.at, options.length ? JSON.stringify(options) : null);
+  db.prepare('update chats set updated_at = ? where id = ?').run(m.at, chatId);
+  emit(null, 'chat', { chat: db.prepare('select * from chats where id = ?').get(chatId), message: db.prepare('select * from chat_messages where id = ?').get(m.id) });
+}
+
+// ---- Finished work nobody picked up (asked 2026-12-29: "it just can text me like this thing you build, but it's not merged or
+// rebuilt on your phone … instead of watching these weird statuses") ----
+
+const STILL = '**Still waiting for you.**';
+export type StillWaiting = { project: string; builds: { title: string; clash: boolean }[]; install?: string };
+
+/** With waiting.ts's reminder: each project's manager says what is built and not merged, or not in the apps yet. While you
+ *  haven't written since the last one, that one is brought up to date instead of adding another. */
+export function tellWaiting(all: StillWaiting[]) {
+  for (const w of all) {
+    if (w.project !== GENERAL && !allProjects().includes(w.project)) continue;
+    const one = w.builds.length === 1 ? w.builds[0] : null;
+    const lines = [...w.builds.slice(0, 6).map(b => `- "${b.title}" is built but not merged${b.clash ? '; it clashes with newer work' : ''}.`),
+      ...(w.builds.length > 6 ? [`- And ${w.builds.length - 6} more.`] : []), ...(w.install ? [`- ${w.install}`] : [])];
+    const options: Option[] = one && !one.clash ? [{ label: 'Merge it', send: `Merge "${one.title}"` }, { label: 'What changed?', send: `What did "${one.title}" change, and how do I check it?` }]
+      : one ? [{ label: 'Fix the clash', send: `Have the build "${one.title}" settle its clash with the main branch` }]
+      : w.builds.length ? [{ label: 'What first?', send: 'Which of the builds that wait should I merge first, and why?' }] : [];
+    const chat = managerChat(w.project), text = `${STILL}\n\n${lines.join('\n')}`;
+    const last = db.prepare('select id, role, text from chat_messages where chat_id = ? order by at desc, rowid desc limit 1').get(chat) as { id: string; role: string; text: string } | undefined;
+    if (last?.role !== 'claude' || !last.text.startsWith(STILL)) { say(chat, text, options); continue; }
+    const t = now();
+    db.prepare('update chat_messages set text = ?, options = ?, at = ? where id = ?').run(text, options.length ? JSON.stringify(options) : null, t, last.id);
+    db.prepare('update chats set updated_at = ? where id = ?').run(t, chat);
+    emit(null, 'chat', { chat: db.prepare('select * from chats where id = ?').get(chat), message: db.prepare('select * from chat_messages where id = ?').get(last.id) });
+  }
 }

@@ -7,6 +7,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
+import 'clock.dart';
 import 'busy.dart';
 import 'ideas_screen.dart' show NotesScreen, addedText, general, projectLabel;
 import 'inbox_screen.dart' show showError;
@@ -61,12 +62,13 @@ DateTime? _time(Object? iso) => DateTime.tryParse('${iso ?? ''}')?.toLocal();
 String _clock(Object? iso) {
   final t = _time(iso);
   if (t == null) return '';
-  final hm = '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+  final hm = clock(t);
   final now = DateTime.now();
   return t.year == now.year && t.month == now.month && t.day == now.day ? hm : '$hm on ${t.day}/${t.month}';
 }
 
-/// On Home: the batch being prepared or running, and its report for a day after it ended.
+/// On Home: the batch being prepared or running. Once it ended it's gone from there (asked 2026-12-29: "after it ended I don't
+/// think it served any purpose showing up here"): its builds are among the sessions, its report under Batch run in the menu.
 class BatchCard extends StatelessWidget {
   const BatchCard({super.key, required this.store});
   final Store store;
@@ -74,15 +76,14 @@ class BatchCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final b = store.batch;
-    final ended = _time(b?['ended_at']);
-    if (b == null || (b['status'] == 'done' && (ended == null || DateTime.now().difference(ended) > const Duration(days: 1)))) return const SizedBox.shrink();
+    if (b == null || b['status'] == 'done') return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.only(top: 16),
       child: Card(
         margin: EdgeInsets.zero,
         child: ListTile(
-          leading: Icon(b['status'] == 'done' ? Icons.playlist_add_check : Icons.playlist_play, color: Theme.of(context).colorScheme.primary),
-          title: Text(switch (b['status']) { 'draft' => 'Your next batch', 'running' => 'Your batch is running', _ => 'Your batch has ended' }),
+          leading: Icon(Icons.playlist_play, color: Theme.of(context).colorScheme.primary),
+          title: Text(b['status'] == 'draft' ? 'Your next batch' : 'Your batch is running'),
           subtitle: Text(batchLine(b)),
           trailing: const Icon(Icons.chevron_right),
           onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => BatchScreen(store: store))),

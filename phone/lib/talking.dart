@@ -5,6 +5,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 
 import 'kept.dart';
 import 'live_memo.dart';
@@ -13,6 +14,9 @@ import 'store.dart';
 
 /// Leaving a box keeps its mic on: on the phone. (The tests run on a Mac and turn it on.)
 bool keepsTalking = !onMac;
+
+/// The recorder you see outside DevOS on Android (MemoNotice.kt): a notification with the time, what it's for, and Stop.
+const memoNotice = MethodChannel('devos/memo');
 
 /// A finished memo: the Mac's inbox item when it has all of it, or what waits on this phone.
 typedef Heard = ({String? id, Kept? kept});
@@ -129,11 +133,33 @@ class Talking extends ChangeNotifier {
 
   void _began() {
     since = DateTime.now();
-    _tick = Timer.periodic(const Duration(seconds: 1), (_) => length >= kMaxMemo ? stop() : notifyListeners());
+    _tick = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (length >= kMaxMemo) return stop();
+      // The recording service puts up its plain notification a moment after the start: ours goes over it.
+      if (t.tick == 1 || t.tick == 3) _notice();
+      notifyListeners();
+    });
     notifyListeners();
   }
 
+  void _notice() {
+    if (onMac || since == null) return;
+    memoNotice.invokeMethod<void>('show', {'label': label, 'since': since!.millisecondsSinceEpoch}).ignore();
+  }
+
+  /// Stop or a tap on that notification brings DevOS to the front; [open] shows the memo there.
+  void listenOutside(VoidCallback open) => memoNotice.setMethodCallHandler((call) async {
+        final plus = _owner == null, shown = onScreen;
+        if (call.method == 'stop' && recording) {
+          stop();
+          if (plus && !shown) open();   // to say what it becomes, as with the pill's Stop; its own sheet, still open, does it itself
+        } else if (call.method == 'open' && (recording || ended) && !onScreen) {
+          open();
+        }
+      });
+
   void _quietDown() {
+    if (!onMac) memoNotice.invokeMethod<void>('hide').ignore();
     _tick?.cancel();
     _meter?.cancel();
     since = null;

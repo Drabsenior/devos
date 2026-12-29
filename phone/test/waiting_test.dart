@@ -85,7 +85,7 @@ void main() {
 
   testWidgets('the list: each finished build with its step', (t) async {
     final s = await show(t, waits(steps: [build('a1', devos: true), build('a2', title: 'Fix the total'), build('a3', merge: 'conflict', title: 'Clashing one'), build('a4', later: true, title: 'Another day')]));
-    expect(find.text('Finished builds to keep (3)'), findsOneWidget);
+    expect(find.text('Built, not merged (3)'), findsOneWidget);
     expect(find.text('Put off until tomorrow'), findsOneWidget);
     expect(find.text('Built, but not in DevOS yet.'), findsOneWidget);
     expect(find.text('It clashes with newer work in main: a.dart'), findsOneWidget);

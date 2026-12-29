@@ -98,7 +98,7 @@ async function scrollTo(re: RegExp, swipes = 6) {   // down first, then back up
   return n;
 }
 /** The Now tab: what needs you, what's working, what finished; "New task" is there. */
-async function toNow() { await toHome(); await tap(/^Now\n/); await sleep(600); }
+async function toNow() { await menu('All sessions'); }
 const toTaskList = toNow;
 async function newTask(prompt: string, queue = false) {
   await tap(/^New task$/);
@@ -229,9 +229,9 @@ try {
   await step('Home shows the session and week tiles', async () => { await waitFor(/^Session\n\d+%/, 20_000); await waitFor(/^Week\n\d+%/); shot('16-usage-tiles'); });
   await step('the usage screen shows both windows with reset times', async () => {
     await tap(/^Session\n/); await waitFor(/5-hour window/, 15_000); await waitFor(/This week/);
-    await waitFor(/resets /); await waitFor(/as of \d\d:\d\d/); shot('17-usage-screen');
+    await waitFor(/resets /); await waitFor(/as of \d+:\d\d/); shot('17-usage-screen');
   });
-  await step('Check now reads usage again', async () => { await tap(/^Check now$/); await sleep(4000); await waitFor(/as of \d\d:\d\d/); });
+  await step('Check now reads usage again', async () => { await tap(/^Check now$/); await sleep(4000); await waitFor(/as of \d+:\d\d/); });
   {
     const { readFileSync } = await import('node:fs'); const { PORT, bindHost } = await import('../src/config.ts');
     const TOKEN = readFileSync(new URL('../data/token', import.meta.url), 'utf8').trim();

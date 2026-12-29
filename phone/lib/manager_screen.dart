@@ -1,8 +1,8 @@
-// The manager, and what the app opens on (asked 2026-12-28: "one senior-developer agent that manages my different tasks …
+// The manager, a tab on the phone and the Mac app's first page (asked 2026-12-28: "one senior-developer agent that manages my different tasks …
 // one centralized place with a chat, a list of … what is built, what is not built, what is merged, and what is not", ADR
 // 0033): one per project, picked at the top. The chat with its ready-made questions, and where everything in the project
 // stands, by status: tabs on the phone, side by side on a wide window. It starts and merges builds after a tap on its
-// card. Companion side: manager.ts. The other screens are behind it, in the menu.
+// card. Companion side: manager.ts.
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -10,9 +10,9 @@ import 'package:flutter/material.dart';
 import 'activities_screen.dart' show ActivityScreen;
 import 'choices.dart';
 import 'compose.dart' show showCompose;
-import 'home.dart' show AppMenu, HomeScreen;
 import 'ideas_screen.dart' show ProjectsListScreen, general, projectLabel;
 import 'inbox_screen.dart' show CaptureBar, showError;
+import 'jobs_screen.dart' show JobsScreen;
 import 'note_screen.dart' show ChatBubble, showNote;
 import 'notices.dart' show ShowsTask, askingChat, openAsker;
 import 'phone_notes.dart' show PhoneNotesScreen;
@@ -29,10 +29,11 @@ const managerQuestions = ["What isn't merged?", "What isn't finished?", "What's 
 const _statuses = [('not_started', 'Not started'), ('in_progress', 'In progress'), ('to_merge', 'To merge'), ('done', 'Done')];
 
 class ManagerScreen extends StatefulWidget {
-  const ManagerScreen({super.key, required this.store, this.home = false});
+  const ManagerScreen({super.key, required this.store, this.bottomBar, this.inSight});
   final Store store;
-  /// The phone's first page: it has the menu.
-  final bool home;
+  /// The phone's tabs, when this is one of them, and whether it's the one showing.
+  final Widget? bottomBar;
+  final bool Function()? inSight;
 
   @override
   State<ManagerScreen> createState() => _ManagerScreenState();
@@ -51,7 +52,7 @@ class _ManagerScreenState extends State<ManagerScreen> with TickerProviderStateM
   Store get store => widget.store;
   @override
   String? get shownTask => _onChat && _project != null ? askingChat(store, store.managerChat(_project!)) : null;
-  bool get _onChat => _wide || _tabs.index == 0;
+  bool get _onChat => (widget.inSight?.call() ?? true) && (_wide || _tabs.index == 0);
 
   /// The one picked last; before that, where you worked last.
   String? get _project {
@@ -66,6 +67,9 @@ class _ManagerScreenState extends State<ManagerScreen> with TickerProviderStateM
   @override
   void initState() {
     super.initState();
+    // Made now: with no project they aren't shown, and closing the page would be too late to make them.
+    _tabs;
+    _lists;
     store.addListener(_changed);
     WidgetsBinding.instance.addPostFrameCallback((_) => _changed());
   }
@@ -139,13 +143,12 @@ class _ManagerScreenState extends State<ManagerScreen> with TickerProviderStateM
 
           return Scaffold(
             appBar: AppBar(
-              titleSpacing: widget.home ? 0 : null,
               title: p == null
                   ? const Text('DevOS')
                   : ProjectButton(label: projectLabel(p), onTap: _pick, style: theme.textTheme.titleLarge),
               actions: [
                 if (!onMac) IconButton(tooltip: 'Add', icon: const Icon(Icons.add), visualDensity: VisualDensity.compact, onPressed: () => showCompose(context, store)),
-                ConnectionChip(store: store, home: !widget.home),
+                ConnectionChip(store: store, home: true),
               ],
               bottom: p == null || _wide
                   ? null
@@ -154,7 +157,7 @@ class _ManagerScreenState extends State<ManagerScreen> with TickerProviderStateM
                       for (final (key, text) in _statuses) label(key, text),
                     ]),
             ),
-            drawer: widget.home && !onMac ? AppMenu(store: store) : null,
+            bottomNavigationBar: widget.bottomBar,
             body: p == null
                 ? _nothing(context)
                 : _wide
@@ -177,7 +180,7 @@ class _ManagerScreenState extends State<ManagerScreen> with TickerProviderStateM
   Json? _section(String? p, String key) =>
       ((store.managers[p]?['sections'] as List?) ?? const []).cast<Json>().where((s) => s['key'] == key).firstOrNull;
 
-  /// What waits for you outside this chat: one opens itself, more open the Overview.
+  /// What waits for you outside this chat: one opens itself, more open the page that lists them.
   Widget _needs(BuildContext context, String? chat) {
     final asks = store.pending().where((a) => a['chat_id'] == null || a['chat_id'] != chat).toList(), needs = store.openNeeds;
     final stuck = store.tasks.values.where((t) => t['status'] == 'needs_you').toList(), n = asks.length + needs.length + stuck.length;
@@ -194,7 +197,7 @@ class _ManagerScreenState extends State<ManagerScreen> with TickerProviderStateM
             maxLines: 1, overflow: TextOverflow.ellipsis),
         trailing: const Icon(Icons.chevron_right),
         onTap: () => n > 1
-            ? open(HomeScreen(store: store))
+            ? open(JobsScreen(store: store))
             : asks.isNotEmpty
                 ? openAsker(nav, store, asks.first)
                 : open(TaskScreen(store: store, taskId: '${needs.isNotEmpty ? needs.first['task_id'] : stuck.first['id']}')),

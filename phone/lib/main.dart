@@ -27,6 +27,10 @@ void main([List<String> args = const []]) {
   // Push is the phone's (Firebase); the desktop app is live while it's open, and shows macOS's own notifications.
   if (!onMac) {
     Push(store, navigatorKey).init();
+    store.talk.listenOutside(() {
+      final over = navigatorKey.currentState?.overlay?.context;
+      if (over != null) openTalk(over, store);
+    });
   } else {
     macAttention.start(store, navigatorKey);
   }
@@ -45,7 +49,9 @@ class DevOSApp extends StatelessWidget {
       title: 'DevOS',
       // The newest notification pops up over any page (on the Mac: in the window you're in).
       // And above every page, the voice memo that goes on while its box is closed (talking.dart).
-      builder: (context, child) => NoticePopup(
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: false),   // the time pickers too: AM and PM
+        child: NoticePopup(
         store: store,
         navigator: navigatorKey,
         child: TalkingBar(
@@ -56,7 +62,7 @@ class DevOSApp extends StatelessWidget {
           },
           child: child ?? const SizedBox.shrink(),
         ),
-      ),
+      )),
       theme: roundedTheme(Brightness.light),
       darkTheme: roundedTheme(Brightness.dark),
       home: ListenableBuilder(

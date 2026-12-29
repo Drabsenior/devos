@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 
+import 'clock.dart';
 import 'busy.dart';
 import 'kept.dart';
 import 'talking.dart';
@@ -22,6 +23,7 @@ import 'phone_run_screen.dart';
 import 'project_picker.dart' show ProjectButton, pickProject;
 import 'preview_screen.dart';
 import 'start_where.dart' show offerCopy;
+import 'sessions.dart' show costLabel;
 import 'store.dart';
 import 'windows.dart' show OwnWindowButton;
 import 'needs_card.dart';
@@ -136,7 +138,7 @@ class _ConnectionDialog extends StatelessWidget {
             title: Text(store.live ? 'Connected to your Mac' : since != null ? 'Mac not responding' : 'Connecting…'),
             content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
               if (store.live) const Text('Updates arrive live.'),
-              if (since != null) Text('No word from the Mac since ${_hm(since)}.'),
+              if (since != null) Text('No word from the Mac since ${clock(since)}.'),
               if (!store.live) ...[
                 const SizedBox(height: 12),
                 const Text('Check that:'),
@@ -165,7 +167,6 @@ class _ConnectionDialog extends StatelessWidget {
       );
 }
 
-String _hm(DateTime t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
 const _statusLabels = {
   'running': 'Running',
@@ -659,7 +660,8 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
                   ProjectButton(label: t['project'] as String, style: Theme.of(context).textTheme.titleLarge, onTap: () => _move(t))
                 else
                   Text(t?['project'] as String? ?? 'Task', maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.titleLarge),
-                if (t != null) Text(statusLabel(t), style: Theme.of(context).textTheme.bodySmall),
+                if (t != null)
+                  Text([statusLabel(t), if (costLabel(t) case final c when c.isNotEmpty) '$c of Claude'].join(' · '), style: Theme.of(context).textTheme.bodySmall),
               ]),
             ),
             Visibility(
@@ -1277,7 +1279,7 @@ class _FileDiff extends StatelessWidget {
 String _hhmm(String? iso) {
   if (iso == null) return '';
   final t = DateTime.parse(iso).toLocal();
-  return '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+  return clock(t);
 }
 
 void _toast(BuildContext context, Object e) =>

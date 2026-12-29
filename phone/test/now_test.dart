@@ -1,5 +1,5 @@
-// The Now page and the phone's tabs: what needs you, what's working, what finished lately (asked 2026-12-28).
-import 'package:devos_phone/home.dart';
+// The Now page: what needs you, what's working, what finished lately (asked 2026-12-28).
+import 'package:devos_phone/jobs_screen.dart';
 import 'package:devos_phone/store.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,7 +11,7 @@ Json _task(String id, String status, Duration ago) {
 }
 
 void main() {
-  testWidgets('the Now tab: each under its heading, a badge for what needs you, Back to Home', (tester) async {
+  testWidgets('the Now page: each under its heading', (tester) async {
     SharedPreferences.setMockInitialValues({});
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(411, 2400);
@@ -25,11 +25,7 @@ void main() {
     ]) {
       store.tasks[t['id'] as String] = t;
     }
-    await tester.pumpWidget(MaterialApp(home: PhoneShell(store: store)));
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(find.descendant(of: find.byType(NavigationBar), matching: find.text('1')), findsOneWidget);
-
-    await tester.tap(find.descendant(of: find.byType(NavigationBar), matching: find.text('Now')));
+    await tester.pumpWidget(MaterialApp(home: JobsScreen(store: store)));
     await tester.pump(const Duration(milliseconds: 300));
     double y(String t) => tester.getTopLeft(find.text(t)).dy;
     expect(y('Needs you · 1'), lessThan(y('Build stuck')));
@@ -39,9 +35,6 @@ void main() {
     expect(y('Recently finished'), lessThan(y('Build ready')));
     expect(find.text('Build lastmonth'), findsNothing);
 
-    await tester.binding.handlePopRoute();
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex, 0);
     expect(tester.takeException(), isNull);
   });
 }

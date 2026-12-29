@@ -1,7 +1,7 @@
 # ADR 0034: One manager per project, and the app opens on it
 
 ## Status
-Proposed (2026-12-29).
+Proposed (2026-12-29). Point 5 changed the same day for the phone: it opens on Home, and the manager is a tab (ADR 0035).
 
 ## Context
 Asked on 2026-12-28: "Instead of separate sessions, tasks, and notes, with a hard prompt for each, I want one senior-developer agent that manages my different tasks", with "one centralized place with a chat, a list of … what is built, what is not built, what is merged, and what is not merged". Until now each thing had its own page and its own chat, and starting a build meant going to a note first.

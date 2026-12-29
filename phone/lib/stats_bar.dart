@@ -3,12 +3,12 @@
 // what runs, waits for you, is ready to review and is due. Each opens its page.
 import 'package:flutter/material.dart';
 
+import 'clock.dart';
 import 'due_screen.dart' show DueScreen;
 import 'jobs_screen.dart' show JobsScreen, jobsWorking;
 import 'store.dart';
 import 'usage_screen.dart' show UsageScreen, usageColor;
 
-String _hm(DateTime t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
 /// "resets 17:29", or "resets Wed 03:59".
 String _resets(Json? w) {
@@ -17,7 +17,7 @@ String _resets(Json? w) {
   final at = DateTime.tryParse(w['resets_at'] as String? ?? '')?.toLocal();
   if (at == null) return 'reset time unknown';
   final far = at.difference(DateTime.now()).inHours >= 20;
-  return 'resets ${far ? '${const ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][at.weekday - 1]} ' : ''}${_hm(at)}';
+  return 'resets ${far ? '${const ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][at.weekday - 1]} ' : ''}${clock(at)}';
 }
 
 class StatsBar extends StatelessWidget {

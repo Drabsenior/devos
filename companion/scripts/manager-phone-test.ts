@@ -1,6 +1,7 @@
 // The manager on a phone or an emulator (ADR 0034), without touching the developer's DevOS: a second app ("DevOS test",
 // dev.devos.devos_phone.test) paired with a second companion on 127.0.0.1:8799, on throwaway projects. Everything is typed and
-// tapped on the device: the questions, a build started and merged from their cards, the lists, another project. No Claude
+// tapped on the device: Home and its four tabs, a voice memo that goes on outside the app, the manager's questions, a build
+// started and merged from their cards, the lists, another project. No Claude
 // calls (manager-standin.ts). Screenshots in <scratch>/shots: look at them, not only at the list.
 // Needs: the phone unlocked; an APK built with that applicationId and
 // --dart-define=DEVOS_PAIR="devos://pair?host=127.0.0.1&port=8799&token=$TOKEN" (the same TOKEN in the environment).
@@ -74,11 +75,34 @@ const results: string[] = []; const check = (n: string, ok: boolean, d = '') => 
 const section = (key: string) => managerView('bakery-app').sections.find(s => s.key === key)!.items;
 let failed = '';
 try {
-  adb('install', '-r', APK!); adb('shell', 'pm', 'grant', PKG, 'android.permission.POST_NOTIFICATIONS'); adb('reverse', `tcp:${PORT}`, `tcp:${PORT}`);
+  adb('install', '-r', APK!); adb('shell', 'pm', 'clear', PKG);   // the test app's own data, from an earlier run
+  adb('shell', 'pm', 'grant', PKG, 'android.permission.POST_NOTIFICATIONS'); adb('reverse', `tcp:${PORT}`, `tcp:${PORT}`);
+  adb('shell', 'cmd', 'statusbar', 'collapse');
   adb('shell', 'am', 'start', '-n', `${PKG}/dev.devos.devos_phone.MainActivity`); await sleep(3000);
   if ((await waitFor(/^(Pair|Open navigation menu)$/, 40_000)).text === 'Pair') await tap(/^Pair$/);
-  await waitFor(/^Open navigation menu$/); await waitFor(/^Not started/); shot('1-home');
-  check('the app opens on the manager: the chat, the questions, the lists', sees(/^What isn't merged\?$/) && sees(/^bakery-ap[ip]\. Change project$/));
+  await waitFor(/^Open navigation menu$/); await waitFor(/^Sessions$/); shot('1-home');
+  check('the app opens on Home: connected, usage, sessions, four tabs', sees(/^Mac\nConnected/) && [/^(\d+\n)?Home\n/, /^(\d+\n)?Notes\n/, /^(\d+\n)?Waiting\n/, /^(\d+\n)?Manager\n/].every(sees));
+  await tap(/^(\d+\n)?Notes\n/); await waitFor(/Opening hours/); shot('1b-notes'); check('Notes is one tap away; when each was added, in 12-hour time', sees(/(Just now|min ago) · \d+:\d\d [AP]M/));
+  await tap(/^(\d+\n)?Waiting\n/); await waitFor(/^Waiting for you$/); await tap(/^Done/); await waitFor(/New logo/); shot('1c-done'); check('Waiting has what is done on its other side', true);
+
+  // A voice memo, and out of the app: its notification has the time and Stop.
+  adb('shell', 'pm', 'grant', PKG, 'android.permission.RECORD_AUDIO');
+  await tap(/^(\d+\n)?Home\n/); await tap(/^Add$/); await tap(/^Record$/); await waitFor(/^Listening/); await sleep(3500);
+  adb('shell', 'input', 'keyevent', 'KEYCODE_HOME'); await sleep(1000);
+  const note = () => { const all = adb('shell', 'dumpsys', 'notification', '--noredact').toString(); return all.split(/(?=NotificationRecord\()/).find(x => x.includes(`pkg=${PKG} `) && /android\.title=String \(Recording\)/.test(x)) ?? ''; };
+  const outside = note();
+  check('outside the app the recording shows: what it is for, the time running, Stop', /android\.text=String \(A new note\)/.test(outside) && /showChronometer=Boolean \(true\)/.test(outside) && /"Stop"/.test(outside), outside.match(/flags=\S+/)?.[0]);
+  adb('shell', 'cmd', 'statusbar', 'expand-notifications'); await sleep(1500); writeFileSync(`${SHOTS}/1d-outside.png`, adb('exec-out', 'screencap', '-p'));
+  // The running clock keeps uiautomator from reading the shade: STOP_AT="306,1290" taps the button where the screenshot shows it, else what it sends is sent.
+  if (process.env.STOP_AT) adb('shell', 'input', 'tap', ...process.env.STOP_AT.split(','));
+  else { adb('shell', 'cmd', 'statusbar', 'collapse'); adb('shell', 'am', 'start', '-a', 'devos.STOP_MEMO', '-n', `${PKG}/dev.devos.devos_phone.MainActivity`); }
+  await sleep(2500);
+  shot('1e-stopped'); check('its Stop ends the memo and brings DevOS back; the notification is gone', !note() && !sees(/^Listening/));
+  await tap(/^Discard$/); await sleep(800); if (!sees(/^Open navigation menu$/)) await back();   // nothing was said in it
+  await waitFor(/^Open navigation menu$/);
+
+  await tap(/^(\d+\n)?Manager\n/); await waitFor(/^Not started/); shot('1f-manager');
+  check('the manager is a tab: the chat, the questions, the lists', sees(/^What isn't merged\?$/) && sees(/^bakery-ap[ip]\. Change project$/));
   if (sees(/^bakery-api\. Change project$/)) { await tap(/Change project$/); shot('2-projects'); await tap(/^bakery-app\n/); }
   await waitFor(/^bakery-app\. Change project$/); await waitFor(/^Not started 3/);
   await tap(/^What isn't merged\?$/); await waitFor(/Waiting to be merged: nothing/); shot('3-question');
@@ -89,8 +113,8 @@ try {
   await tap(/^Build$/); await waitFor(/is built/, 30_000); await sleep(600); shot('5-built');
   const built = section('to_merge')[0]; check('one tap builds it, and the chat says when it is done', built?.title === 'A page with the bread of the day', built?.title);
   await tab(/^To merge 1/); await waitFor(/bread of the day/); shot('6-to-merge'); check('it is in the list, with Review', sees(/^Review$/));
-  await tap(/^Review$/); await waitFor(/work\.txt/); shot('7-changes'); await back();
-  for (let i = 0; i < 2 && !sees(/^Chat/); i++) { const t = await waitFor(/^(In progress|To merge)/); adb('shell', 'input', 'swipe', '100', String(t.y), '900', String(t.y), '200'); await sleep(500); }
+  await tap(/^Review$/); await waitFor(/work\.txt/); shot('7-changes'); await back(); check('Back from the changes is the manager again', sees(/^(In progress|To merge)/));
+  for (let i = 0; i < 2 && !sees(/^Chat/); i++) { const t = await waitFor(/^(In progress|To merge)/); adb('shell', 'input', 'swipe', '400', String(t.y), '1200', String(t.y), '200'); await sleep(500); }
   await tap(/^Chat/); await tap(/^Merge it$/); await tap(/^Send$/); await waitFor(/^Merge$/); shot('8-merge-card');
   check('Merge it: the card, and nothing merged yet', sees(/Ready to merge/) && sees(/1 file changed/) && !existsSync(`${home}/bakery-app/work.txt`));
   await tap(/^Merge$/); await waitFor(/Merged into main/, 30_000); shot('9-merged');
@@ -98,9 +122,7 @@ try {
 
   await tap(/Change project$/); await waitFor(/^Which project\?$/); shot('10-projects'); await tap(/^bakery-api\n/);
   await waitFor(/^The manager of bakery-api$/); await waitFor(/^Not started 1/); shot('11-other-project'); check('another project has its own chat and list', !sees(/Merged into main/));
-  await tap(/^Open navigation menu$/); await waitFor(/^Overview\n/); shot('12-menu'); await tap(/^Overview\n/); await waitFor(/^Needs you/); shot('13-overview');
-  check('the old Home is in the menu, as Overview', sees(/^Mac\n|On power|Battery/)); await back(); await waitFor(/^Open navigation menu$/);
-  check('Back leads to the manager', sees(/^bakery-api\. Change project$/));
+  await back(); await waitFor(/^Sessions$/); shot('12-home'); check('Back leads Home, with the merged build among the sessions', sees(/Merged · /));
 } catch (e) { failed = (e as Error).message; console.log(`FAIL  ${failed}`); }
 finally { try { adb('reverse', '--remove', `tcp:${PORT}`); adb('shell', 'am', 'force-stop', PKG); } catch { /* gone */ } clean(); server.close(); }
 console.log(`\n${results.filter(r => r.startsWith('PASS')).length}/${results.length} passed${failed ? ', stopped early' : ''}. Screenshots: ${SHOTS}`);

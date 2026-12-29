@@ -40,11 +40,12 @@ final _sections = <_Section>[
   // First, and what the app opens on (asked 2026-12-28): one manager per project (ADR 0034).
   _Section(Icons.support_agent, 'Manager', (s) => ManagerScreen(store: s), split: false),
   _Section(Icons.code, 'Workspace', (s) => Workspace(store: s), split: false),
+  // Near the top (asked 2026-12-29: "where I navigate most").
+  _Section(Icons.notes, 'Notes', (s) => NotesScreen(store: s), empty: 'Pick a note'),
   _Section(Icons.dashboard_outlined, 'Overview', (s) => HomeScreen(store: s), split: false),
   // What needs you, what's working, and what finished lately (asked 2026-12-24, and again 2026-12-28).
   _Section(Icons.bolt_outlined, 'Now', (s) => JobsScreen(store: s), empty: 'Pick something to see it'),
   _Section(Icons.account_tree_outlined, 'Threads', (s) => ThreadsScreen(store: s), empty: 'Pick a thread to see where it stands'),
-  _Section(Icons.notes, 'Notes', (s) => NotesScreen(store: s), empty: 'Pick a note'),
   _Section(Icons.checklist, 'Reminders', (s) => RemindersScreen(store: s), split: false),
   _Section(Icons.alarm, 'Due', (s) => DueScreen(store: s), empty: 'Pick something due'),
   _Section(Icons.inbox_outlined, 'Activities', (s) => ActivitiesScreen(store: s), empty: 'Pick an activity'),

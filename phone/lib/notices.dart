@@ -6,6 +6,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'clock.dart';
 import 'activities_screen.dart';
 import 'batch_screen.dart' show BatchScreen;
 import 'busy.dart';
@@ -64,7 +65,7 @@ String _when(String? at) {
   if (d.inMinutes < 1) return 'just now';
   if (d.inHours < 1) return '${d.inMinutes} min ago';
   if (d.inDays < 1) return '${d.inHours} h ago';
-  return '${t.day}/${t.month} ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+  return '${t.day}/${t.month} ${clock(t)}';
 }
 
 /// The bell: a badge with how many arrived since you last looked.

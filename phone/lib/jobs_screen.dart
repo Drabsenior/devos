@@ -1,5 +1,5 @@
 // Now (asked 2026-12-28: "a clear page or tab where ongoing tasks show and also those recently finished or that need me"):
-// one page for what's been going on, a tab on the phone and on the Mac's icon bar. It grew out of Jobs (asked 2026-12-24:
+// one page for what's been going on: "All sessions" on the phone, from Home (ADR 0035), and on the Mac's icon bar. It grew out of Jobs (asked 2026-12-24:
 // "I'm not seeing active jobs going on"). From the top: what needs you (answered right here where it can be, else the row
 // says what to do), what's working, builds you stopped (they stay until continued or discarded, asked 2026-12-25), and
 // what finished or was talked about in the last week, newest first. Each opens where you carry on.
@@ -7,7 +7,7 @@ import 'package:flutter/material.dart';
 
 import 'activities_screen.dart';
 import 'choices.dart' show askerTitle;
-import 'home.dart' show FoldedSection;
+import 'folded.dart';
 import 'ideas_screen.dart' show projectLabel;
 import 'live_screen.dart';
 import 'needs_card.dart';
@@ -15,6 +15,7 @@ import 'note_screen.dart' show showNote;
 import 'notices.dart' show openAsker;
 import 'prompts_screen.dart' show ago;
 import 'screens.dart';
+import 'sessions.dart' show costLabel;
 import 'store.dart';
 import 'windows.dart';
 
@@ -101,6 +102,7 @@ class JobsScreen extends StatelessWidget {
                       projectLabel(t['project']),
                       statusLabel(t),
                       ago(t['updated_at'] as String?),
+                      if (costLabel(t).isNotEmpty) costLabel(t),
                       if (t['status'] == 'done' && t['worktree'] != null) 'open to review and merge',
                     ].join(' · '),
                     trailing: taskStatusIcon(t['status'] as String),
@@ -149,7 +151,7 @@ class JobsScreen extends StatelessWidget {
               );
 
           return Scaffold(
-            appBar: AppBar(title: const Text('Now'), actions: [
+            appBar: AppBar(title: Text(onMac ? 'Now' : 'All sessions'), actions: [
               TextButton(onPressed: () => go(TasksScreen(store: store)), child: const Text('All builds')),
               IconButton(tooltip: 'New task', onPressed: store.live ? () => newTask(context, store) : null, icon: const Icon(Icons.add)),
               ConnectionChip(store: store),
@@ -213,7 +215,7 @@ class JobsScreen extends StatelessWidget {
                 _Row(
                   icon: Icons.play_circle_outline,
                   title: '${t['prompt']}',
-                  sub: [projectLabel(t['project']), statusLabel(t)].join(' · '),
+                  sub: [projectLabel(t['project']), statusLabel(t), if (costLabel(t).isNotEmpty) costLabel(t)].join(' · '),
                   windowKey: 'task:${t['id']}',
                   trailing: taskStatusIcon(t['status'] as String),
                   onTap: () => task(t['id']),
@@ -250,7 +252,7 @@ class JobsScreen extends StatelessWidget {
                   total: stopped.length,
                   builder: (open) => [
                     head('Stopped', count: stopped.length),
-                    for (final t in open ? stopped : stopped.take(FoldedSection.first))
+                    for (final t in open ? stopped : stopped.take(FoldedSection.few))
                       _Row(
                         icon: Icons.play_circle_outline,
                         title: '${t['prompt']}',

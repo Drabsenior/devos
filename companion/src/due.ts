@@ -9,10 +9,10 @@ import { CLAUDE_BIN, PROJECTS_DIR, agentEnv } from './config.ts';
 import { db, now } from './db.ts';
 import { emit } from './events.ts';
 import { notify } from './push.ts';
-import { GENERAL, dueDate, outOfQuiet, getIdea } from './ideas.ts';
+import { GENERAL, NOT_IN_DONE, dueDate, outOfQuiet, getIdea } from './ideas.ts';
 
 db.exec('create table if not exists due_pushes (key text primary key, at text not null)');
-// What DevOS found when it looked in the code for something due (donecheck.ts, ADR 0029): what it read (words, at which
+// What DevOS found when it looked in the code for something due (donecheck.ts, ADR 0032): what it read (words, at which
 // commit of main), the verdict, and, when it marked the item done, why and what it was before.
 db.exec(`create table if not exists done_checks (source text not null, id text not null, words text, sha text, project text, verdict text,
   why text, commit_ref text, at text not null, marked_at text, marked_words text, was text, about text, about_words text, primary key (source, id))`);
@@ -35,7 +35,7 @@ export function dueItems(nowMs = Date.now()): DueItem[] {
   const mine = (r: any, source: 'thread' | 'note') => out.push({ source, id: r.id, project: r.project, title: r.title, what: r.due_text ?? '', due: r.due_at,
     days: daysTo(r.due_at, nowMs), ...(r.kind === 'reminder' ? { kind: 'reminder' as const } : {}), sure: r.due_by === 'you' || r.due_ok === 'yes', by: r.due_by === 'you' ? 'you' : 'found' });
   if (hasTable('threads')) for (const r of db.prepare("select * from threads where status in ('open', 'later') and due_at is not null").all()) mine(r, 'thread');
-  for (const r of db.prepare("select * from ideas where status in ('idea', 'building', 'built') and merged_into is null and due_at is not null").all()) mine(r, 'note');
+  for (const r of db.prepare(`select * from ideas where status in ('idea', 'building', 'built') and ${NOT_IN_DONE} and merged_into is null and due_at is not null`).all()) mine(r, 'note');
   if (hasTable('activities'))
     for (const a of db.prepare("select id, project, title, deadline from activities where status != 'done' and coalesce(deadline, '') != ''").all() as any[]) {
       const ms = Date.parse(a.deadline); if (!Number.isFinite(ms)) continue;
@@ -121,7 +121,7 @@ export async function fillDues(batches = 2) {
   const kinds = [
     { table: 'threads', by: 'reader', rows: () => db.prepare("select * from threads where due_seen is null and status in ('open', 'later') order by last_at desc limit 40").all() as any[],
       line: (r: any) => `[${r.id}] (last worked on ${withDay(r.last_at)}) ${r.project} · ${r.title} — done: ${clip(r.done_text || '-', 200)} — left: ${clip(r.left_text || '-', 300)} — next: ${clip(r.next_step || '-', 120)}` },
-    { table: 'ideas', by: 'ai', rows: () => db.prepare("select * from ideas where due_seen is null and status in ('idea', 'building', 'built') and merged_into is null order by created_at desc limit 40").all() as any[],
+    { table: 'ideas', by: 'ai', rows: () => db.prepare(`select * from ideas where due_seen is null and status in ('idea', 'building', 'built') and ${NOT_IN_DONE} and merged_into is null order by created_at desc limit 40`).all() as any[],
       line: (r: any) => `[${r.id}] (written ${withDay(r.created_at)}) ${r.project} · ${r.title} — ${clip(String(r.text).replace(/\s+/g, ' '), 700)}` },
   ];
   for (const k of kinds) for (let b = 0; b < batches; b++) {

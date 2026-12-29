@@ -2,9 +2,12 @@
 // itself (on resume and when heartbeats stop), catching up from the last event id it saw (ADR 0010, spike 08).
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' show Abi;
 import 'dart:io';
 import 'dart:math';
+import 'dart:ui' show AppExitType;
 
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:http/http.dart' as http;
@@ -13,7 +16,10 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import 'clock.dart';
+import 'app_update.dart';
 import 'kept.dart';
+import 'talking.dart';
 import 'offline_stt.dart';
 
 class Pairing {
@@ -40,7 +46,7 @@ class Pairing {
 typedef Json = Map<String, dynamic>;
 
 /// The desktop app on the Mac itself (same code as the phone): no push, no Run on phone, the companion on 127.0.0.1.
-final bool onMac = Platform.isMacOS;
+bool onMac = Platform.isMacOS;   // a test (they run on a Mac) turns it off to see the phone's pages
 
 /// Where a task started from the phone runs: true, Claude Code in the project's own folder as at the Mac; false, a build in its own copy.
 /// One choice for New task, the + box and a memo's Start; it lasts until the app closes.
@@ -82,6 +88,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   List<Json> threads = const [];         // every piece of work from your Claude Code sessions: open, later, done lately
   Json? brief;                           // this morning's brief: its chat and today's picks (null before it's written)
   Json? threadsReading;                  // how many sessions the Mac has read for threads
+  Json? waits;                           // finished work that needs a step from you: builds to keep, DevOS's apps to install (waiting.dart)
   Json? due;                             // due and overdue across threads, notes and CRM activities (items, counts)
   Timer? _dueTimer;
   List<Json> planMerges = const [];      // notes DevOS thinks are one plan, waiting for you to merge them or keep them apart
@@ -191,6 +198,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
     seenNotice = prefs.getInt('seen_notice') ?? 0;
+    managerProject = prefs.getString('manager_project');
     try {   // before any box is shown: what was left in it, and what the Mac doesn't have yet
       keeper = Keeper(await home());
     } catch (_) {}   // the boxes then say so, and keep their words
@@ -233,8 +241,11 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     stuck.clear();
     inbox.clear();
     usage = null;
+    waits = null;
     batch = null;
     batchEarlier = const [];
+    managers.clear();
+    _managerRead.clear();
     mac = null;
     lastId = 0;
     _seenIds.clear();
@@ -256,7 +267,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     if (live) return 'live';
     if (lostSince != null) {
       final t = lostSince!.toLocal();
-      return 'Mac not responding since ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+      return 'Mac not responding since ${clock(t)}';
     }
     return 'connecting';
   }
@@ -388,8 +399,11 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     await Future.wait([
       refreshNotices(), refreshUsage(), refreshIdeas(), refreshInbox(), refreshAutorun(), refreshPrompts(), refreshChats(),
       refreshThreads(), refreshPlans(), refreshDue(), refreshLive(), refreshTasks(), refreshActivities(), refreshMac(), refreshClaude(), refreshFlutterProjects(), refreshBatch(),
+      _reportBuild().then((_) => refreshWaits()),
     ].map((f) => f.catchError((_) {})));
     synced = true;
+    _managerRead.clear();
+    recordsChanged++;
     notifyListeners();
   }
 
@@ -492,6 +506,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     }
     final data = e['data'];
     final taskId = e['task_id'] as String?;
+    if (const {'task', 'idea', 'idea_removed', 'threads', 'activity', 'batch'}.contains(e['kind'])) recordsChanged++;
     switch (e['kind']) {
       case 'usage':
         usage = data as Json;
@@ -548,6 +563,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
         _dueSoon();
       case 'batch':
         refreshBatch().catchError((_) {});
+      case 'waiting':
+        refreshWaits().catchError((_) {});
       case 'plans':
         refreshPlans().catchError((_) {});
       case 'notice':
@@ -893,6 +910,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   /// The app's own folder on this phone (a test gives its own).
   static Future<Directory> Function() home = getApplicationDocumentsDirectory;
   Keeper keeper = Keeper();
+  /// The + sheet's voice memo, which goes on while the sheet is closed.
+  late final talk = Talking(this);
   /// What the Mac doesn't have yet, oldest first; for one place only, with [to].
   List<Kept> waiting([String? to]) => to == null ? keeper.items : keeper.items.where((k) => k.to == to).toList();
   DateTime _keptTried = DateTime(2000), _refusedTried = DateTime(2000);
@@ -916,6 +935,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       'note' => named('Message about', ideas[id]?['title'], 'a note'),
       'activity' => named('Message about', activities[id]?['title'], 'an activity'),
       'chat' => named('Message in', chats[id]?['title'], 'a chat'),
+      'manager' => id == 'general' ? 'To the manager' : 'To the manager of $id',
       'new-chat' => id.isEmpty ? 'New chat' : 'New chat in $id',
       'task' => named('Message to', tasks[id]?['prompt'], 'a task'),
       'new-task' => id.isEmpty ? 'New task' : 'New task in $id',
@@ -1290,6 +1310,59 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   void _dueSoon() {
     _dueTimer?.cancel();
     _dueTimer = Timer(const Duration(milliseconds: 800), () => refreshDue().catchError((_) {}));
+  }
+
+  // ---- Finished work that needs a step from you, and DevOS's own apps (waiting.dart, ADR 0029) ----
+
+  /// What this app was built from; empty when it was built without it (by hand).
+  static const build = String.fromEnvironment('DEVOS_BUILD');
+
+  /// Tell the Mac which version this is. Not from a debug run: that isn't the app you use.
+  Future<void> _reportBuild() async {
+    if (!kReleaseMode) return;
+    if (!onMac) await AppUpdate.clean(build).catchError((_) {});
+    await _post('/api/apps/report', {'app': onMac ? 'mac' : 'phone', 'build': build, 'abi': '${Abi.current()}'}).catchError((_) => <String, dynamic>{});
+  }
+
+  void _setWaits(Json j) {
+    waits = j;
+    notifyListeners();
+  }
+
+  Future<void> refreshWaits() async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/waiting'), headers: _headers).timeout(const Duration(seconds: 15));
+    if (r.statusCode == 200) _setWaits(jsonDecode(r.body) as Json);
+  }
+
+  /// Merge a finished build; for DevOS itself, also build and install its apps.
+  Future<void> keepBuild(String taskId) async => _setWaits(await _postLong('/api/waiting/task:$taskId/keep', {}, 60));
+  /// Not now: back tomorrow morning. [key]: `install`, or `task:ID`.
+  Future<void> waitLater(String key) async => _setWaits(await _post('/api/waiting/$key/later'));
+  Future<void> installApps() async => _setWaits(await _post('/api/apps/install'));
+  /// "It's up to date already", for an app built without its version.
+  Future<void> haveApp(String app) async => _setWaits(await _post('/api/apps/have', {'app': app}));
+  /// The Mac app quits, and the companion opens the new one once it has.
+  Future<void> restartMac() async {
+    await _post('/api/apps/reopen-mac', {'pid': pid});
+    await ServicesBinding.instance.exitApplication(AppExitType.required);
+  }
+
+  /// The new phone app on its way here: 0..1, null when nothing is being fetched.
+  double? updateFetched;
+  Future<void> installUpdate() async {
+    if (updateFetched != null) return;
+    updateFetched = 0;
+    notifyListeners();
+    try {
+      final f = await AppUpdate.fetch('${pairing!.base}/api/apps/phone.apk', {'authorization': 'Bearer ${pairing!.token}'}, (p) {
+        updateFetched = p;
+        notifyListeners();
+      });
+      await _runChannel.invokeMethod('install', {'path': f.path});
+    } finally {
+      updateFetched = null;
+      notifyListeners();
+    }
   }
 
   Future<void> refreshDue() async {
@@ -1689,6 +1762,53 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Sent chatSay(String? id, String text, {String? project, String? audio}) =>
       _keep(id == null ? 'new-chat' : 'chat:$id', id == null ? '/api/chats' : '/api/chats/$id/say', {'text': text, 'project': ?project}, text: text, audio: audio,
           where: id == null && project != null ? whereOf('new-chat:$project') : null);
+
+  // ---- The manager (manager_screen.dart): one ongoing chat per project, and where everything in the project stands. ----
+  /// The project whose manager is open, kept for next time.
+  String? managerProject;
+  /// What the Mac last said of each: {has_code, sections: [{key, label, count, items}]}, by project.
+  final Map<String, Json> managers = {};
+  /// Goes up whenever something that shows in those lists may have changed.
+  int recordsChanged = 0;
+
+  String? managerChat(String project) => chats.values.where((c) => c['manager'] == 1 && c['project'] == project).firstOrNull?['id'] as String?;
+
+  void pickManager(String project) {
+    if (project == managerProject) return;
+    managerProject = project;
+    notifyListeners();
+    SharedPreferences.getInstance().then((p) => p.setString('manager_project', project)).ignore();
+  }
+
+  final _managerRead = <String>{};   // whose conversation is here: its new messages arrive by themselves from then on
+
+  /// The lists, and the conversation when it isn't here yet.
+  Future<void> refreshManager(String project) async {
+    final lists = _managerRead.contains(project) ? '&lists=1' : '';
+    final r = await http.get(Uri.parse('${pairing!.base}/api/manager?project=${Uri.encodeQueryComponent(project)}$lists'), headers: _headers).timeout(const Duration(seconds: 20));
+    final j = jsonDecode(r.body) as Json;
+    if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
+    showManager(j);
+  }
+
+  void showManager(Json j) {
+    managers['${j['project']}'] = {'has_code': j['has_code'], 'sections': j['sections']};
+    final id = (j['chat'] as Json?)?['id'];
+    if (j['messages'] is List) _managerRead.add('${j['project']}');
+    if (id != null && j['messages'] is List) {
+      final writing = {for (final m in chatMessages[id] ?? const <Json>[]) if (m['status'] == 'writing') m['id']: m};
+      chatMessages['$id'] = [];
+      _applyChat(j);
+      // What a reply being written had so far: the Mac has its words only once it's done.
+      for (final m in chatMessages['$id']!) {
+        if (m['status'] == 'writing' && writing[m['id']] != null) m.addAll({'text': writing[m['id']]!['text'], 'doing': writing[m['id']]!['doing']});
+      }
+    }
+    notifyListeners();
+  }
+
+  Sent managerSay(String project, String text, {String? audio}) =>
+      _keep('manager:$project', '/api/manager/say', {'project': project, 'text': text}, text: text, audio: audio);
 
   /// A recording turned into words on the Mac (Whisper), for a spoken task to check before it starts.
   Future<String> transcribe(String path) async {

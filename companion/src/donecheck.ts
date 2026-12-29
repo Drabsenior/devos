@@ -1,5 +1,5 @@
 // Is it done already? (asked 2026-12-27: "the due list, reminders and everything keeps showing the tasks I already
-// finished … check the code and make sure if this is done or not", ADR 0029). Before something is shown as due or
+// finished … check the code and make sure if this is done or not", ADR 0032). Before something is shown as due or
 // reminded about, DevOS looks for it on the project's main branch. Found there: marked done, with why, and one tap says
 // "not done". Can't tell: it stays. Their answers: finished = in the main code; checked again only when that code changes.
 // - What's looked at: notes and reminders about to come due (or with a date), dated threads and CRM activities.
@@ -225,11 +225,14 @@ const item = (source: Source, id: string, project: string, title: string, text: 
 /** Open things that are on the due list or among the reminders now or within a day. */
 export function candidates(nowMs = Date.now()): Item[] {
   const out: Item[] = [], soon = new Date(nowMs + 86_400_000).toISOString();
-  for (const i of db.prepare(`select * from ideas where status in ('idea', 'building', 'built') and merged_into is null and (coalesce(kind, '') = 'reminder'
+  // Not the built ones: they're in the Done list. One brought back from there (back_at) is their word that it isn't done.
+  for (const i of db.prepare(`select * from ideas where status in ('idea', 'building') and back_at is null and merged_into is null and (coalesce(kind, '') = 'reminder'
       or due_at is not null or (remind_at is not null and remind_at <= ?) or (reminded_at is not null and (touched_at is null or touched_at <= reminded_at)))`)
     .all(soon) as Idea[]) {
     // Being built, or built on a branch still to be merged: not in the main code.
     if (['running', 'review'].includes(buildState(i) ?? '')) continue;
+    // Its build was merged and it's open all the same: they reopened it, and their word stands.
+    if (i.task_id && getTask(i.task_id)?.status === 'merged') continue;
     out.push(item('note', i.id, i.project, i.title, i.text, i.created_at, i.due_at, hash(i.title, i.text)));
   }
   if (hasTable('threads'))
@@ -280,11 +283,11 @@ async function placed(items: Item[], mayAsk: boolean): Promise<Map<string, strin
   return out;
 }
 
-/** A build of its own that is merged into main, and asked for all the item says: no need to read anything. */
+/** A thread's build that is merged into main, and was asked for all that is left: no need to read anything. (A note
+ *  whose build merges goes to Done by itself.) */
 async function mergedBuild(i: Item, project: string, main: Main): Promise<{ why: string; commit: string } | null> {
-  const [table, asked] = i.source === 'note' ? ['ideas', 'text'] : i.source === 'thread' ? ['threads', 'left_text'] : [null, null];
-  if (!table) return null;
-  const r = db.prepare(`select task_id, ${asked} asked from ${table} where id = ?`).get(i.id) as { task_id: string | null; asked: string } | undefined;
+  if (i.source !== 'thread') return null;
+  const r = db.prepare('select task_id, left_text asked from threads where id = ?').get(i.id) as { task_id: string | null; asked: string } | undefined;
   const t = r?.task_id ? getTask(r.task_id) : undefined;
   if (!t || t.project !== project || t.status !== 'merged' || !t.merged_commit || !r!.asked?.trim() || !t.prompt.includes(r!.asked.trim())) return null;
   if (hasTable('task_needs') && db.prepare("select 1 from task_needs where task_id = ? and status = 'open'").get(t.id)) return null;

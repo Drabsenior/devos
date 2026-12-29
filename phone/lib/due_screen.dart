@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'activities_screen.dart' show ActivityScreen;
 import 'busy.dart';
-import 'ideas_screen.dart' show projectLabel;
+import 'ideas_screen.dart' show addedText, projectLabel;
 import 'inbox_screen.dart' show showError;
 import 'note_screen.dart' show showNote;
 import 'reminders_screen.dart' show RemindersScreen;
@@ -12,7 +12,7 @@ import 'threads_screen.dart' show showThread;
 /// Due and overdue (asked 2026-12-22): one list across threads, notes and CRM activities. A date DevOS found in your
 /// words ("closes Jan 10", "by Friday") waits for your word: Right, No deadline, or Change date. Your own date stands.
 /// CRM deadlines come from the CRM and are changed there. What DevOS finds already in a project's main code leaves the
-/// list, and is shown under it with why (ADR 0029).
+/// list, and is shown under it with why (ADR 0032).
 const _days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -175,6 +175,8 @@ class DueRow extends StatelessWidget {
     final days = (item['days'] as num).toInt();
     final sure = item['sure'] == true;
     final what = '${item['what'] ?? ''}';
+    // A note says when it was added (a thread or a CRM activity isn't something you added here).
+    final added = item['source'] == 'note' ? addedText((store.ideas[item['id']] ?? store.reminders[item['id']])?['created_at'] as String?) : '';
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       ListTile(
         contentPadding: EdgeInsets.zero,
@@ -185,6 +187,7 @@ class DueRow extends StatelessWidget {
         subtitle: Text(
           [
             item['kind'] == 'reminder' ? 'Reminder' : projectLabel(item['project']),
+            if (added.isNotEmpty) added,
             if (what.isNotEmpty) '${item['title']}',
             '${dueDay(item['due'] as String?)}${sure ? '' : ' (found in your words)'}',
           ].join(' · '),

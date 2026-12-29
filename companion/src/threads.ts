@@ -26,7 +26,7 @@ import { notify } from './push.ts';
 import { OPTIONS_RULE } from './options.ts';
 import { recordsRule } from './knowledge.ts';
 import { gitState, projectFor } from './sessions.ts';
-import { GENERAL, outOfQuiet, hasCode, allProjects, dueDate } from './ideas.ts';
+import { GENERAL, NOT_IN_DONE, outOfQuiet, hasCode, allProjects, dueDate } from './ideas.ts';
 import { startTask } from './agent.ts';
 import { dueLines } from './due.ts';
 
@@ -489,10 +489,10 @@ export function briefContext(sinceIso: string) {
   // Moving work in full; what's sat untouched for two weeks in short, with its exact count (the brief offers a keep-or-drop).
   const open = openAll.filter(t => !isStale(t)).slice(0, 150), stale = openAll.filter(isStale);
   const later = db.prepare(`select * from threads where status = 'later' and ${OPEN} order by last_at desc limit 60`).all(now()) as Thread[];
-  const notes = db.prepare(`select project, title, status, urgency, created_at from ideas where status in ('idea', 'building', 'built') and merged_into is null
+  const notes = db.prepare(`select project, title, status, urgency, created_at from ideas where status in ('idea', 'building', 'built') and ${NOT_IN_DONE} and merged_into is null
     and priority is null and coalesce(kind, '') != 'reminder' order by created_at desc limit 30`).all() as any[];
   // Their own priority lists (set by hand on the phone), in their order.
-  const listed = db.prepare(`select project, title, status, kind, priority, priority_at from ideas where status in ('idea', 'building', 'built') and merged_into is null
+  const listed = db.prepare(`select project, title, status, kind, priority, priority_at from ideas where status in ('idea', 'building', 'built') and ${NOT_IN_DONE} and merged_into is null
     and priority is not null order by case priority when 'today' then 0 when 'next' then 1 else 2 end, priority_rank`).all() as any[];
   const inList = (p: string) => listed.filter(n => n.priority === p).map((n, k) => `${k + 1}. ${label(n.project)} · ${n.title}${n.kind === 'plan' ? ' (a plan)' : ''}${n.status !== 'idea' ? ` (${n.status})` : ''}${p === 'today' && n.priority_at && dayOf(Date.parse(n.priority_at)) !== dayOf(Date.now()) ? ` (on the list since ${n.priority_at.slice(0, 10)})` : ''}`);
   const builds = db.prepare(`select id, project, status, substr(prompt, 1, 140) p, updated_at from tasks where status in ('done', 'waiting_approval', 'interrupted') order by updated_at desc limit 15`).all() as any[];

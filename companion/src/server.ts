@@ -21,7 +21,8 @@ import { addToken, notify, pushConfigured, listNotices, removeNotice, clearNotic
 import { startQueued } from './agent.ts';
 import { autoStatus, setAutoSettings, setAutoRun } from './autorun.ts';
 import { recentPrompts, promptProjects, promptsOf } from './prompts.ts';
-import { chatPrefs, setChatPrefs, chatView, deleteChat, keepAsNote, listChats, say, setChatProject, noteSay, askNote, stopReply } from './chat.ts';
+import { chatPrefs, setChatPrefs, chatView, deleteChat, keepAsNote, listChats, say, setChatProject, noteSay, askNote, stopReply, managerSay } from './chat.ts';
+import { managerView } from './manager.ts';
 import { addVoiceMemo, transcribe, geminiKey, speechToText, MAX_AUDIO } from './voice.ts';
 import { forgetFix, learn, learnFromEdit, learnFromMessage, listFixes, spokenNames } from './heard.ts';
 import { startLive, addPcm, endLive } from './voicelive.ts';
@@ -41,6 +42,8 @@ import { addToBatch, batchView, noteAction, startBatch, stopBatch } from './batc
 import { listPlans, scanPlans, mergePlan, dismissPlan, unmergePlan } from './plans.ts';
 import { dueView, answerDue } from './due.ts';
 import { checkSoon, notDone } from './donecheck.ts';
+import { keep, putOff, waitingView, refresh as lookAgain } from './waiting.ts';
+import { apk, have, install, reopenMac, report } from './apps.ts';
 import { openTerminal, listTerminals, closeTerminal, screenText, attachViewer } from './terminal.ts';
 import { readFileSync, createReadStream } from 'node:fs';
 
@@ -168,6 +171,26 @@ export function makeServer(token: string) {
       if (undo && req.method === 'POST') { notDone(undo[1], decodeURIComponent(undo[2])); return send(res, 200, dueView()); }
       const du = url.pathname.match(/^\/api\/due\/(thread|note|activity)\/([^/]{4,90})$/);
       if (du && req.method === 'POST') { const b = await body(req); return send(res, 200, answerDue(du[1], decodeURIComponent(du[2]), String(b.answer ?? ''), b.date)); }
+      // Finished work that needs a step from you (waiting.ts), and DevOS's own apps: what each runs, building, the phone's file.
+      if (req.method === 'GET' && url.pathname === '/api/waiting') return send(res, 200, waitingView());
+      const wt = url.pathname.match(/^\/api\/waiting\/(?:task:([0-9a-f]+)\/keep|(install|task:[0-9a-f]+)\/later)$/);
+      if (wt && req.method === 'POST') {
+        try { return send(res, 200, wt[2] ? putOff(wt[2]) : await keep(wt[1], (await body(req)).install !== false)); }
+        catch (e) { return send(res, 422, { error: (e as Error).message }); }
+      }
+      if (url.pathname.startsWith('/api/apps')) {
+        const what = url.pathname.slice('/api/apps'.length);
+        try {
+          if (req.method === 'GET' && what === '/phone.apk') return sendFile(req, res, apk());
+          if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
+          const b = await body(req);
+          if (what === '/report') { report(b.app, b.build, b.abi); return send(res, 200, { ok: true }); }
+          if (what === '/install') { const apps = install(); void lookAgain(); return send(res, 200, { installing: apps, ...waitingView() }); }
+          if (what === '/have') { have(b.app); return send(res, 200, waitingView()); }
+          if (what === '/reopen-mac') { reopenMac(b.pid); return send(res, 200, { ok: true }); }
+          return send(res, 404, { error: 'not found' });
+        } catch (e) { return send(res, 422, { error: (e as Error).message }); }
+      }
       if (req.method === 'POST' && url.pathname === '/api/plans/scan') { await scanPlans(true); return send(res, 200, listPlans()); }
       const plm = url.pathname.match(/^\/api\/plans\/([0-9a-f]{8})\/(merge|dismiss)$/);
       if (plm && req.method === 'POST') return send(res, 200, plm[2] === 'merge' ? await mergePlan(plm[1], (await body(req)).ids) : dismissPlan(plm[1]));
@@ -200,6 +223,12 @@ export function makeServer(token: string) {
       if (url.pathname === '/api/chat-prefs') {   // how answers are written, and by Claude or Gemini
         if (req.method === 'GET') return send(res, 200, chatPrefs(url.searchParams.get('project')));
         if (req.method === 'POST') return send(res, 200, setChatPrefs(await body(req)));
+      }
+      // The manager (manager.ts): a project's one ongoing conversation, and where everything in the project stands.
+      if (url.pathname === '/api/manager' && req.method === 'GET') return send(res, 200, managerView(String(url.searchParams.get('project') ?? ''), url.searchParams.has('lists')));
+      if (url.pathname === '/api/manager/say' && req.method === 'POST') {
+        const b = await body(req); learnFromMessage(String(b.text ?? ''));
+        return send(res, 200, managerSay(String(b.project ?? ''), String(b.text ?? ''), b.late === true));
       }
       const cm = url.pathname.match(/^\/api\/chats(?:\/([0-9a-f]{8}))?(?:\/(say|voice|keep|project|delete|stop))?$/);
       if (cm) {
@@ -461,6 +490,16 @@ export function makeServer(token: string) {
 function send(res: ServerResponse, status: number, data: unknown) {
   data = receipt(res, status, data);
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(JSON.stringify(data));
+}
+
+/** A file the phone fetches in one go or in parts: after a drop it asks for the rest (Range), so a slow link gets there. */
+function sendFile(req: IncomingMessage, res: ServerResponse, f: { path: string; size: number; sha256: string; build: string }) {
+  const from = Number(String(req.headers.range ?? '').match(/^bytes=(\d+)-$/)?.[1] ?? 0);
+  if (from >= f.size) { res.writeHead(416, { 'content-range': `bytes */${f.size}` }).end(); return; }
+  res.writeHead(from ? 206 : 200, { 'content-type': 'application/vnd.android.package-archive', 'content-length': String(f.size - from), 'accept-ranges': 'bytes',
+    ...(from ? { 'content-range': `bytes ${from}-${f.size - 1}/${f.size}` } : {}), 'x-sha256': f.sha256, 'x-build': f.build });
+  const s = createReadStream(f.path, { start: from });
+  s.on('error', () => res.destroy()); res.on('close', () => s.destroy()); s.pipe(res);
 }
 
 /** A binary upload (a voice memo), capped. */

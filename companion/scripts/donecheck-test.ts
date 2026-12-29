@@ -183,14 +183,24 @@ check('an older part of a session read late leaves it done', row('threads', othe
 read(-24, { match: other, title: 'CSV export of refunds', left: 'The dates are wrong' });
 check('a later one opens it again', row('threads', other).status === 'open' && !row('threads', other).done_why);
 
-// ---- A build that was merged says it without Claude ----
-const built = note('Add gift cards');
+// ---- A thread's merged build says it without Claude; notes and the Done list ----
 const T = new Date().toISOString();
-db.prepare(`insert into tasks (id, project, prompt, status, merged_commit, created_at, updated_at) values ('t1', 'shop', ?, 'merged', ?, ?, ?)`).run(built.text, csv, T, T);
-db.prepare("update ideas set task_id = 't1', status = 'built' where id = ?").run(built.id);
+const merged = (id: string, prompt: string) => db.prepare(`insert into tasks (id, project, prompt, status, merged_commit, created_at, updated_at) values (?, 'shop', ?, 'merged', ?, ?, ?)`).run(id, prompt, csv, T, T);
+const [cards] = read(30, { match: '', title: 'Gift cards', left: 'Add gift cards' });
+merged('t1', 'Pick up this work. What\'s left: Add gift cards');
+db.prepare("update threads set task_id = 't1' where id = ?").run(cards);
 n = runs();
-await dc.checkDone({ only: [`note:${built.id}`], nowMs: t0 + 7 * LATER });
-check('a merged build marks its note done, with no Claude run', runs() === n && row('ideas', built.id).status === 'deployed' && row('ideas', built.id).done_why.startsWith('Its build is merged into main.'), row('ideas', built.id).done_why);
+await dc.checkDone({ only: [`thread:${cards}`], nowMs: t0 + 7 * LATER });
+check('a merged build marks its thread done, with no Claude run', runs() === n && row('threads', cards).status === 'done' && row('threads', cards).done_why.startsWith('Its build is merged into main.'), row('threads', cards).done_why);
+const inList = note('Add a CSV export of the coupons'), brought = note('Add a CSV export of the returns'), reopened = note('Add a CSV export of the carts');
+db.prepare("update ideas set status = 'built' where id in (?, ?)").run(inList.id, brought.id);
+updateIdea(brought.id, { in_done: false });
+merged('t2', reopened.text);
+db.prepare("update ideas set task_id = 't2', status = 'idea' where id = ?").run(reopened.id);
+const looked = dc.candidates().map(c => c.id);
+check('built notes (in Done), ones brought back and ones reopened after their build merged are left alone',
+  ![inList.id, brought.id, reopened.id].some(id => looked.includes(id)) && !due(inList.id) && !!due(brought.id) && !!due(reopened.id));
+check('what DevOS marks done goes to the Done list', (getIdea(named.id) as any).in_done === true);
 
 // ---- Before a reminder or a due push goes out ----
 // (the clock stays ahead: the wait after the failed check is over)

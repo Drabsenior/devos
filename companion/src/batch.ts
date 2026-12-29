@@ -22,6 +22,7 @@ import { CONTINUE, hitLimit, setAutoRun, usedUp } from './autorun.ts';
 import { codeGuard } from './chat.ts';
 import { projectKnowledge } from './context.ts';
 import { estimate } from './estimate.ts';
+import { installing } from './apps.ts';
 import { bypassOn, linkedFolder, projectFolders, repoDir, whyNoTasks } from './folders.ts';
 import { GENERAL, REMINDER, getIdea, hasCode, ideaToTask, notePrompt } from './ideas.ts';
 import { danger, proposeRules } from './memory.ts';
@@ -529,7 +530,7 @@ export function countsText(states: string[]): string {
 
 // ---- Shutting the Mac down after it ----
 
-const clock = (iso: string) => { const t = new Date(iso); return `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`; };
+const clock = (iso: string) => { const t = new Date(iso); return `${t.getHours() % 12 || 12}:${String(t.getMinutes()).padStart(2, '0')} ${t.getHours() < 12 ? 'AM' : 'PM'}`; };
 const some = (n: number, one: string, many: string) => `${n === 1 ? one : `${n} ${many}`} still working`;
 /** The batch that has ended and after which the Mac is to shut down, until it has. */
 const toShutDown = () => db.prepare("select * from batches where status = 'done' and shutdown_state in ('waiting', 'warned', 'sent') order by ended_at desc limit 1").get() as Batch | undefined;
@@ -543,6 +544,7 @@ function otherWork(): string | null {
     return !r || !(lasting(overSince, id, !r.turn_open) > BACKGROUND_MS || lasting(silentSince, id, r.stuck && !r.stopping) > SILENT_MS);
   }).length + waitingTasks();
   if (builds) return some(builds, 'another build is', 'other builds are');
+  if (installing()) return 'DevOS is still building its own app';   // apps.ts: cut off, it would leave the old one
   const replies = (db.prepare(`select count(*) n from chat_messages m where status = 'writing'
     and not exists (select 1 from approvals a where a.chat_id = m.chat_id and a.status = 'pending')`).get() as { n: number }).n;
   if (replies) return some(replies, 'a chat reply is', 'chat replies are');

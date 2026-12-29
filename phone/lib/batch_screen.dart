@@ -8,10 +8,11 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
+import 'clock.dart';
 import 'busy.dart';
-import 'ideas_screen.dart' show NotesScreen, general, projectLabel;
+import 'ideas_screen.dart' show NotesScreen, addedText, general, projectLabel;
 import 'inbox_screen.dart' show showError;
-import 'memo.dart';
+import 'talking.dart';
 import 'note_screen.dart' show showNote;
 import 'project_picker.dart' show pickProject;
 import 'project_screen.dart' show showProject;
@@ -91,12 +92,14 @@ DateTime? _time(Object? iso) => DateTime.tryParse('${iso ?? ''}')?.toLocal();
 String _clock(Object? iso) {
   final t = _time(iso);
   if (t == null) return '';
-  final hm = '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+  final hm = clock(t);
   final now = DateTime.now();
   return t.year == now.year && t.month == now.month && t.day == now.day ? hm : '$hm on ${t.day}/${t.month}';
 }
 
-/// On Home: the batch being prepared or running, and its report for a day after it ended.
+/// On Home: the batch being prepared or running. Once it ended it's gone from there (asked 2026-12-29: "after it ended I don't
+/// think it served any purpose showing up here"): its builds are among the sessions, its report under Batch run in the menu.
+/// Except while the Mac is still to shut down after it, which they may want to stop.
 class BatchCard extends StatelessWidget {
   const BatchCard({super.key, required this.store});
   final Store store;
@@ -104,14 +107,16 @@ class BatchCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final b = store.batch;
-    final ended = _time(b?['ended_at']);
-    if (b == null || (b['status'] == 'done' && (ended == null || DateTime.now().difference(ended) > const Duration(days: 1)))) return const SizedBox.shrink();
+    if (b == null) return const SizedBox.shrink();
+    final off = _off(b), at = _time(off['at']);
+    final goingDown = off['state'] == 'waiting' || (off['state'] == 'warned' && at != null && at.isAfter(DateTime.now()));
+    if (b['status'] == 'done' && !goingDown) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.only(top: 16),
       child: Card(
         margin: EdgeInsets.zero,
         child: ListTile(
-          leading: Icon(b['status'] == 'done' ? Icons.playlist_add_check : Icons.playlist_play, color: Theme.of(context).colorScheme.primary),
+          leading: Icon(b['status'] == 'done' ? Icons.power_settings_new : Icons.playlist_play, color: Theme.of(context).colorScheme.primary),
           title: Text(switch (b['status']) { 'draft' => 'Your next batch', 'running' => 'Your batch is running', _ => 'Your batch has ended' }),
           subtitle: Text(batchLine(b)),
           trailing: const Icon(Icons.chevron_right),
@@ -663,7 +668,8 @@ class _PrepCard extends StatelessWidget {
                           'blocked' => "can't run yet",
                           _ => asks.isEmpty ? 'no questions' : unsent ? 'answers not sent yet' : left == 0 ? 'all answered' : '$left still open',
                         },
-                      ].join(' · '),
+                        addedText(store.ideas[_id]?['created_at'] as String?),
+                      ].where((x) => x.isNotEmpty).join(' · '),
                       style: theme.textTheme.bodySmall?.copyWith(color: state == 'blocked' ? theme.colorScheme.error : null),
                     ),
                   ]),
@@ -765,37 +771,50 @@ class _SaySheet extends StatefulWidget {
 
 class _SaySheetState extends State<_SaySheet> {
   late final _text = widget.store.draftText('say:${widget.question}', original: widget.now)..addListener(() => setState(() {}));
-  late final _rec = MemoRecorder(widget.store);
-  DateTime? _since;
-  Timer? _tick;
+  late final _talk = keepsTalking ? widget.store.talk : Talking(widget.store);
+  String get _key => 'say:${widget.question}';
+  String? _error;
 
-  Future<void> _start() async {
-    if (!await _rec.hasPermission()) throw Exception('DevOS needs the microphone. Allow it in Settings → Apps → DevOS.');
-    await _rec.start();
-    if (!mounted) return _rec.cancel();
-    setState(() => _since = DateTime.now());
-    _tick = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
+  @override
+  void initState() {
+    super.initState();
+    _talk
+      ..attach(_key, _text)
+      ..addListener(_talked);
   }
 
-  Future<void> _stop() async {
-    _tick?.cancel();
-    final store = widget.store, box = _text, path = await _rec.stop();
-    if (mounted) setState(() => _since = null);
-    final said = path == null ? null : await dictate(store, path, box);
-    if (said != null && mounted) throw Exception(said);   // the button shows it
+  void _talked() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _start() async {
+    final m = ScaffoldMessenger.of(context), talk = _talk, key = _key, original = widget.now;
+    setState(() => _error = null);
+    await talk.record(key, label: 'An answer: ${widget.question}', done: (path) async {
+      final r = await talk.intoBox(key, path, original: original);
+      if (mounted) {
+        setState(() => _error = r.error);
+      } else {
+        final say = r.error ?? (r.elsewhere ? 'Your answer is kept: tap the mic on that question to see it.' : null);
+        if (say != null && m.mounted) m.showSnackBar(SnackBar(content: Text(say)));
+      }
+    });
   }
 
   @override
   void dispose() {
-    _tick?.cancel();
-    // Closed while recording: what you said is in the box when you open this question again.
-    _rec.recording ? _stop().whenComplete(_rec.dispose).ignore() : _rec.dispose();
+    _talk
+      ..removeListener(_talked)
+      ..detach(_key, _text);
+    if (!keepsTalking) _talk.stop();   // closed while recording: what you said is in the box when you open it again
     _text.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => Padding(
+  Widget build(BuildContext context) => MicShown(talk: _talk, owner: _key, child: _sheet(context));
+
+  Widget _sheet(BuildContext context) => Padding(
         padding: EdgeInsets.fromLTRB(20, 0, 20, 16 + MediaQuery.viewInsetsOf(context).bottom),
         child: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -809,20 +828,21 @@ class _SaySheetState extends State<_SaySheet> {
               textCapitalization: TextCapitalization.sentences,
               decoration: const InputDecoration(border: OutlineInputBorder(), hintText: 'Write it, or tap the microphone'),
             ),
+            if (_error != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error))),
             const SizedBox(height: 12),
             Row(children: [
               // Expanded: "Recording 0:12, tap to stop" is long at large text sizes.
               Expanded(
                 child: Align(
                   alignment: Alignment.centerLeft,
-                  child: _since != null
-                      ? BusyButton.tonal(icon: Icons.stop, label: Text('Stop (${DateTime.now().difference(_since!).inSeconds} s)'), onPressed: _stop)
+                  child: _talk.recordingFor(_key)
+                      ? BusyButton.tonal(icon: Icons.stop, label: Text('Stop (${_talk.length.inSeconds} s)'), onPressed: () async => _talk.stop())
                       : BusyButton.tonal(icon: Icons.mic_none, label: const Text('Say it'), onPressed: _start),
                 ),
               ),
               const SizedBox(width: 8),
               FilledButton(
-                onPressed: _since != null
+                onPressed: _talk.recordingFor(_key) || _talk.hearing(_key)
                     ? null
                     : () {
                         final t = _text.text.trim();
@@ -881,7 +901,7 @@ class _NoteResult extends StatelessWidget {
               Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text('${note['title']}', style: theme.textTheme.titleMedium),
-                  Text('$label · ${projectLabel(note['project'])}', style: theme.textTheme.bodySmall?.copyWith(color: color)),
+                  Text([label, projectLabel(note['project']), addedText(store.ideas[note['id']]?['created_at'] as String?)].where((x) => x.isNotEmpty).join(' · '), style: theme.textTheme.bodySmall?.copyWith(color: color)),
                 ]),
               ),
               const Icon(Icons.chevron_right),

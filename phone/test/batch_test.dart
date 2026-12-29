@@ -4,6 +4,7 @@ import 'dart:convert';
 
 import 'package:devos_phone/batch_screen.dart';
 import 'package:devos_phone/busy.dart';
+import 'package:devos_phone/clock.dart';
 import 'package:devos_phone/home.dart';
 import 'package:devos_phone/ideas_screen.dart';
 import 'package:devos_phone/kept.dart';
@@ -309,7 +310,7 @@ void main() {
       {'on': on, 'state': state, 'at': state == null || state == 'waiting' ? null : DateTime.now().add(at).toUtc().toIso8601String(), 'why': why};
   Json estimate(String limit, [Json more = const {}]) =>
       {'minutes': 80, 'finish_at': '2026-12-29T23:20:00Z', 'guess': false, 'limit': limit, 'session_pct': null, 'pause_at': null, 'goes_on_at': null, 'left_out': 0, ...more};
-  String hm(String iso) => DateTime.parse(iso).toLocal().toString().substring(11, 16);
+  String hm(String iso) => clock(DateTime.parse(iso).toLocal());
 
   testWidgets('shutting the Mac down after it: off unless chosen, for this batch; what macOS refuses is said', (tester) async {
     final notes = [_note('a', 'ready')];
@@ -373,6 +374,23 @@ void main() {
     expect(find.textContaining('was to shut down at'), findsOneWidget);
     await show(off(false));
     expect(find.byIcon(Icons.power_settings_new), findsNothing);
+  });
+
+  testWidgets('on Home, an ended batch shows only while the Mac is still to shut down after it', (tester) async {
+    final s = _with(null);
+    Future<void> show(Json o) async {
+      s.setBatch({'batch': _batch('done', [_note('a', 'done')], {'shutdown': o}), 'earlier': []});
+      await _open(tester, Scaffold(body: BatchCard(key: UniqueKey(), store: s)));
+    }
+
+    await show(off(true, 'warned'));
+    expect(find.textContaining('the Mac shuts down at'), findsOneWidget);
+    await show(off(true, 'waiting', 'another build is still working'));
+    expect(find.textContaining('shuts down after other work'), findsOneWidget);
+    for (final o in [off(true, 'kept_on'), off(false), off(true, 'warned', null, const Duration(minutes: -1))]) {
+      await show(o);
+      expect(find.byType(Card), findsNothing);
+    }
   });
 
   testWidgets('an earlier report opens at any time, also while the next batch is prepared', (tester) async {

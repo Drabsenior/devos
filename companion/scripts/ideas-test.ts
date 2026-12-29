@@ -79,6 +79,43 @@ check('a code project\'s idea becomes a (queued) task and shows building', built
 emit(task.id, 'task', { ...task, status: 'merged' });
 check('when its task is merged, the idea is built (not deployed)', ideas.getIdea(d.id)!.status === 'built');
 
+// The Done list: a built note leaves the notes lists once merged, stops reminding, and can be brought back.
+const { dueItems } = await import('../src/due.ts');
+const e = ideas.createIdea({ project: 'project-a', text: 'Add a square function', urgency: 'today', due_at: new Date().toISOString().slice(0, 10) });
+const et = ideas.ideaToTask(e.id, true).task;
+emit(et.id, 'task', { ...et, status: 'done', worktree: '/somewhere' });
+check('finished but not merged: it stays on the list', !ideas.getIdea(e.id)!.in_done && ideas.getIdea(e.id)!.status === 'building');
+emit(et.id, 'task', { ...et, status: 'merged' });
+let ei = ideas.getIdea(e.id)!;
+check('merged: in Done, with no next reminder', ei.in_done && ei.status === 'built' && ei.remind_at === null && !ei.due);
+const past = () => db.prepare('update ideas set remind_at = ? where id = ?').run(new Date(Date.now() - 60_000).toISOString(), e.id);
+past();   // as a note built before there was a Done list
+check('a note in Done is never reminded about', !(await ideas.checkReminders()).includes(e.id) && !ideas.getIdea(e.id)!.due);
+check('nor listed as due', !dueItems().some(x => x.id === e.id));
+ei = ideas.updateIdea(e.id, { in_done: false });
+check('brought back: on the list, still built, reminding again later',
+  !ei.in_done && ei.status === 'built' && !!ei.back_at && Date.parse(ei.remind_at!) > Date.now() && dueItems().some(x => x.id === e.id));
+ei = ideas.updateIdea(e.id, { title: 'Square' });
+check('editing it keeps it on the list', !ei.in_done);
+ei = ideas.updateIdea(e.id, { status: 'built' });
+check('tapping the mark it already has keeps it on the list', !ei.in_done);
+ei = ideas.updateIdea(e.id, { in_done: true });
+check('it can be put in Done again', ei.in_done && ei.remind_at === null);
+ideas.updateIdea(e.id, { in_done: false });
+ei = ideas.updateIdea(e.id, { status: 'deployed' });
+check('marked deployed after being brought back: in Done again', ei.in_done && !ei.back_at);
+ei = ideas.updateIdea(e.id, { in_done: false });
+check('a deployed one brought back keeps its mark and doesn\'t remind', !ei.in_done && ei.status === 'deployed' && ei.remind_at === null);
+ideas.updateIdea(e.id, { in_done: true });
+ei = ideas.appendToIdea(e.id, 'it still needs negative numbers', 'week');
+check('new words filed onto a note in Done bring it back', !ei.in_done && /negative numbers/.test(ei.text));
+bad = ''; try { ideas.updateIdea(a.id, { in_done: true }); } catch (x) { bad = (x as Error).message; }
+check('a note that isn\'t built can\'t be put in Done', /only a built note/.test(bad));
+const g = ideas.createIdea({ project: 'project-a', text: 'Add a modulo function', urgency: 'week' });
+const gt = ideas.ideaToTask(g.id, true).task;
+emit(gt.id, 'task', { ...gt, status: 'discarded' });
+check('a discarded build leaves the note on the list', !ideas.getIdea(g.id)!.in_done && ideas.getIdea(g.id)!.status === 'idea');
+
 // The router, on six thoughts (Haiku).
 if (process.env.ROUTER !== '0') {
   const rate = ideas.createIdea({ project: pay, text: 'Add rate limiting to the API', urgency: 'week' });

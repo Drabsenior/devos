@@ -381,7 +381,7 @@ rmSync(`${scratch}/power.no`);
 await batch.setShutdown(view().id, true);
 check('chosen for this batch', off().on === true && off().state === null);
 clearNotices(); batch.startBatch(view().id); await ended();
-check('ended: one notification says how it went and when the Mac shuts down', listNotices().length === 1 && /3 done\. The Mac shuts down at \d\d:\d\d\. Tap to keep it on/.test(bodies()[0]) && off().state === 'warned', bodies());
+check('ended: one notification says how it went and when the Mac shuts down', listNotices().length === 1 && /3 done\. The Mac shuts down at \d{1,2}:\d\d [AP]M\. Tap to keep it on/.test(bodies()[0]) && off().state === 'warned', bodies());
 check('not before the warning is over', power() === '');
 check('then it shuts down, once', await until(() => off().state === 'sent', 5000) && await until(() => power() === 'shutdown', 5000));
 await sleep(1000); check('…and only once', power() === 'shutdown');

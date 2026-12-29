@@ -23,7 +23,7 @@ const find = (name: string, dirs: string[]) => [...(process.env.PATH ?? '').spli
 const SDK = [process.env.ANDROID_HOME, process.env.ANDROID_SDK_ROOT, `${HOME}/Library/Android/sdk`].find(d => d && existsSync(d)) ?? null;
 export const ADB = SDK && existsSync(`${SDK}/platform-tools/adb`) ? `${SDK}/platform-tools/adb` : find('adb', []) ?? 'adb';
 // The companion's PATH (a LaunchAgent) has none of the shell's additions: look where Flutter is usually installed.
-const FLUTTER = () => find('flutter', [`${HOME}/Development/flutter/bin`, `${HOME}/development/flutter/bin`, `${HOME}/flutter/bin`,
+export const FLUTTER = () => find('flutter', [`${HOME}/Development/flutter/bin`, `${HOME}/development/flutter/bin`, `${HOME}/flutter/bin`,
   `${HOME}/fvm/default/bin`, '/opt/homebrew/bin', '/usr/local/bin']);
 
 // ---- The link: the Mac's adb → the phone's wireless debugging, over the tailnet. ----

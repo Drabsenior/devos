@@ -45,6 +45,8 @@ if (!(db.prepare('select * from pragma_table_info(?)').all('chat_messages') as {
 if (!new Set((db.prepare('pragma table_info(chats)').all() as { name: string }[]).map(c => c.name)).has('idea_id')) db.exec('alter table chats add column idea_id text');
 // A conversation about an activity from another system (the ingestor): adding detail, or disagreeing with its assessment.
 if (!new Set((db.prepare('pragma table_info(chats)').all() as { name: string }[]).map(c => c.name)).has('activity_id')) db.exec('alter table chats add column activity_id text');
+// The one ongoing conversation that manages a project (manager.ts).
+if (!new Set((db.prepare('pragma table_info(chats)').all() as { name: string }[]).map(c => c.name)).has('manager')) db.exec('alter table chats add column manager integer');
 const acols = new Set((db.prepare('pragma table_info(approvals)').all() as any[]).map(c => c.name));
 // chat_id: a chat asks, not a task (task_id is then ''). note_id: asked about a note before its batch starts (batch.ts). action: the button of a push or deploy ("Deploy").
 for (const c of ['suggested', 'reason', 'chat_id', 'action', 'note_id']) if (!acols.has(c)) db.exec(`alter table approvals add column ${c} text`);

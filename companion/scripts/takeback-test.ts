@@ -52,6 +52,7 @@ const { setClaudeChoice } = await import('../src/claude.ts');
 const { linkFolder } = await import('../src/folders.ts');
 const { answer } = await import('../src/asks.ts');
 const { say } = await import('../src/chat.ts');
+const { merge } = await import('../src/review.ts');
 await import('../src/plans.ts');
 const { pickForBuild, changeAnswer, takeBack } = await import('../src/takeback.ts');
 const { sessionBuild, startSessions } = await import('../src/session.ts');
@@ -175,6 +176,12 @@ try {
   say('c0000001', 'Something else entirely', null); await written();
   const late = say('c0000001', 'Build it', null, null, false, null, { of: 'm0000001' }); await written();
   check('once something else was said, a pick is just a message', late.messages[0].text === 'Build it' && !(late.messages[0] as any).choice_of);
+
+  // 6. A pick on a build that is already merged (the next-step card offers them): its new copy has a way back too.
+  const f = track(startTask('shop-app', 'WRITE:shipped')); await idle(f.id); await merge(f.id); offer(f.id);
+  await pickForBuild(f.id, 'WRITE:more WAIT'); await until(() => has(f.id, 'more.txt'));
+  await pickForBuild(f.id, 'WRITE:other'); await idle(f.id);
+  check('a pick on a merged build can be changed: the first one\'s work is gone, the merged work stays', has(f.id, 'other.txt') && !has(f.id, 'more.txt') && has(f.id, 'shipped.txt'));
 } finally {
   for (const id of all) try { stop(id); } catch { /* not started */ }
   await until(() => !all.some(id => getTask(id)?.status === 'running'), 10_000);

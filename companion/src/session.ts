@@ -2,7 +2,7 @@
 // one timeline and one box. "Ask" talks (read-only, chat.ts); "Build" goes to the build: it starts one (with the whole
 // conversation and this message), or sends the finished build this message plus what was discussed since its last run.
 // While the build is still working, the message waits and is sent the moment it finishes.
-import { db, getTask } from './db.ts';
+import { db, getTask, type Task } from './db.ts';
 import { emit, subscribe } from './events.ts';
 import { resume, endIdleRun } from './agent.ts';
 import { getActivity, startBuild } from './ingest.ts';
@@ -37,20 +37,11 @@ function followUp(taskId: string, chatId: string | null, text: string) {
     : text);
 }
 
-/** "Build" from the one box. Returns how it went: started, sent, or waiting for the build to finish; and what is needed
- *  to take it back (takeback.ts). */
-export function sessionBuild(kind: string, id: string, text: string): Built {
-  text = text.trim(); if (!text) throw new Error('say what to build');
-  const o = owner(kind, id);
-  const t = o.taskId ? getTask(o.taskId) : undefined;
-  const fresh = (): Built => {
-    if (o.kind === 'activity') startBuild(id, false, text); else ideaToTask(id, false, false, 'leftover', text);
-    return { how: 'started', task_id: owner(kind, id).taskId! };
-  };
-  if (!t || t.status === 'discarded') return fresh();
-  // Merged: the same build goes on, in a fresh copy of the merged code (2026-12-23: "it's still not fixed" after a merge).
+/** Give a build more to do: now when it has finished, otherwise the moment it does. Returns how it went, and what is
+ *  needed to take it back (takeback.ts). */
+export function moreFor(t: Task, chatId: string | null, text: string): Built {
   if (t.status === 'merged') {
-    try { followUp(t.id, o.chatId, text); } catch { return fresh(); }
+    followUp(t.id, chatId, text);
     const at = getTask(t.id)!.base_commit;
     return { how: 'sent', task_id: t.id, point: at ? { head: at, snap: at } : null, event: lastMessage(t.id) };
   }
@@ -63,8 +54,23 @@ export function sessionBuild(kind: string, id: string, text: string): Built {
     return { how: 'queued', task_id: t.id, text };
   }
   const point = checkpoint(t);
-  followUp(t.id, o.chatId, text);
+  followUp(t.id, chatId, text);
   return { how: 'sent', task_id: t.id, point, event: lastMessage(t.id) };
+}
+
+/** "Build" from the one box. Returns how it went: started, sent, or waiting for the build to finish. */
+export function sessionBuild(kind: string, id: string, text: string): Built {
+  text = text.trim(); if (!text) throw new Error('say what to build');
+  const o = owner(kind, id);
+  const t = o.taskId ? getTask(o.taskId) : undefined;
+  const fresh = (): Built => {
+    if (o.kind === 'activity') startBuild(id, false, text); else ideaToTask(id, false, false, 'leftover', text);
+    return { how: 'started', task_id: owner(kind, id).taskId! };
+  };
+  if (!t || t.status === 'discarded') return fresh();
+  // Merged: the same build goes on, in a fresh copy of the merged code (2026-12-23: "it's still not fixed" after a merge).
+  if (t.status === 'merged') { try { return moreFor(t, o.chatId, text); } catch { return fresh(); } }
+  return moreFor(t, o.chatId, text);
 }
 const lastMessage = (id: string) => (db.prepare("select max(id) n from events where task_id = ? and kind = 'resumed'").get(id) as { n: number }).n;
 

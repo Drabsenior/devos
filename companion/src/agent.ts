@@ -154,7 +154,7 @@ export async function continueSession(sessionId: string, message: string): Promi
 const RESUMABLE = ['paused_offline', 'needs_you', 'interrupted', 'failed', 'done', 'waiting_you', 'merged'];
 
 /** Continue a task's own session in its worktree: "continue" after a pause, or a follow-up from the phone. */
-export function resume(taskId: string, message = 'continue', auto = false, mark: Record<string, unknown> = {}): Task {
+export function resume(taskId: string, message = 'continue', auto = false, mark: Record<string, unknown> | ((t: Task) => Record<string, unknown>) = {}): Task {
   let t = getTask(taskId);
   if (!t) throw new Error('unknown task');
   if (!RESUMABLE.includes(t.status)) throw new Error(`task is ${t.status}`);
@@ -170,7 +170,7 @@ export function resume(taskId: string, message = 'continue', auto = false, mark:
   if (!message.trim()) throw new Error('empty message');
   const told = t.took_back ? `${t.took_back}\n\n${message}` : message;
   const task = updateTask(taskId, { status: 'running', took_back: null });
-  emit(taskId, 'resumed', { message, auto, ...mark });
+  emit(taskId, 'resumed', { message, auto, ...(typeof mark === 'function' ? mark(t) : mark) });
   emit(taskId, 'task', task);
   go(task, told, sessionId, !auto);
   return task;

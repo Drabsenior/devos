@@ -10,6 +10,7 @@ import 'inbox_screen.dart' show CaptureBar;
 import 'note_screen.dart' show replyStyle;
 import 'screens.dart' show TaskScreen, statusLabel;
 import 'prompts_screen.dart' show ago;
+import 'kept.dart' show Sent;
 import 'store.dart';
 import 'windows.dart' show OwnWindowButton;
 import 'scroll_down.dart';
@@ -238,7 +239,7 @@ class _LiveSessionScreenState extends State<LiveSessionScreen> {
               hint: 'Continue this session…',
               to: 'session:${widget.id}',
               onText: (t) => widget.store.continueSession(widget.id, t),
-              onVoice: (path) => widget.store.continueSession(widget.id, '', audio: path),
+              onVoice: _voice(widget.store, widget.id),
               onWent: _openTask,
             ),
         ] else
@@ -247,3 +248,6 @@ class _LiveSessionScreenState extends State<LiveSessionScreen> {
     );
   }
 }
+
+/// Holds what it needs itself: a memo can be stopped after its page is gone.
+Sent Function(String path) _voice(Store store, String session) => (path) => store.continueSession(session, '', audio: path);

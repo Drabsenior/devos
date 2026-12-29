@@ -210,7 +210,7 @@ export function startAutorun() {
         setAutoRun(d.id, true, 'reset');
         emit(d.id, 'paused', { reason: 'usage_limit' });
         const at = decideReset().opens_at;
-        const when = at ? new Date(at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : 'it resets';
+        const when = at ? new Date(at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : 'it resets';
         void notify('DevOS', `${d.project}: stopped by your session limit. It continues when the session resets${at ? ` at ${when}` : ''}.`, { task_id: d.id }, d.id).catch(() => {});
       } catch { /* not resumable: leave it for the developer */ }
     }

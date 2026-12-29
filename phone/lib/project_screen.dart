@@ -2,7 +2,7 @@
 // stand. Finished and dropped things are folded away.
 import 'package:flutter/material.dart';
 
-import 'ideas_screen.dart' show NoteTile, noteRank, projectLabel, statusLabels, general, swipeNote;
+import 'ideas_screen.dart' show NoteTile, noteRank, projectLabel, statusLabels, general, swipeNote, inDone, onList, bringBackButton;
 import 'screens.dart' as s show TaskScreen, statusLabel, taskStatusIcon, newTask, ConnectionChip, DontAskSwitch, EnvSwitch;
 import 'activities_screen.dart';
 import 'git_card.dart';
@@ -56,7 +56,10 @@ class ProjectScreen extends StatelessWidget {
                 padding: const EdgeInsets.only(bottom: 8),
                 child: swipeNote(context, store, i, radius: 20, Card(
                   margin: EdgeInsets.zero,
-                  child: Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: NoteTile(store: store, idea: i, swipe: false)),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: NoteTile(store: store, idea: i, swipe: false, trailing: inDone(i) ? bringBackButton(store, i) : null),
+                  ),
                 )),
               );
           Widget folded(String title, List<Widget> children) => children.isEmpty
@@ -66,9 +69,10 @@ class ProjectScreen extends StatelessWidget {
                   child: ExpansionTile(tilePadding: const EdgeInsets.symmetric(horizontal: 4), title: Text('$title · ${children.length}'), children: children),
                 );
 
+          final openNotes = notes.where(onList).toList();
           final openNoteGroups = project == general
-              ? [('Open', notes.where((i) => const {'idea', 'building', 'built'}.contains(i['status'])).toList())]
-              : [for (final st in const ['idea', 'building', 'built']) (statusLabels[st]!, notes.where((i) => i['status'] == st).toList())];
+              ? [('Open', openNotes)]
+              : [for (final st in const ['idea', 'building', 'built', 'deployed']) (statusLabels[st]!, openNotes.where((i) => i['status'] == st).toList())];
 
           return Scaffold(
             appBar: AppBar(title: Text(projectLabel(project)), actions: [s.ConnectionChip(store: store)]),
@@ -121,11 +125,11 @@ class ProjectScreen extends StatelessWidget {
                 ],
               folded('Finished', [for (final t in finished) task(t)]),
               Padding(padding: const EdgeInsets.fromLTRB(4, 24, 4, 0), child: Text('Notes', style: theme.textTheme.titleLarge)),
-              if (notes.every((i) => const {'deployed', 'dropped'}.contains(i['status'])))
+              if (openNotes.isEmpty)
                 Padding(padding: const EdgeInsets.all(8), child: Text('No open notes.', style: theme.textTheme.bodyMedium)),
               for (final (name, list) in openNoteGroups)
                 if (list.isNotEmpty) ...[heading(name, list.length), for (final i in list) note(i)],
-              folded(project == general ? 'Done' : 'Deployed', [for (final i in notes.where((i) => i['status'] == 'deployed')) note(i)]),
+              folded('Done', [for (final i in notes.where((i) => !onList(i) && i['status'] != 'dropped')) note(i)]),
               folded('Dropped', [for (final i in notes.where((i) => i['status'] == 'dropped')) note(i)]),
             ]),
           );

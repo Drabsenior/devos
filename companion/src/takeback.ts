@@ -98,7 +98,7 @@ export const pickForBuild = (id: string, pick: string): Promise<Task> => inTurn(
   const t = getTask(id);
   if (!t) throw new Error('unknown task');
   const first = lastPick(id);
-  if (!first) return resume(id, pick, false, { pick, point: checkpoint(t) });
+  if (!first) return resume(id, pick, false, copy => ({ pick, point: checkpoint(copy) }));   // a merged build gets its copy first
   if (first.pick === pick) return t;   // the same again
   if (t.status === 'merged') throw new Error('What you picked first is already merged: say what to change instead.');
   const undone = putBack(await halt(id), first.point);

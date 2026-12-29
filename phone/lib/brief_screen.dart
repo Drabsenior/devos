@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'inbox_screen.dart' show CaptureBar;
 import 'choices.dart';
 import 'note_screen.dart' show ChatBubble;
+import 'kept.dart' show Sent;
 import 'store.dart';
 import 'threads_screen.dart' show QuestionCard, ThreadRow, ThreadsScreen;
 
@@ -142,7 +143,7 @@ class _BriefScreenState extends State<BriefScreen> {
                 hint: writing ? 'Claude is writing…' : 'Answer, or tell it what you did…',
                 to: 'chat:${widget.chatId}',
                 onText: (t) => store.chatSay(widget.chatId, t),
-                onVoice: (path) => store.chatSay(widget.chatId, '', audio: path),
+                onVoice: _voice(store, widget.chatId),
                 onWent: (_) => _toEnd(),
               ),
             ]),
@@ -150,3 +151,6 @@ class _BriefScreenState extends State<BriefScreen> {
         },
       );
 }
+
+/// Holds what it needs itself: a memo can be stopped after its page is gone.
+Sent Function(String path) _voice(Store store, String chat) => (path) => store.chatSay(chat, '', audio: path);

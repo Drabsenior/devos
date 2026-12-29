@@ -164,7 +164,7 @@ ${m.map(x => `- "${x.title ?? ''}": not ${x.from_project}, but ${x.to_project}`)
 
 function context(text: string, clean: boolean): string {
   const recent = listTasks().filter(t => !['discarded'].includes(t.status)).slice(0, 8);
-  const open = listIdeas().filter(i => i.kind !== 'reminder' && ['idea', 'building', 'built'].includes(i.status)).slice(0, 60);
+  const open = listIdeas().filter(i => i.kind !== 'reminder' && ['idea', 'building', 'built'].includes(i.status) && !i.in_done).slice(0, 60);
   const fromSessions = projectsToPick().filter(p => p.kind === 'sessions');
   return `Known projects:
 ${projectsWithDescriptions().map(p => `- ${p.name} (${p.has_code ? 'code here' : 'ideas only'}): ${p.description}`).join('\n') || '(none)'}
@@ -205,7 +205,7 @@ const kebab = (n: string) => n.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replac
 
 function place(s: Suggestion): Suggestion {
   const projects = listProjects();
-  const dup = s.duplicate_of && listIdeas().find(i => i.id === s.duplicate_of && ['idea', 'building', 'built'].includes(i.status));
+  const dup = s.duplicate_of && listIdeas().find(i => i.id === s.duplicate_of && ['idea', 'building', 'built'].includes(i.status) && !i.in_done);
   const fromSessions = sessionProjects();
   if ((s.decision === 'new_task' || s.decision === 'new_project') && fromSessions.includes(projectName(s.project))) {
     s = { ...s, decision: 'idea', project: projectName(s.project) };   // a project of theirs DevOS can't run tasks in: a note there

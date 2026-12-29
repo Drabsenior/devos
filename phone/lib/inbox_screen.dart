@@ -10,7 +10,7 @@ import 'note_screen.dart' show showNote, NoteScreen;
 import 'busy.dart';
 import 'choices.dart' show confirmTakeBack;
 import 'kept.dart';
-import 'memo.dart';
+import 'talking.dart';
 import 'phone_notes.dart' show WaitingLines, tellSent;
 import 'start_where.dart';
 import 'store.dart';
@@ -57,48 +57,31 @@ class _CaptureBarState extends State<CaptureBar> {
     if (old.to == widget.to && old.store == widget.store) return;
     _text.dispose();   // another conversation in the same place on the screen: its own words
     _text = _box();
+    if (!keepsTalking) _talk.stop();
   }
 
-  late final _rec = MemoRecorder(widget.store);
-  DateTime? _recStart;
-  Timer? _recTick;
+  late final _talk = keepsTalking ? widget.store.talk : Talking(widget.store);
+  String get _key => 'capture:${widget.to}';
 
   Future<void> _record() async {
-    if (!await _rec.hasPermission()) {
-      if (mounted) showError(context, 'DevOS needs the microphone to record memos. Allow it in Settings → Apps → DevOS.');
-      return;
-    }
+    // Taken now: by the time it stops you may be on another page.
+    final save = widget.onVoice ?? widget.store.sendRecording, went = widget.onWent, talk = _talk, key = _key;
+    final m = ScaffoldMessenger.of(context);
     try {
-      await _rec.start();
+      await talk.record(key, label: widget.hint.replaceAll('…', ''), done: (path) async {
+        try {
+          final s = save(path);
+          s.went.then((w) {
+            if (mounted && w.reply != null) went?.call(w.reply!);
+          }).ignore();
+          if (!mounted && m.mounted) m.showSnackBar(const SnackBar(content: Text('Voice memo sent')));
+        } catch (e) {
+          if (m.mounted) m.showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))));
+        }
+      });
     } catch (e) {
       if (mounted) showError(context, e);
-      return;
     }
-    if (!mounted) return _rec.cancel();
-    setState(() => _recStart = DateTime.now());
-    _recTick = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted) return;
-      if (DateTime.now().difference(_recStart!) >= kMaxMemo) {
-        _stop();
-      } else {
-        setState(() {});
-      }
-    });
-  }
-
-  /// Also when the page is closed while recording: only Cancel throws away what you said.
-  Future<void> _stop() async {
-    _recTick?.cancel();
-    final save = widget.onVoice ?? widget.store.sendRecording, went = widget.onWent;
-    final path = await _rec.stop();
-    if (mounted) setState(() => _recStart = null);
-    if (path != null) _send(() => save(path), went);
-  }
-
-  Future<void> _cancel() async {
-    _recTick?.cancel();
-    await _rec.cancel();
-    if (mounted) setState(() => _recStart = null);
   }
 
   void _send(Sent Function() save, void Function(Json)? went) {
@@ -123,15 +106,16 @@ class _CaptureBarState extends State<CaptureBar> {
 
   @override
   void dispose() {
-    _recTick?.cancel();
-    _rec.recording ? _stop().whenComplete(_rec.dispose) : _rec.dispose();
+    if (!keepsTalking) _talk.stop();   // the Mac: left while recording, it's sent as if Stop
     _text.dispose();
     _focus.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => MicShown(talk: _talk, owner: _key, child: ListenableBuilder(listenable: _talk, builder: (context, _) => _bar(context)));
+
+  Widget _bar(BuildContext context) {
     final typing = _typing(context);
     return SafeArea(
       top: false,
@@ -139,20 +123,23 @@ class _CaptureBarState extends State<CaptureBar> {
         padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           WaitingLines(store: widget.store, to: widget.to),
-          _recStart != null
+          _talk.recordingFor(_key)
             ? Row(
                 children: [
                   Icon(Icons.fiber_manual_record, color: Colors.red.shade400),
                   const SizedBox(width: 8),
                   Expanded(
+                    flex: 2,
                     child: Text(
-                      'Recording ${_clock(DateTime.now().difference(_recStart!))}',
+                      'Recording ${_talk.clock}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.titleMedium,
                     ),
                   ),
-                  TextButton(onPressed: _cancel, child: const Text('Cancel')),
+                  TextButton(onPressed: _talk.cancel, child: const Text('Cancel')),
                   const SizedBox(width: 4),
-                  FilledButton.icon(onPressed: _stop, icon: const Icon(Icons.stop), label: const Text('Stop and send')),
+                  Flexible(flex: 3, child: FilledButton.icon(onPressed: _talk.stop, icon: const Icon(Icons.stop), label: const Text('Stop and send', maxLines: 1, overflow: TextOverflow.ellipsis))),
                 ],
               )
             : Row(
@@ -192,20 +179,8 @@ class _CaptureBarState extends State<CaptureBar> {
   }
 }
 
-String _clock(Duration d) => '${d.inMinutes}:${(d.inSeconds % 60).toString().padLeft(2, '0')}';
-
 void showError(BuildContext context, Object e) =>
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))));
-
-String _ago(String iso) {
-  final t = DateTime.tryParse(iso)?.toLocal();
-  if (t == null) return '';
-  final d = DateTime.now().difference(t);
-  if (d.inMinutes < 1) return 'just now';
-  if (d.inHours < 1) return '${d.inMinutes} min ago';
-  if (d.inDays < 1) return '${d.inHours} h ago';
-  return '${t.day}/${t.month}';
-}
 
 /// A note on its way: being transcribed or sorted, just filed, or a request for work that waits for a tap.
 class ThoughtCard extends StatefulWidget {
@@ -343,7 +318,7 @@ class _ThoughtCardState extends State<ThoughtCard> {
               ),
             const SizedBox(height: 2),
             Text(
-              '${item['source'] == 'voice' ? 'spoken' : 'typed'} · ${_ago(item['created_at'] as String)}${item['partial'] == 1 ? ' · only part of it arrived' : ''}'
+              '${item['source'] == 'voice' ? 'spoken' : 'typed'} · ${addedLabel(item['created_at'] as String)}${item['partial'] == 1 ? ' · only part of it arrived' : ''}'
               '${item['transcript'] == null || item['transcript'] == item['text']
                   ? ''
                   : item['clean'] == item['text']

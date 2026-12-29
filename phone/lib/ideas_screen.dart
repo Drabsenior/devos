@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 
+import 'clock.dart';
 import 'batch_screen.dart' show BatchButton, PickBar, pickNote, pickable, stopPicking;
 import 'busy.dart';
 import 'due_screen.dart' show dueDay, daysUntil;
 import 'note_screen.dart' show NoteScreen, showNote;
 import 'project_screen.dart' show showProject;
+import 'prompts_screen.dart' show ago;
 import 'compose.dart' show AddFab;
 import 'inbox_screen.dart' show ThoughtCard, showError;
 import 'screens.dart';
@@ -14,11 +16,51 @@ import 'swipe.dart';
 /// Notes (milestone 6; "ideas" in the code and API): type or talk one at the bottom and keep going. DevOS files it
 /// under a project and guesses how urgent it is (marked "guessed" until you change it). Notes are grouped by project
 /// with where each stands (not built, building, built but not deployed, deployed); reminders come as push notifications.
+/// A built note (merged) or a deployed one leaves these lists for the Done list (asked 2026-12-29: [DoneScreen]).
 const urgencies = ['today', 'week', 'month', 'someday'];
 const urgencyLabels = {'today': 'Today', 'week': 'This week', 'month': 'This month', 'someday': 'Someday'};
 const statuses = ['idea', 'building', 'built', 'deployed', 'dropped'];
 const statusLabels = {'idea': 'Not built', 'building': 'Building', 'built': 'Built, not deployed', 'deployed': 'Deployed', 'dropped': 'Dropped'};
 const openStatuses = ['idea', 'building', 'built'];
+
+/// In the Done list: off the notes lists and not reminding. The Mac says which (ideas.ts).
+bool inDone(Json i) => i['in_done'] == true;
+
+/// On the notes lists: still open, or brought back from Done (which keeps its mark, deployed too).
+bool onList(Json i) => !inDone(i) && (openStatuses.contains(i['status']) || i['back_at'] != null);
+
+/// Back on the notes lists, still marked built; "Undo" puts it in Done again.
+Future<void> bringBack(BuildContext context, Store store, String id) async {
+  final m = ScaffoldMessenger.of(context);
+  Future<void> set(bool done) async {
+    try {
+      await store.updateIdea(id, {'in_done': done});
+    } catch (e) {
+      m.showSnackBar(SnackBar(content: Text('$e'.replaceFirst('Exception: ', ''))));
+      rethrow;
+    }
+  }
+
+  try {
+    await set(false);
+  } catch (_) {
+    return;
+  }
+  m.showSnackBar(SnackBar(
+    content: const Text('Back on your notes'),
+    persist: false,
+    action: SnackBarAction(label: 'Undo', onPressed: () => set(true).catchError((_) {})),
+  ));
+}
+
+/// The button on a note in Done.
+Widget bringBackButton(Store store, Json idea) => Builder(
+  builder: (context) => IconButton(
+    tooltip: 'Bring back',
+    icon: const Icon(Icons.unarchive_outlined),
+    onPressed: () => bringBack(context, store, idea['id'] as String),
+  ),
+);
 
 /// Your own priority lists (set by hand, asked 2026-12-22): Today (do it today), Next (ready, after today), Planning
 /// (still being thought out). A note on none is "Not sorted". Marking one also sets how often it comes back.
@@ -163,18 +205,21 @@ String whenLabel(String? iso) {
   return 'reminds in ${d.inDays} d';
 }
 
-/// When a note was made: the time if today, else "Yesterday", "Monday" or "Dec 12".
-String madeLabel(String? iso) {
+/// How long ago something was added, short (asked 2026-12-29): "just now", "5 min ago", "3 h ago", "2 d ago"; from a
+/// week on, the date ("Dec 12").
+String addedLabel(String? iso) {
   final t = iso == null ? null : DateTime.tryParse(iso)?.toLocal();
   if (t == null) return '';
   final now = DateTime.now();
-  final days = DateTime.utc(now.year, now.month, now.day).difference(DateTime.utc(t.year, t.month, t.day)).inDays;
-  const wd = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+  if (now.difference(t).inDays < 7) return ago(iso);
   const mo = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  if (days <= 0) return '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
-  if (days == 1) return 'Yesterday';
-  if (days < 7) return wd[t.weekday - 1];
   return '${mo[t.month - 1]} ${t.day}${t.year != now.year ? ', ${t.year}' : ''}';
+}
+
+/// [addedLabel] where other dates stand beside it, so it can't be read as one of them: "added 2 d ago".
+String addedText(String? iso) {
+  final a = addedLabel(iso);
+  return a.isEmpty ? '' : 'added $a';
 }
 
 /// A reminder time as a date: "Tue 16 Dec, 09:15".
@@ -183,12 +228,14 @@ String dateLabel(String? iso) {
   if (t == null) return '';
   const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  return '${days[t.weekday - 1]} ${t.day} ${months[t.month - 1]}, ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+  return '${days[t.weekday - 1]} ${t.day} ${months[t.month - 1]}, ${clock(t)}';
 }
 
 class NotesScreen extends StatefulWidget {
-  const NotesScreen({super.key, required this.store});
+  const NotesScreen({super.key, required this.store, this.bottomBar});
   final Store store;
+  /// The phone's tabs, when this is one of them.
+  final Widget? bottomBar;
   @override
   State<NotesScreen> createState() => _NotesScreenState();
 }
@@ -361,7 +408,7 @@ class _NotesScreenState extends State<NotesScreen> {
   /// Today, Next and Planning in your order (drag the handle), plans DevOS thinks belong together, then the rest.
   List<Widget> _lists(BuildContext context, Store store, List<Json> all, Widget Function(String, [int?]) header) {
     final theme = Theme.of(context);
-    final open = all.where((i) => openStatuses.contains(i['status'])).toList();
+    final open = all.where(onList).toList();
     List<Json> inList(String p) =>
         open.where((i) => i['priority'] == p).toList()
           ..sort((a, b) => ((a['priority_rank'] as num?) ?? 1e9).compareTo((b['priority_rank'] as num?) ?? 1e9));
@@ -428,6 +475,17 @@ class _NotesScreenState extends State<NotesScreen> {
     ];
   }
 
+  /// Newest first, under the day they were added.
+  List<Widget> _byDay(List<Json> notes, Widget Function(String, [int?]) header) {
+    String? day;
+    return [
+      for (final i in notes) ...[
+        if (DateTime.tryParse('${i['created_at']}')?.toLocal() case final t? when dayName(t) != day) header(day = dayName(t)),
+        NoteTile(store: widget.store, idea: i, showProject: true, underDay: true),
+      ],
+    ];
+  }
+
   /// One list in your order: drag the handle to move a note up or down.
   Widget _ordered(Store store, String p, List<Json> items) => ReorderableListView(
     shrinkWrap: true,
@@ -469,7 +527,10 @@ class _NotesScreenState extends State<NotesScreen> {
         final theme = Theme.of(context);
         final picking = store.picking != null;   // notes for a batch: only those that can still be built
         if (picking && _tab == 'projects') _tab = 'recent';
-        final all = store.ideas.values.where((i) => !picking || pickable(store, i)).toList();
+        final all = store.ideas.values.where((i) => !inDone(i) && (!picking || pickable(store, i))).toList();
+        // A search or a filter still finds what's in Done, apart from the rest.
+        final doneFound = _filtering && !picking ? _matching(store.ideas.values.where(inDone).toList()) : const <Json>[];
+        final doneCount = store.ideas.values.where(inDone).length;
         final byProject = <String, List<Json>>{};
         for (final i in all) {
           byProject.putIfAbsent(i['project'] as String, () => []).add(i);
@@ -498,6 +559,12 @@ class _NotesScreenState extends State<NotesScreen> {
             title: Text(picking ? 'Pick notes for a batch' : 'Notes'),
             actions: [
               if (!picking) BatchButton(store: store),
+              if (!picking)
+                IconButton(
+                  tooltip: 'Done',
+                  icon: const Icon(Icons.task_alt),
+                  onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DoneScreen(store: store))),
+                ),
               IconButton(
                 tooltip: 'View and filter',
                 icon: Badge(isLabelVisible: _filtering, smallSize: 8, child: const Icon(Icons.tune)),
@@ -507,7 +574,11 @@ class _NotesScreenState extends State<NotesScreen> {
             ],
           ),
           floatingActionButton: picking ? null : AddFab(store: store),
-          bottomNavigationBar: picking ? PickBar(store: store) : null,
+          bottomNavigationBar: picking && widget.bottomBar != null
+              ? Column(mainAxisSize: MainAxisSize.min, children: [PickBar(store: store), widget.bottomBar!])
+              : picking
+              ? PickBar(store: store)
+              : widget.bottomBar,
           body: Column(
             children: [
               Expanded(
@@ -527,12 +598,17 @@ class _NotesScreenState extends State<NotesScreen> {
                             TextButton(onPressed: () => setState(_clearFilters), child: const Text('Clear')),
                           ],
                         ),
-                        for (final i in _matching(all)) NoteTile(store: store, idea: i, showProject: true, showMade: true),
+                        for (final i in _matching(all)) NoteTile(store: store, idea: i, showProject: true),
                         if (_matching(all).isEmpty)
                           Padding(
                             padding: const EdgeInsets.all(24),
                             child: Text('No notes match.', textAlign: TextAlign.center, style: theme.textTheme.bodyMedium),
                           ),
+                        if (doneFound.isNotEmpty) ...[
+                          header('In Done', doneFound.length),
+                          for (final i in doneFound)
+                            NoteTile(store: store, idea: i, showProject: true, trailing: bringBackButton(store, i)),
+                        ],
                       ] else ...[
                         if (!picking)
                           for (final i in onTheWay) ThoughtCard(store: store, item: i),
@@ -542,8 +618,7 @@ class _NotesScreenState extends State<NotesScreen> {
                         ],
                         if (_tab == 'lists') ..._lists(context, store, all, header),
                         if (_tab == 'recent')
-                          for (final i in _matching(all))
-                            if (i['status'] != 'dropped') NoteTile(store: store, idea: i, showProject: true, showMade: true),
+                          ..._byDay(_matching(all).where((i) => i['status'] != 'dropped').toList(), header),
                         if (_tab == 'projects' && due.isNotEmpty) ...[
                           header('Reminders', due.length),
                           for (final i in due) NoteTile(store: store, idea: i, showProject: true),
@@ -556,7 +631,9 @@ class _NotesScreenState extends State<NotesScreen> {
                           Padding(
                             padding: const EdgeInsets.all(24),
                             child: Text(
-                              'No notes yet. Tap + to type one, or tap its microphone and just talk.\n\nDevOS files each note under a project and guesses how urgent it is. You can change both later.',
+                              doneCount > 0 && !picking
+                                  ? 'No open notes. What you had built is under Done, at the top.'
+                                  : 'No notes yet. Tap + to type one, or tap its microphone and just talk.\n\nDevOS files each note under a project and guesses how urgent it is. You can change both later.',
                               style: theme.textTheme.bodyMedium,
                               textAlign: TextAlign.center,
                             ),
@@ -711,18 +788,22 @@ Widget swipeNote(BuildContext context, Store store, Json idea, Widget child, {do
   child: child,
 );
 
+/// One that matters to you now: on your Today or Next list, or that you said is for today. It stands out in Notes.
+bool isImportant(Json i) =>
+    openStatuses.contains(i['status']) && !inDone(i) && (const {'today', 'next'}.contains(i['priority']) || (i['priority'] == null && i['urgency'] == 'today' && i['urgency_by'] != 'ai'));
+
 class NoteTile extends StatelessWidget {
-  const NoteTile({super.key, required this.store, required this.idea, this.showProject = false, this.swipe = true, this.number, this.trailing, this.showMade = false});
+  const NoteTile({super.key, required this.store, required this.idea, this.showProject = false, this.swipe = true, this.number, this.trailing, this.underDay = false});
   final Store store;
   final Json idea;
   final bool showProject;
 
+  /// It's listed under the day it was added: only the time then.
+  final bool underDay;
+
   /// Its place in a priority list (shown instead of the urgency dot).
   final int? number;
   final Widget? trailing;
-
-  /// Say when it was made (in lists ordered newest first).
-  final bool showMade;
 
   /// Swipe left to delete it (off when the row sits in a card that swipes as a whole: see [swipeNote]).
   final bool swipe;
@@ -735,6 +816,17 @@ class NoteTile extends StatelessWidget {
     // Picking notes for a batch, on the Notes page: a tap ticks it.
     final pick = store.picking != null && context.findAncestorWidgetOfExactType<NotesScreen>() != null;
     final id = idea['id'] as String;
+    final gold = theme.brightness == Brightness.dark ? Colors.amber.shade300 : Colors.orange.shade900;
+    final important = isImportant(idea), inNotes = context.findAncestorWidgetOfExactType<NotesScreen>() != null;
+    // One tap away from a list, not only behind a long press.
+    final flag = inNotes && !pick && onList(idea)
+        ? IconButton(
+            tooltip: 'Mark as important',
+            visualDensity: VisualDensity.compact,
+            icon: Icon(important ? Icons.flag : Icons.outlined_flag, size: 20, color: important ? gold : theme.colorScheme.outline),
+            onPressed: () => showPriorityPicker(context, store, idea),
+          )
+        : null;
     final tile = Semantics(
       container: true,
       child: ListTile(
@@ -754,31 +846,53 @@ class NoteTile extends StatelessWidget {
               )
             : CircleAvatar(radius: 6, backgroundColor: urgencyColor(u)),
         minLeadingWidth: 12,
-        title: Text(idea['title'] as String, style: theme.textTheme.bodyLarge),
+        // When it was added, on a line of its own above the title (asked 2026-12-29: it was lost among the rest below).
+        title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Flexible(
+              child: Text(
+                addedLine(idea['created_at'] as String?, underDay: underDay),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelMedium?.copyWith(color: theme.colorScheme.primary, fontWeight: FontWeight.w700),
+              ),
+            ),
+            if (important) ...[
+              const SizedBox(width: 8),
+              Icon(Icons.flag, size: 14, color: gold),
+              const SizedBox(width: 2),
+              Text(
+                idea['priority'] == null ? 'Urgent' : priorityLabels[idea['priority']]!,
+                style: theme.textTheme.labelMedium?.copyWith(color: gold, fontWeight: FontWeight.w700),
+              ),
+            ],
+          ]),
+          const SizedBox(height: 2),
+          Text(idea['title'] as String, style: theme.textTheme.bodyLarge?.copyWith(fontWeight: important ? FontWeight.w600 : null)),
+        ]),
         subtitle: Text(
           [
-            if (showMade) madeLabel(idea['created_at'] as String?),
             if (showProject) projectLabel(idea['project']),
             if (idea['kind'] == 'plan') 'Plan',
-            if (idea['due_at'] != null && openStatuses.contains(status))
+            if (idea['due_at'] != null && openStatuses.contains(status) && !inDone(idea))
               '${daysUntil(idea['due_at'] as String) < 0 ? 'late, ' : ''}due ${dueDay(idea['due_at'] as String?)}${idea['due_sure'] == true ? '' : '?'}',
             if (idea['priority'] != null)
               number != null && idea['priority'] == 'today' && sinceLabel(idea['priority_at'] as String?).isNotEmpty
                   ? sinceLabel(idea['priority_at'] as String?)
-                  : number == null
+                  : number == null && !important   // its flag says it
                   ? priorityLabels[idea['priority']] ?? ''
                   : ''
             else
               '${urgencyLabels[u] ?? 'No urgency'}${guessed(idea, 'urgency')}',
             statusLabel(idea),
-            if (idea['similar_to'] != null && store.ideas.containsKey(idea['similar_to'])) 'like another note',
+            if (store.ideas[idea['similar_to']] case final other? when !inDone(other)) 'like another note',
             if (idea['due'] == true)
               'reminder'
-            else if (openStatuses.contains(status))
+            else if (openStatuses.contains(status) && !inDone(idea))
               idea['remind_by'] == 'you' ? dateLabel(idea['remind_at'] as String?) : whenLabel(idea['remind_at'] as String?),
           ].where((x) => x.isNotEmpty).join(' · '),
         ),
-        onLongPress: openStatuses.contains(status) && !pick ? () => showPriorityPicker(context, store, idea) : null,
+        onLongPress: onList(idea) && !pick ? () => showPriorityPicker(context, store, idea) : null,
         trailing: pick
             ? null
             : trailing ??
@@ -793,12 +907,58 @@ class NoteTile extends StatelessWidget {
                       Text('${idea['replies']}', style: theme.textTheme.bodySmall),
                     ],
                   )
-                : null),
+                : flag),
         onTap: pick ? () => pickNote(store, id) : () => showNote(context, store, id),
       ),
     );
-    return swipe && !pick ? swipeNote(context, store, idea, tile) : tile;
+    final row = important && inNotes
+        ? Container(
+            margin: const EdgeInsets.symmetric(vertical: 4),
+            padding: const EdgeInsets.only(left: 10),
+            decoration: BoxDecoration(
+              color: Colors.amber.withValues(alpha: theme.brightness == Brightness.dark ? 0.14 : 0.2),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: gold.withValues(alpha: 0.6)),
+            ),
+            child: Material(type: MaterialType.transparency, child: tile),
+          )
+        : tile;
+    return swipe && !pick ? swipeNote(context, store, idea, row) : row;
   }
+}
+
+/// The Done list: notes you had built (merged) or marked deployed, newest first. Open one to read it, or bring it back.
+class DoneScreen extends StatelessWidget {
+  const DoneScreen({super.key, required this.store, this.project});
+  final Store store;
+  final String? project;   // only this project's (the desktop's side panel)
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: store,
+    builder: (context, _) {
+      final done = store.ideas.values.where((i) => inDone(i) && (project == null || i['project'] == project)).toList()
+        ..sort((a, b) => '${b['updated_at']}'.compareTo('${a['updated_at']}'));
+      return Scaffold(
+        appBar: AppBar(title: Text(project == null ? 'Done' : 'Done · ${projectLabel(project)}'), actions: [ConnectionChip(store: store)]),
+        body: RefreshIndicator(
+          onRefresh: store.refreshIdeas,
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
+            children: [
+              if (done.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Text('Nothing here yet. A note moves here once what it asked for is built and merged.', textAlign: TextAlign.center),
+                ),
+              for (final i in done)
+                NoteTile(store: store, idea: i, showProject: project == null, trailing: bringBackButton(store, i)),
+            ],
+          ),
+        ),
+      );
+    },
+  );
 }
 
 /// Every project, with or without code here; notes-only projects can be added for anything you work on.
@@ -1003,6 +1163,7 @@ class _PlanMergeCardState extends State<PlanMergeCard> {
                 controlAffinity: ListTileControlAffinity.leading,
                 value: _ticked.contains(n['id']),
                 title: Text('${n['title']}'),
+                subtitle: switch (addedLabel(widget.store.ideas[n['id']]?['created_at'] as String?)) { '' => null, final a => Text(a) },
                 onChanged: _busy ? null : (v) => setState(() => v == true ? _ticked.add(n['id'] as String) : _ticked.remove(n['id'])),
               ),
             if (_busy)

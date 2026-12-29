@@ -6,7 +6,7 @@ import 'batch_screen.dart' show BatchCard, BatchScreen, batchLine, inRunningBatc
 import 'compose.dart';
 import 'reminders_screen.dart';
 import 'ideas_screen.dart'
-    show NotesScreen, NoteTile, ProjectsListScreen, noteRank, projectLabel, swipeNote, priorityIcons, openStatuses;
+    show NotesScreen, NoteTile, ProjectsListScreen, noteRank, projectLabel, swipeNote, priorityIcons, onList;
 import 'note_screen.dart' show showNote;
 import 'phone_notes.dart';
 import 'phone_run_screen.dart';
@@ -101,7 +101,7 @@ class HomeScreen extends StatelessWidget {
     builder: (context, _) {
       final theme = Theme.of(context);
       // Notes you put on your Today list, in your order.
-      final todayNotes = store.ideas.values.where((i) => i['priority'] == 'today' && openStatuses.contains(i['status'])).toList()
+      final todayNotes = store.ideas.values.where((i) => i['priority'] == 'today' && onList(i)).toList()
         ..sort((a, b) => ((a['priority_rank'] as num?) ?? 1e9).compareTo((b['priority_rank'] as num?) ?? 1e9));
       void go(Widget w) =>
           Navigator.push(context, MaterialPageRoute(builder: (_) => w));

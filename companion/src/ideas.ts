@@ -76,6 +76,14 @@ export const URGENCY = ['today', 'week', 'month', 'someday'] as const;
 export const STATUS = ['idea', 'building', 'built', 'deployed', 'dropped'] as const;
 type Urgency = typeof URGENCY[number]; type Status = typeof STATUS[number];
 const OPEN: string[] = ['idea', 'building', 'built'];
+/** The Done list (asked 2026-12-29: built notes "gone" from the list, but still there to see or bring back). A note goes
+ *  there once it's built, which for a build means merged, or is marked deployed; it stays off the notes lists and stops
+ *  reminding. back_at: the developer brought it back (it keeps its mark), until its status next changes. */
+export const inDone = (i: { status: string; kind?: string | null; back_at?: string | null }) =>
+  i.kind !== REMINDER && (i.status === 'built' || i.status === 'deployed') && !i.back_at;
+/** For queries that already take only open statuses: leaves out the built notes in Done. */
+export const NOT_IN_DONE = "not (status = 'built' and back_at is null)";
+if (!icols.has('back_at')) db.exec('alter table ideas add column back_at text');
 export type Idea = { id: string; project: string; title: string; text: string; transcript: string | null; urgency: Urgency | null; kind?: string | null;
   status: Status; inbox_id: string | null; task_id: string | null; remind_at: string | null; reminded_at: string | null;
   reminders: number; touched_at: string | null; created_at: string; updated_at: string;
@@ -84,7 +92,7 @@ export type Idea = { id: string; project: string; title: string; text: string; t
   remind_by: 'you' | null;      // 'you': the next reminder is a date and time the developer picked
   priority: Priority | null; priority_rank: number | null; priority_at: string | null; merged_into: string | null;
   due_at: string | null; due_text: string | null; due_by: string | null; due_ok: string | null; due_set_at: string | null; due_seen: string | null;
-  refs?: string | null; refs_at?: string | null };
+  refs?: string | null; refs_at?: string | null; back_at?: string | null };
 
 // How soon an idea comes back, by urgency: the first reminder, then every so often until it's deployed or dropped.
 const H = 3_600_000, D = 24 * H;
@@ -120,14 +128,17 @@ export function view(i: Idea) {
   const replies = i.chat_id ? (db.prepare("select count(*) n from chat_messages where chat_id = ? and role = 'claude'").get(i.chat_id) as { n: number } | undefined)?.n ?? 0 : 0;
   const from = db.prepare('select id, title, text, created_at from ideas where merged_into = ? order by created_at').all(i.id) as { id: string; title: string; text: string; created_at: string }[];
   let refs: Ref[] | null = null; try { refs = i.refs ? JSON.parse(i.refs) : null; } catch {}
-  return { ...i, refs, build: buildState(i), start_hint: startHint(i), has_code: hasCode(i.project), can_read: hasCode(i.project) || !!linkedFolder(i.project), replies, merged_from: from.length ? from : null,
+  const done = inDone(i);
+  return { ...i, refs, in_done: done, remind_at: done ? null : i.remind_at, build: buildState(i), start_hint: startHint(i), has_code: hasCode(i.project), can_read: hasCode(i.project) || !!linkedFolder(i.project), replies, merged_from: from.length ? from : null,
     due_sure: !!i.due_at && (i.due_by === 'you' || i.due_ok === 'yes'),
-    due: OPEN.includes(i.status) && !!i.reminded_at && (!i.touched_at || i.touched_at <= i.reminded_at) };
+    due: !done && OPEN.includes(i.status) && !!i.reminded_at && (!i.touched_at || i.touched_at <= i.reminded_at) };
 }
 export const listIdeas = () => (db.prepare('select * from ideas where merged_into is null order by created_at desc limit 1000').all() as Idea[]).map(view);
 export const getIdea = (id: string) => { const i = getRow(id); return i ? view(i) : undefined; };
 
 function save(id: string, f: Partial<Idea>, touch = true) {
+  // Brought back from Done lasts until the note's status changes: built again, or marked deployed, it goes there again.
+  if (f.status !== undefined && f.status !== getRow(id)?.status) f = { ...f, back_at: null };
   const k = Object.keys(f);
   db.prepare(`update ideas set ${[...k.map(x => `${x} = ?`), 'updated_at = ?', ...(touch ? ['touched_at = ?'] : [])].join(', ')} where id = ?`)
     .run(...k.map(x => (f as any)[x]), now(), ...(touch ? [now()] : []), id);
@@ -179,11 +190,12 @@ export function appendToIdea(id: string, text: string, urgency: unknown) {
   const u = checkUrgency(urgency);
   const keep = i.urgency && URGENCY.indexOf(i.urgency) <= URGENCY.indexOf(u) ? i.urgency : u;
   const day = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  // New words filed onto a note in Done would be out of sight: it comes back to the list with them.
   return save(id, { text: fits(`${i.text}\n\n(${day}) ${text.trim()}`), urgency: keep, due_seen: null, refs_at: null,
-    remind_at: OPEN.includes(i.status) ? at(nextReminder(keep, Date.now(), true)) : i.remind_at });
+    ...(inDone(i) ? { back_at: now() } : {}), remind_at: OPEN.includes(i.status) ? at(nextReminder(keep, Date.now(), true)) : i.remind_at });
 }
 
-export function updateIdea(id: string, b: { urgency?: unknown; status?: unknown; project?: unknown; title?: unknown; text?: unknown; snooze_days?: unknown; keep_separate?: unknown; remind_at?: unknown; priority?: unknown; due_at?: unknown; kind?: unknown }) {
+export function updateIdea(id: string, b: { urgency?: unknown; status?: unknown; project?: unknown; title?: unknown; text?: unknown; snooze_days?: unknown; keep_separate?: unknown; remind_at?: unknown; priority?: unknown; due_at?: unknown; kind?: unknown; in_done?: unknown }) {
   const i = getRow(id); if (!i) throw new Error('no such note');
   const f: Partial<Idea> = {};
   if (b.priority !== undefined) {
@@ -216,7 +228,12 @@ export function updateIdea(id: string, b: { urgency?: unknown; status?: unknown;
     Object.assign(f, { due_at: d, due_text: d ? (i.due_at === d ? i.due_text : '') : null, due_by: 'you', due_ok: d ? 'yes' : null, due_set_at: now() });
   }
   const status = f.status ?? i.status, urgency = f.urgency ?? i.urgency;
-  if (!OPEN.includes(status)) { f.remind_at = null; f.remind_by = null; }               // deployed or dropped: no more reminders
+  if (b.in_done !== undefined) {   // brought back from Done, or put there again
+    if (status !== 'built' && status !== 'deployed') throw new Error('only a built note goes to Done');
+    f.back_at = b.in_done === false ? now() : null;
+  }
+  const done = inDone({ status, kind: f.kind ?? i.kind, back_at: f.back_at !== undefined ? f.back_at : status === i.status ? i.back_at : null });
+  if (!OPEN.includes(status) || done) { f.remind_at = null; f.remind_by = null; }      // in Done, or dropped: no more reminders
   else if (b.remind_at !== undefined && b.remind_at !== null) {                           // a date and time the developer picked
     const ms = Date.parse(String(b.remind_at));
     if (!Number.isFinite(ms)) throw new Error('not a date');
@@ -225,7 +242,7 @@ export function updateIdea(id: string, b: { urgency?: unknown; status?: unknown;
     f.remind_at = at(ms); f.remind_by = 'you';
   }
   else if (b.snooze_days !== undefined) { f.remind_at = at(outOfQuiet(Date.now() + Math.max(1, Math.min(90, Number(b.snooze_days) || 1)) * D)); f.remind_by = null; }
-  else if (urgency && (f.urgency || !OPEN.includes(i.status) || !i.remind_at)) { f.remind_at = at(nextReminder(urgency, Date.now(), true)); f.remind_by = null; }
+  else if (urgency && (f.urgency || !OPEN.includes(i.status) || !i.remind_at || b.in_done === false)) { f.remind_at = at(nextReminder(urgency, Date.now(), true)); f.remind_by = null; }
   const v = save(id, f);
   if (f.project && f.project !== i.project && f.kind !== REMINDER) moved(i, f.project);
   return v;
@@ -331,7 +348,7 @@ export function notePrompt(id: string): string {
 
 /** Send what has come due as one push, and schedule each idea's next reminder. Returns the ideas that came due. */
 export async function checkReminders(nowMs = Date.now()) {
-  const due = (db.prepare(`select * from ideas where status in ('idea', 'building', 'built') and merged_into is null and remind_at is not null and remind_at <= ?
+  const due = (db.prepare(`select * from ideas where status in ('idea', 'building', 'built') and ${NOT_IN_DONE} and merged_into is null and remind_at is not null and remind_at <= ?
     order by case urgency when 'today' then 0 when 'week' then 1 when 'month' then 2 else 3 end, created_at`).all(at(nowMs)) as Idea[]);
   if (!due.length) return [];
   for (const i of due) save(i.id, { reminded_at: at(nowMs), reminders: i.reminders + 1,
@@ -346,8 +363,8 @@ export async function checkReminders(nowMs = Date.now()) {
 }
 
 export function startIdeas() {
-  // An idea's task merged, or finished in your own folder (nothing to merge): it's built (not deployed yet), and keeps
-  // reminding until it's marked deployed. Set aside (discarded): it's a to-do again.
+  // An idea's task merged, or finished in your own folder (nothing to merge): it's built (not deployed yet) and goes to
+  // Done. Set aside (discarded): it's a to-do again.
   subscribe(e => {
     const d = e.data as any;
     if (e.kind !== 'task') return;

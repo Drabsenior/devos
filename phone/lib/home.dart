@@ -26,7 +26,8 @@ import 'due_screen.dart' show DueCard, DueScreen;
 import 'jobs_screen.dart';
 
 /// The dashboard: status tiles (connection, Mac, session, week, tasks, automatic runs), then only what's due.
-/// The "+" adds a note or a task; everything else is in the menu.
+/// The "+" adds a note or a task; everything else is in the menu. Home until 2026-12-29; since then the app opens on the
+/// manager (manager_screen.dart), and this is "Overview" in its menu.
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key, required this.store});
   final Store store;
@@ -302,7 +303,7 @@ class HomeScreen extends StatelessWidget {
       ];
       return Scaffold(
         appBar: AppBar(
-          title: Text(onMac ? 'Overview' : 'DevOS'),
+          title: const Text('Overview'),
           actions: [
             // On the desktop: Claude usage up here (no tiles), and the companion's state only when it isn't answering.
             if (onMac) ...[
@@ -314,7 +315,7 @@ class HomeScreen extends StatelessWidget {
             ConnectionChip(store: store),
           ],
         ),
-        drawer: onMac ? null : AppMenu(store: store),
+        drawer: onMac || Navigator.of(context).canPop() ? null : AppMenu(store: store),
         floatingActionButton: onMac ? null : AddFab(store: store),
         // Until the first sync after opening, one steady "Syncing" (not empty tiles that fill in one by one).
         body: !store.synced
@@ -851,6 +852,13 @@ class AppMenu extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.fromLTRB(28, 16, 16, 8),
           child: Text('DevOS', style: Theme.of(context).textTheme.titleLarge),
+        ),
+        item(
+          Icons.dashboard_outlined,
+          'Overview',
+          'Your Mac, usage, what needs you, active and today',
+          () => go(HomeScreen(store: store)),
+          badge: store.pending().length + store.openNeeds.length,
         ),
         item(
           Icons.task_alt,

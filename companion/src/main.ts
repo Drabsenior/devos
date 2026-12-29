@@ -2,6 +2,7 @@
 import { startRefs } from './refs.ts';
 import { startIngest } from './ingest.ts';
 import { startSessions } from './session.ts';
+import { startManager } from './manager.ts';
 import { PORT, bindHost, embeddedTailnet, token } from './config.ts';
 import { startTailnet } from './tailnet.ts';
 import { markInterrupted } from './db.ts';
@@ -47,6 +48,7 @@ startDue();       // due and overdue across threads, notes and CRM activities; p
 startRefs();      // what each note refers to: files, memory notes, threads (refs.ts)
 startIngest();
 startSessions();
+startManager();   // says in a project's manager chat when a build it started ends
 startLive();
 startPreview();
 restoreRun();

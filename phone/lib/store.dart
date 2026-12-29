@@ -191,6 +191,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
     seenNotice = prefs.getInt('seen_notice') ?? 0;
+    managerProject = prefs.getString('manager_project');
     try {   // before any box is shown: what was left in it, and what the Mac doesn't have yet
       keeper = Keeper(await home());
     } catch (_) {}   // the boxes then say so, and keep their words
@@ -235,6 +236,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     usage = null;
     batch = null;
     batchEarlier = const [];
+    managers.clear();
+    _managerRead.clear();
     mac = null;
     lastId = 0;
     _seenIds.clear();
@@ -390,6 +393,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       refreshThreads(), refreshPlans(), refreshDue(), refreshLive(), refreshTasks(), refreshActivities(), refreshMac(), refreshClaude(), refreshFlutterProjects(), refreshBatch(),
     ].map((f) => f.catchError((_) {})));
     synced = true;
+    _managerRead.clear();
+    recordsChanged++;
     notifyListeners();
   }
 
@@ -492,6 +497,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     }
     final data = e['data'];
     final taskId = e['task_id'] as String?;
+    if (const {'task', 'idea', 'idea_removed', 'threads', 'activity', 'batch'}.contains(e['kind'])) recordsChanged++;
     switch (e['kind']) {
       case 'usage':
         usage = data as Json;
@@ -916,6 +922,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       'note' => named('Message about', ideas[id]?['title'], 'a note'),
       'activity' => named('Message about', activities[id]?['title'], 'an activity'),
       'chat' => named('Message in', chats[id]?['title'], 'a chat'),
+      'manager' => id == 'general' ? 'To the manager' : 'To the manager of $id',
       'new-chat' => id.isEmpty ? 'New chat' : 'New chat in $id',
       'task' => named('Message to', tasks[id]?['prompt'], 'a task'),
       'new-task' => id.isEmpty ? 'New task' : 'New task in $id',
@@ -1682,6 +1689,53 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Sent chatSay(String? id, String text, {String? project, String? audio}) =>
       _keep(id == null ? 'new-chat' : 'chat:$id', id == null ? '/api/chats' : '/api/chats/$id/say', {'text': text, 'project': ?project}, text: text, audio: audio,
           where: id == null && project != null ? whereOf('new-chat:$project') : null);
+
+  // ---- The manager (manager_screen.dart): one ongoing chat per project, and where everything in the project stands. ----
+  /// The project whose manager is open, kept for next time.
+  String? managerProject;
+  /// What the Mac last said of each: {has_code, sections: [{key, label, count, items}]}, by project.
+  final Map<String, Json> managers = {};
+  /// Goes up whenever something that shows in those lists may have changed.
+  int recordsChanged = 0;
+
+  String? managerChat(String project) => chats.values.where((c) => c['manager'] == 1 && c['project'] == project).firstOrNull?['id'] as String?;
+
+  void pickManager(String project) {
+    if (project == managerProject) return;
+    managerProject = project;
+    notifyListeners();
+    SharedPreferences.getInstance().then((p) => p.setString('manager_project', project)).ignore();
+  }
+
+  final _managerRead = <String>{};   // whose conversation is here: its new messages arrive by themselves from then on
+
+  /// The lists, and the conversation when it isn't here yet.
+  Future<void> refreshManager(String project) async {
+    final lists = _managerRead.contains(project) ? '&lists=1' : '';
+    final r = await http.get(Uri.parse('${pairing!.base}/api/manager?project=${Uri.encodeQueryComponent(project)}$lists'), headers: _headers).timeout(const Duration(seconds: 20));
+    final j = jsonDecode(r.body) as Json;
+    if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
+    showManager(j);
+  }
+
+  void showManager(Json j) {
+    managers['${j['project']}'] = {'has_code': j['has_code'], 'sections': j['sections']};
+    final id = (j['chat'] as Json?)?['id'];
+    if (j['messages'] is List) _managerRead.add('${j['project']}');
+    if (id != null && j['messages'] is List) {
+      final writing = {for (final m in chatMessages[id] ?? const <Json>[]) if (m['status'] == 'writing') m['id']: m};
+      chatMessages['$id'] = [];
+      _applyChat(j);
+      // What a reply being written had so far: the Mac has its words only once it's done.
+      for (final m in chatMessages['$id']!) {
+        if (m['status'] == 'writing' && writing[m['id']] != null) m.addAll({'text': writing[m['id']]!['text'], 'doing': writing[m['id']]!['doing']});
+      }
+    }
+    notifyListeners();
+  }
+
+  Sent managerSay(String project, String text, {String? audio}) =>
+      _keep('manager:$project', '/api/manager/say', {'project': project, 'text': text}, text: text, audio: audio);
 
   /// A recording turned into words on the Mac (Whisper), for a spoken task to check before it starts.
   Future<String> transcribe(String path) async {

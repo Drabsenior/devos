@@ -109,7 +109,7 @@ if (process.env.PHASE === 'server') {
     await start(); await tap(/^Add$/); const box = await waitFor(/^words not sent yet/, 5000).catch(() => null); shot('5-draft');
     check('words not sent are in the box again after the app was closed', !!box);
     await home(); shot('6-home-after');
-    const card = await waitFor(/^Notes on this phone/); check('opened with the Mac off, it says how many things wait', card.text === 'Notes on this phone (5)', card.text);
+    const card = await waitFor(/still on your phone$/); check('opened with the Mac off, it says how many things wait', /^5 things you sent/.test(card.text), card.text);
     tapAt(card); await sleep(1200); shot('7-notes-on-this-phone');
     t = await whole(); shot('8-notes-on-this-phone-end');
     check('typed ones are there with their words', t.includes('typed note with the mac off') && t.includes('chat message with the mac off'));

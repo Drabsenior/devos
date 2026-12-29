@@ -82,8 +82,9 @@ async function toHome() {
   adb('shell', 'am', 'start', '-n', 'dev.devos.devos_phone/.MainActivity'); await sleep(800);
   for (let i = 0; i < 6 && !onHome(); i++) { rawBack(); await sleep(700); }
   await waitFor(/^Open navigation menu$/, 10_000);
-  for (let k = 0; k < 6 && !texts().some(t => /^(Connection|Mac)\n/.test(t)); k++) { adb('shell', 'input', 'swipe', '540', '500', '540', '1900', '250'); await sleep(700); }   // back to the top
 }
+/** The page with the tiles, Needs you, Active and Today: behind Home (the manager, ADR 0034) since 2026-12-29. */
+async function toOverview() { await menu('Overview'); await waitFor(/^(Connection|Mac)\n/, 10_000); }
 /** Scroll down until something shows (a section below the fold). */
 async function scrollTo(re: RegExp, swipes = 6) {   // down first, then back up
   if (keyboardUp()) { back(); await sleep(500); }
@@ -114,7 +115,7 @@ try {
   await step('app open on Home, connected', async () => { await toHome(); await waitFor(/^live$/, 20_000); });
   const ONLY = process.env.ONLY;   // ONLY=leave or ONLY=inbox runs just that part
   if (!ONLY) {
-  await step('Mac line shows power state', async () => { await waitFor(/On (power|battery)/); shot('1-task-list'); });
+  await step('Mac line shows power state', async () => { await toOverview(); await waitFor(/On (power|battery)/); shot('1-task-list'); });
 
   await step('start a task from the phone', () => newTask('Create a file PHONE_TEST.md containing the word ok. Then reply done.'));
   await step('approval card appears; Allow', async () => { await waitFor(/The agent wants to/, 60_000); shot('2-approval'); await tap(/^Allow$/); });
@@ -223,8 +224,8 @@ try {
   }
 
   if (ONLY === 'usage') {   // the usage line and screen; one usage check (no model call)
-  await toHome();
-  await step('Home shows the session and week tiles', async () => { await waitFor(/^Session\n\d+%/, 20_000); await waitFor(/^Week\n\d+%/); shot('16-usage-tiles'); });
+  await toOverview();
+  await step('the Overview shows the session and week tiles', async () => { await waitFor(/^Session\n\d+%/, 20_000); await waitFor(/^Week\n\d+%/); shot('16-usage-tiles'); });
   await step('the usage screen shows both windows with reset times', async () => {
     await tap(/^Session\n/); await waitFor(/5-hour window/, 15_000); await waitFor(/This week/);
     await waitFor(/resets /); await waitFor(/as of \d\d:\d\d/); shot('17-usage-screen');
@@ -271,7 +272,7 @@ try {
       await tap(/^Add$/); await sleep(900); await tap(/^Record$/); await waitFor(/^Recording \d/, 10_000); shot('14-recording'); await sleep(4000);
       await tap(/^Stop and send$/);
       await waitFor(/Saved on your phone/, 60_000);
-      await toHome(); await scrollTo(/voice note not sent yet/, 4); shot('14b-not-sent');
+      await toOverview(); await scrollTo(/voice note not sent yet/, 4); shot('14b-not-sent');
     } finally {
       execFileSync('launchctl', ['bootstrap', `gui/${uid}`, plist]);   // the companion is back; the phone sends the memo by itself
     }
@@ -367,8 +368,8 @@ try {
   const { readFileSync } = await import('node:fs'); const { PORT, bindHost } = await import('../src/config.ts');
   const TOKEN = readFileSync(new URL('../data/token', import.meta.url), 'utf8').trim();
   const api = async (path: string) => (await fetchRetry(`http://${bindHost()}:${PORT}${path}`, { headers: { authorization: `Bearer ${TOKEN}` } })).json() as any;
-  await toHome();
-  await step('Home is status tiles and what is due', async () => {
+  await toOverview();
+  await step('the Overview is status tiles and what is due', async () => {
     for (const re of [/^Connection\n(Live|Offline|Connecting)/, /^Mac\n/, /^Session\n/, /^Week\n/, /^Tasks\n/, /^Automatic runs\n/]) await waitFor(re, 10_000);
     await scrollTo(/^Due$|^Nothing due right now\.$/);
     shot('40-home');
@@ -383,10 +384,10 @@ try {
     await tap(/^live$/); await waitFor(/^Connected to your Mac$/, 5_000); shot('41-connection'); await tap(/^Close$/);
   });
   await step('the Mac is one line; tapping it shows details and Away mode', async () => {
-    await tap(/^Mac\n/); await waitFor(/^Your Mac$/, 5_000); await waitFor(/^Away mode/); back(); await sleep(600);
+    await toOverview(); await tap(/^Mac\n/); await waitFor(/^Your Mac$/, 5_000); await waitFor(/^Away mode/); back(); await sleep(600);
   });
   await step('the menu lists every place', async () => {
-    await tap(/^Open navigation menu$/); await sleep(600);
+    await toHome(); await tap(/^Open navigation menu$/); await sleep(600);
     for (const re of [/^Tasks\n/, /^Notes\n/, /^Claude prompts\n/, /^Claude usage\n/, /^Automatic runs\n/, /^Your Mac\n/, /^Terminals\n/, /^Projects\n/]) await waitFor(re, 5_000);
     shot('42-menu'); back(); await sleep(600);
   });
@@ -483,7 +484,7 @@ try {
   await toHome();
   }
 
-  if (ONLY === 'active') {   // Home's long lists (Needs you, Active): three items, Show more opens the rest, Show less folds them. No model calls.
+  if (ONLY === 'active') {   // the Overview's long lists (Needs you, Active): three items, Show more opens the rest, Show less folds them. No model calls.
   const { readFileSync } = await import('node:fs'); const { PORT, bindHost } = await import('../src/config.ts');
   const TOKEN = readFileSync(new URL('../data/token', import.meta.url), 'utf8').trim();
   const notes = ((await (await fetchRetry(`http://${bindHost()}:${PORT}/api/ideas`, { headers: { authorization: `Bearer ${TOKEN}` } })).json() as any).ideas as any[]).filter(i => i.due === true).map(i => i.title as string);
@@ -515,6 +516,7 @@ try {
       if (!l.header || l.rows.length !== 3 || !/^Show more/.test(l.button?.text ?? '')) throw new Error(`after Show less: ${l.rows.length} rows, ${l.button?.text}`);
     });
   }
+  await toOverview();
   if (notes.length > 3) await folds('Needs you', /^Needs you$/, /reminder$/, notes); else say(`only ${notes.length} reminders: nothing to fold`);
   // Active may be short today: then all of it shows, with no button. Its end is the Today header.
   let short = false;
@@ -552,7 +554,7 @@ try {
       for (let i = 0; ; i++) { if ((await api('/api/tasks')).approvals.some((a: any) => a.task_id === id && a.tool === 'AskUserQuestion')) break; if (i > 45) throw new Error('no question came'); await sleep(1000); }
     });
     await step('its page opens with the first question in view', async () => {
-      if (!onHome()) await toHome(); tapAt(await scrollTo(/^preview-demo needs your permission/, 4)); await sleep(800); await waitFor(/^Claude asks\b(?!:)/); await waitFor(/Where should the switch live/); shot('60-question');
+      await toOverview(); tapAt(await scrollTo(/^preview-demo needs your permission/, 4)); await sleep(800); await waitFor(/^Claude asks\b(?!:)/); await waitFor(/Where should the switch live/); shot('60-question');
       if (texts().some(t => /^Needs your permission\n/.test(t))) throw new Error('the banner covers the page that shows the question');
     });
     const said = ['In the side menu under Settings and also on the first screen', 'Whatever the phone itself is set to'];
@@ -648,12 +650,12 @@ if (process.env.RETURN) {   // back to the chat the developer was in, whatever h
       const all = (await (await fetchRetry(`http://${bindHost()}:${PORT}/api/tasks`, { headers: { authorization: `Bearer ${TOKEN}` } })).json() as any).tasks as any[];
       const task = all.find(t => t.id === process.env.RETURN); if (!task) throw new Error(`no task ${process.env.RETURN}`);
       const re = new RegExp('^' + task.prompt.slice(0, 40).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-      const here = onHome() ? screen().find(n => re.test(n.text) && n.y > 300 && n.y < 1900) : undefined;   // often still in view
-      if (!here) await toHome();
+      const here = texts().some(t => /^Overview$/.test(t)) ? screen().find(n => re.test(n.text) && n.y > 300 && n.y < 1900) : undefined;   // often still in view
+      if (!here) await toOverview();
       const onHomePage = ['waiting_approval', 'running', 'paused_offline', 'queued'].includes(task.status);   // a finished one isn't in Active: straight to its project's page
       if (!here) try { if (!onHomePage) throw 0; await scrollTo(re, 8); } catch { await menu('Tasks'); await tap(new RegExp(`^${task.project}\\n`)); await scrollTo(re, 8); }   // not among Active's first rows: its project's page has it
       await tap(re); await sleep(1500);
-      if (onHome()) throw new Error('still on Home');
+      if (onHome() || texts().some(t => /^Overview$/.test(t))) throw new Error('still on the Overview');
       await waitFor(re, 10_000);
       const down = screen().find(n => /^To the bottom$/.test(n.text)); if (down) { tapAt(down); await sleep(900); }   // the newest message, not the start
       shot('99-returned');

@@ -72,7 +72,6 @@ async function toHome() {
   adb('shell', 'am', 'start', '-n', 'dev.devos.devos_phone/.MainActivity'); await sleep(800);
   for (let i = 0; i < 6 && !onHome(); i++) { rawBack(); await sleep(700); }
   await waitFor(/^Open navigation menu$/, 10_000);
-  for (let k = 0; k < 6 && !texts().some(t => /^Connection\n/.test(t)); k++) { adb('shell', 'input', 'swipe', '540', '500', '540', '1900', '250'); await sleep(700); }   // back to the top
 }
 /** Scroll down until something shows (a section below the fold). */
 async function scrollTo(re: RegExp, swipes = 6) {   // down first, then back up

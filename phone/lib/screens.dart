@@ -81,7 +81,7 @@ class ConnectionChip extends StatelessWidget {
   const ConnectionChip({super.key, required this.store, this.home = true});
   final Store store;
 
-  /// Off on Notes (asked 2026-12-24): Back is enough there.
+  /// Off on Notes (asked 2026-12-24): Back is enough there. And on Home itself.
   final bool home;
 
   @override
@@ -106,7 +106,7 @@ class ConnectionChip extends StatelessWidget {
   }
 }
 
-/// Straight back to the dashboard, however many pages deep (Back alone can go round in circles: note → task → note).
+/// Straight back to Home, however many pages deep (Back alone can go round in circles: note → task → note).
 class HomeButton extends StatelessWidget {
   const HomeButton({super.key});
 

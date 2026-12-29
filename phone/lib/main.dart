@@ -2,7 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 
 import 'desktop_shell.dart';
-import 'home.dart';
+import 'manager_screen.dart';
 import 'notices.dart';
 import 'push.dart';
 import 'screens.dart';
@@ -45,7 +45,7 @@ class DevOSApp extends StatelessWidget {
         builder: (context, _) {
           if (!store.loaded) return const Scaffold(body: Center(child: CircularProgressIndicator()));
           if (windowKey != null && store.pairing != null) return windowPage(store, windowKey!);
-          return store.pairing == null ? PairScreen(store: store) : onMac ? DesktopShell(store: store) : HomeScreen(store: store);
+          return store.pairing == null ? PairScreen(store: store) : onMac ? DesktopShell(store: store) : ManagerScreen(store: store, home: true);
         },
       ),
     );

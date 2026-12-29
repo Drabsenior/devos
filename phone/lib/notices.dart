@@ -10,6 +10,7 @@ import 'activities_screen.dart';
 import 'batch_screen.dart' show BatchScreen;
 import 'busy.dart';
 import 'ideas_screen.dart';
+import 'manager_screen.dart';
 import 'note_screen.dart' show NoteScreen;
 import 'screens.dart';
 import 'store.dart';
@@ -21,9 +22,13 @@ import 'due_screen.dart' show DueScreen;
 import 'reminders_screen.dart';
 import 'windows.dart';
 
-/// Where a notification leads: its task, Notes, the morning brief, Threads, usage, or nowhere (Home).
+/// Where a notification leads: its task, Notes, a project's manager, the morning brief, Threads, usage, or nowhere (Home).
 void openNotice(NavigatorState nav, Store store, Json data) {
   if (store.pairing == null) return;
+  if (data['screen'] == 'manager' && data['project'] is String) {
+    store.pickManager(data['project'] as String);
+    if (!onMac) return nav.popUntil((r) => r.isFirst);   // the manager is Home
+  }
   final Widget? page = switch (data['screen']) {
     'ideas' => NotesScreen(store: store),
     'brief' => data['chat_id'] is String ? BriefScreen(store: store, chatId: data['chat_id'] as String) : ThreadsScreen(store: store),
@@ -32,6 +37,7 @@ void openNotice(NavigatorState nav, Store store, Json data) {
     'reminders' => RemindersScreen(store: store),
     'usage' => UsageScreen(store: store),
     'batch' => BatchScreen(store: store),
+    'manager' => ManagerScreen(store: store),
     'activities' => ActivitiesScreen(store: store, project: data['project'] as String?, show: data['show'] as String? ?? 'open'),
     'activity' => data['activity_id'] is String ? ActivityScreen(store: store, id: data['activity_id'] as String) : null,
     _ => data['task_id'] is String
@@ -206,6 +212,7 @@ void openAsker(NavigatorState nav, Store store, Json a) => openNotice(nav, store
       'chat_id': ?a['chat_id'],
       'idea_id': ?a['idea_id'],
       if (a['activity_id'] != null) ...{'screen': 'activity', 'activity_id': a['activity_id']},
+      if (a['manager'] == true) ...{'screen': 'manager', 'project': a['project']},
     });
 
 /// The newest notification, popping up at the top over whatever page is open for a few seconds. Tap to open it,

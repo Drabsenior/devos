@@ -21,12 +21,74 @@ const _aac = RecordConfig(encoder: AudioEncoder.aacLc, sampleRate: 16000, numCha
 /// Every box's memos stop here.
 const kMaxMemo = Duration(minutes: 5);
 
+/// Shown when the phone had no room for all of a recording.
+const kCutShort = "Your phone is full: the end of what you said couldn't be saved. The rest is kept.";
+
+/// A recording on its way to the disk, piece by piece. What there's no room for waits in memory and is tried again with
+/// every next piece and at the end.
+class MemoFile {
+  MemoFile(File f) : this.on(f.openSync(mode: FileMode.write), wav: f.path.endsWith('.wav'));
+  /// [wav]: raw sound, which needs a header; its length goes in at the end.
+  MemoFile.on(this._out, {required this.wav}) {
+    if (wav) _out.writeFromSync(wavHeader(0));
+  }
+  final RandomAccessFile _out;
+  final bool wav;
+  final _late = BytesBuilder();
+  bool _closed = false;
+
+  void add(Uint8List d) {
+    if (_closed) return;
+    _late.add(d);
+    _write();
+  }
+
+  bool _write() {
+    if (_late.isEmpty) return true;
+    final at = _out.positionSync();
+    try {
+      _out.writeFromSync(_late.toBytes());
+      _late.clear();
+      return true;
+    } catch (_) {
+      try {   // not half of it: all of it goes again
+        _out
+          ..setPositionSync(at)
+          ..truncateSync(at);
+      } catch (_) {}
+      return false;
+    }
+  }
+
+  /// Finished: playable, and on the disk. False: its end didn't fit.
+  bool finish() {
+    if (_closed) return true;
+    final whole = _write();
+    _closed = true;
+    try {
+      if (wav) {
+        final n = _out.lengthSync() - 44;
+        _out
+          ..setPositionSync(0)
+          ..writeFromSync(wavHeader(n));
+      }
+      _out.flushSync();
+    } catch (_) {}   // a wrong length is put right on the next start (repairWav)
+    try {
+      _out.closeSync();
+    } catch (_) {}
+    return whole;
+  }
+}
+
 class MemoRecorder {
   MemoRecorder(this.store);
   final Store store;
   final _rec = AudioRecorder();
   File? _file;
-  RandomAccessFile? _out;
+  MemoFile? _out;
+  /// The last recording's end is missing: the phone was full.
+  bool cut = false;
   StreamSubscription<Uint8List>? _sub;
   Completer<void>? _ended;
 
@@ -37,8 +99,7 @@ class MemoRecorder {
     final pcm = !Platform.isAndroid;   // the Mac's own app has no size to save
     final f = _file = File('${store.keeper.recordings.path}/${newCid()}.${pcm ? 'wav' : 'aac'}');
     try {
-      final out = _out = f.openSync(mode: FileMode.write);
-      if (pcm) out.writeFromSync(wavHeader(0));
+      final out = _out = MemoFile(f);
       final stream = await _rec.startStream(pcm ? kPcm : _aac);
       final ended = _ended = Completer<void>();
       // Straight to the file: a piece that has arrived is in it before the next one comes.
@@ -46,13 +107,11 @@ class MemoRecorder {
       _sub = stream.listen((d) {
         final sound = first && !pcm ? withoutSetup(d) : d;
         first = false;
-        try {
-          _out?.writeFromSync(sound);
-        } catch (_) {}   // the phone is full: what's written so far is kept
+        out.add(sound);
       }, onDone: ended.complete, onError: (_) {}, cancelOnError: false);
     } catch (_) {
       _file = null;
-      _out?.closeSync();
+      _out?.finish();
       _out = null;
       if (f.existsSync()) f.deleteSync();   // nothing was recorded
       rethrow;
@@ -69,19 +128,8 @@ class MemoRecorder {
       await _ended?.future.timeout(const Duration(seconds: 2), onTimeout: () {});   // its last moments
     } catch (_) {}   // whatever the microphone says, what was written is kept
     await _sub?.cancel();
-    final out = _out;
+    cut = _out?.finish() == false;
     _out = null;
-    if (out != null) {
-      if (f.path.endsWith('.wav')) {
-        final n = out.lengthSync() - 44;
-        out.setPositionSync(0);
-        out.writeFromSync(wavHeader(n));
-      }
-      try {
-        out.flushSync();   // on the disk, not only on its way there
-      } catch (_) {}
-      out.closeSync();
-    }
     if (tooShort(f)) {
       f.deleteSync();
       return null;
@@ -109,17 +157,17 @@ Uint8List withoutSetup(Uint8List d) {
 /// Under a quarter of a second: there's nothing in it (the Mac calls it empty too).
 bool tooShort(File f) => f.lengthSync() < (f.path.endsWith('.wav') ? 44 + 8000 : 1000);
 
-/// What you said into a box, as words in it, to check and send. The recording goes only once the words are kept with the box
-/// (also when it was closed meanwhile). No words now (the Mac is off, it heard nothing): it becomes a voice note, and this
-/// returns what to tell you.
-Future<String?> dictate(Store store, String path, DraftText box) async {
+/// What you said into a box, as words in it, to check and send (also when it was closed meanwhile). The recording stays with
+/// the box, then with what you send from it, until the Mac has the words (asked 2026-12-29). No words now (the Mac is off, it
+/// heard nothing): it becomes a voice note, and this returns what to tell you. [cut]: its end is missing (MemoRecorder.cut).
+Future<String?> dictate(Store store, String path, DraftText box, {bool cut = false}) async {
   try {
     box.add(await store.transcribe(path));
-    File(path).deleteSync();
-    return null;
+    box.heard(path);
+    return cut ? kCutShort : null;
   } catch (e) {
     store.sendRecording(path);
-    return "Couldn't turn it into text now (${busyError(e)}). It's kept as a voice note instead${store.live ? '' : ', on your phone until your Mac answers'}.";
+    return "${cut ? '$kCutShort ' : ''}Couldn't turn it into text now (${busyError(e)}). It's kept as a voice note instead${store.live ? '' : ', on your phone until your Mac answers'}.";
   }
 }
 

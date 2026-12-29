@@ -54,6 +54,7 @@ class _CaptureBarState extends State<CaptureBar> {
   void didUpdateWidget(CaptureBar old) {
     super.didUpdateWidget(old);
     if (old.to == widget.to && old.store == widget.store) return;
+    if (_rec.recording) _stop(old);   // what you were saying goes where you were saying it
     _text.dispose();   // another conversation in the same place on the screen: its own words
     _text = _box();
   }
@@ -86,11 +87,13 @@ class _CaptureBarState extends State<CaptureBar> {
   }
 
   /// Also when the page is closed while recording: only Cancel throws away what you said.
-  Future<void> _stop() async {
+  /// [of]: the conversation it was for, when this shows another one by now.
+  Future<void> _stop([CaptureBar? of]) async {
     _recTick?.cancel();
-    final save = widget.onVoice ?? widget.store.sendRecording, went = widget.onWent;
+    final bar = of ?? widget, save = bar.onVoice ?? bar.store.sendRecording, went = of == null ? bar.onWent : null;
     final path = await _rec.stop();
     if (mounted) setState(() => _recStart = null);
+    if (mounted && _rec.cut) showError(context, kCutShort);
     if (path != null) _send(() => save(path), went);
   }
 
@@ -151,7 +154,7 @@ class _CaptureBarState extends State<CaptureBar> {
                   ),
                   TextButton(onPressed: _cancel, child: const Text('Cancel')),
                   const SizedBox(width: 4),
-                  FilledButton.icon(onPressed: _stop, icon: const Icon(Icons.stop), label: const Text('Stop and send')),
+                  FilledButton.icon(onPressed: () => _stop(), icon: const Icon(Icons.stop), label: const Text('Stop and send')),
                 ],
               )
             : Row(

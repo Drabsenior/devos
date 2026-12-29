@@ -599,7 +599,7 @@ class _PrepCard extends StatelessWidget {
         if (said == null) continue;
         final labels = {for (final o in ((q['options'] as List?) ?? const [])) '${o['label']}'};
         final picked = labels.contains(said) ? [said] : q['multiSelect'] == true ? said.split(', ') : const <String>[];
-        store.setBatchDraft(_id, text, picked.isNotEmpty && picked.every(labels.contains) ? {'picked': picked, 'text': ''} : {'picked': <String>[], 'text': said});
+        store.setBatchDraft(_id, text, picked.isNotEmpty && picked.every(labels.contains) ? {'picked': picked, 'text': ''} : {'picked': <String>[], 'text': said, 'sent': true});
       }
     }
     await store.batchNote(_id, 'ask');
@@ -653,7 +653,7 @@ class _SaySheetState extends State<_SaySheet> {
     _tick?.cancel();
     final store = widget.store, box = _text, path = await _rec.stop();
     if (mounted) setState(() => _since = null);
-    final said = path == null ? null : await dictate(store, path, box);
+    final said = path == null ? null : await dictate(store, path, box, cut: _rec.cut);
     if (said != null && mounted) throw Exception(said);   // the button shows it
   }
 

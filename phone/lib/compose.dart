@@ -6,7 +6,7 @@ import 'package:flutter/services.dart';
 import 'busy.dart';
 import 'ideas_screen.dart' show projectLabel;
 import 'kept.dart';
-import 'memo.dart' show kMaxMemo;
+import 'memo.dart' show kCutShort, kMaxMemo;
 import 'screens.dart' show TaskScreen, WhereChoice;
 import 'note_screen.dart';
 import 'start_where.dart';
@@ -136,9 +136,12 @@ class _ComposeState extends State<_Compose> {
         corrected.then((_) => store.releaseThought(id)).ignore();
       }
       if (waits != null && !offlineDone) {   // the phone's words not yet saved: they're kept with the memo
-        if (text.isNotEmpty && store.waiting().contains(waits)) store.setPhoneText(waits, text, edited: edited);
-        words?.done();
-        _letGo(store, waits);
+        try {
+          if (text.isNotEmpty && store.waiting().contains(waits)) store.setPhoneText(waits, text, edited: edited);
+          words?.done();
+        } finally {   // also when the words couldn't be saved (a full phone): the recording still goes
+          _letGo(store, waits);
+        }
       }
     }).ignore();
     _words?.dispose();
@@ -193,6 +196,7 @@ class _ComposeState extends State<_Compose> {
     try {
       if (cancel) return await live.cancel();
       final r = await live.stop();
+      if (live.cut && r.kept != null) m?.showSnackBar(const SnackBar(content: Text(kCutShort)));
       if (!mounted) {
         if (r.id != null) await store.releaseThought(r.id!);   // nobody is here to say what it is: filed like any other
         if (r.kept != null) sayKept(m, nav, store, r.kept!.refused ? r.kept!.error : null);

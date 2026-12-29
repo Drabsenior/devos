@@ -26,7 +26,9 @@ class LiveMemo {
   String? id;
   late final String cid;
   late final File _file;
-  RandomAccessFile? _out;
+  MemoFile? _out;
+  /// The end is missing from this phone's own recording: it was full.
+  bool cut = false;
   StreamSubscription<Uint8List>? _sub;
   final _pending = BytesBuilder(copy: false);
   final List<Uint8List> _queue = [];   // pieces not yet confirmed by the Mac, from _sent on
@@ -40,19 +42,17 @@ class LiveMemo {
   Future<void> start() async {
     cid = newCid();
     _file = File('${store.keeper.recordings.path}/$cid.wav');
-    _out = _file.openSync(mode: FileMode.write)..writeFromSync(wavHeader(0));   // the length goes in at the end
+    final out = _out = MemoFile(_file);
     final Stream<Uint8List> stream;
     try {
       stream = await _rec.startStream(kPcm);
     } catch (_) {
-      _out!.closeSync();
+      out.finish();
       _file.deleteSync();   // nothing was recorded
       rethrow;
     }
     _sub = stream.listen((d) {
-      try {
-        _out?.writeFromSync(d);
-      } catch (_) {}   // the phone is full: it still goes to the Mac as you talk
+      out.add(d);
       _pending.add(d);
       if (_pending.length >= _piece) _cut();
     });
@@ -126,15 +126,8 @@ class LiveMemo {
       await _sub?.cancel();
     } catch (_) {}   // whatever the microphone says, what was written is kept
     if (_pending.length > 0) _cut();
-    final out = _out;
+    if (_out?.finish() == false) cut = true;
     _out = null;
-    if (out == null) return;
-    final n = out.lengthSync() - 44;
-    out
-      ..setPositionSync(0)
-      ..writeFromSync(wavHeader(n))
-      ..flushSync()
-      ..closeSync();
   }
 
   /// Stop and hand the memo over: the Mac's inbox item when it has all of it, or what waits on this phone.

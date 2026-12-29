@@ -114,7 +114,7 @@ if (process.env.PHASE === 'server') {
     t = await whole(); shot('8-notes-on-this-phone-end');
     check('typed ones are there with their words', t.includes('typed note with the mac off') && t.includes('chat message with the mac off'));
     check('each says it waits, with Send now', /goes to your Mac when it answers/.test(t) && /Send now/.test(t));
-    check('and the words never sent', /Typed, not sent/.test(t) && t.includes('words not sent yet'));
+    check('and the words never sent', /Not sent/.test(t) && t.includes('words not sent yet'));
     check('the cut-off recording is there', /cut off when DevOS was closed/.test(t));
 
     await on(); const back0 = Date.now(); say('the Mac is back');

@@ -312,6 +312,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _tick() {
+    keeper.settle();
     if (pairing == null) return;
     final stale = !_open || _age > _staleAfter;
     if (stale && _open) lostSince ??= _lastMsg;
@@ -345,6 +346,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) keeper.settle(now: true);   // the phone may close the app from here on
     if (state == AppLifecycleState.resumed && (!_open || _age > const Duration(seconds: 6))) {
       _failures = 0;   // back in the app: try now, not after the backoff
       _connect();
@@ -935,10 +937,10 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Save it on this phone, then send it. When this returns it's saved; it throws when it couldn't be (a full phone), and
   /// then the box it came from keeps it. [audio]: a recording to go with it; without [text], its words are made first.
-  Sent _keep(String to, String path, Json body, {String text = '', String textKey = 'text', String? where, String? audio, bool upload = false}) {
+  Sent _keep(String to, String path, Json body, {String text = '', String textKey = 'text', String? where, String? audio, bool upload = false, bool edited = false}) {
     final k = Kept(
       cid: audio == null ? newCid() : File(audio).uri.pathSegments.last.split('.').first, at: DateTime.now(), to: to, where: where ?? whereOf(to), path: path,
-      body: body, text: text, textKey: textKey, audio: audio == null ? null : keeper.placeOf(audio), upload: upload,
+      body: body, text: text, textKey: textKey, audio: audio == null ? null : keeper.placeOf(audio), upload: upload, edited: edited,
     );
     keeper.add(k);
     return Sent(k, _send(k));
@@ -1007,7 +1009,9 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       if (audio != null && !k.upload && k.text.isEmpty) {   // its words first; saved, so they're made once
         k.text = await transcribe(audio.path);
         k.body = {...k.body, k.textKey: k.text};
-        keeper.save(k);
+        try {
+          keeper.save(k);
+        } catch (_) {}   // a full phone: they go now, or are made again
       }
       // "late": what it says was said earlier, so a "yes" doesn't approve something that came up since.
       final uri = Uri.parse('${p.base}${late ? k.path.replaceFirst('&hold=1', '') : k.path}${late && k.upload ? '&late=1' : ''}');
@@ -1072,15 +1076,21 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   /// What the Mac wouldn't take where it was meant to go (a deleted chat, a task that's over): as a new note instead.
   Sent sendAsNote(Kept k) {
     final audio = keeper.audioOf(k);
-    final n = audio == null ? addThought(k.text) : sendRecording(audio.path);
-    audio == null ? keeper.remove(k) : keeper.items.remove(k);   // a recording keeps its id: the new entry is in place of the old
+    final n = audio == null ? addThought(k.text) : sendRecording(audio.path, text: k.text, edited: k.edited);
+    if (audio != null) {
+      keeper.items.remove(k);   // a recording keeps its id: the new entry is in place of the old
+    } else if (keeper.give(k.heard, n.kept)) {
+      k.heard.clear();
+      keeper.remove(k);
+    }
     notifyListeners();
     return n;
   }
 
   /// A finished recording: a voice note, or a message in a note's chat. `hold`: the sheet it came from asks what to do with it.
-  Sent sendRecording(String path, {String? toNote, bool code = false, bool hold = false}) => _keep(toNote == null ? 'notes' : 'note:$toNote',
-      voicePath(path, toNote: toNote, code: code, hold: hold), const {}, where: toNote == null ? 'Voice note' : null, audio: path, upload: true);
+  /// [text]: words made of it here before, [edited] when you corrected them.
+  Sent sendRecording(String path, {String? toNote, bool code = false, bool hold = false, String text = '', bool edited = false}) => _keep(toNote == null ? 'notes' : 'note:$toNote',
+      voicePath(path, toNote: toNote, code: code, hold: hold), const {}, where: toNote == null ? 'Voice note' : null, audio: path, upload: true, text: text, edited: edited);
 
   /// A recording from before this app kept track of them (Keeper.found): its words, to see what it is, or to a voice note.
   Future<String> wordsOf(File f) => live ? transcribe(f.path) : OfflineSpeech.transcribe(f.path);
@@ -1088,6 +1098,21 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     final to = f.renameSync('${keeper.recordings.path}/${f.uri.pathSegments.last}');
     keeper.found.remove(f);
     return sendRecording(to.path);
+  }
+
+  /// What was said into a box, as voice notes (its words were wrong, or are gone).
+  void sendSaid(Draft d) {
+    for (final p in d.audio) {
+      sendRecording('${keeper.home!.path}/$p');
+    }
+    keeper.letGo(d.key);
+    notifyListeners();
+  }
+
+  void deleteUnreadable(File f) {
+    f.deleteSync();
+    keeper.unreadable.remove(f);
+    notifyListeners();
   }
 
   void deleteFound(File f) {
@@ -1195,7 +1220,13 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       for (final n in batchNotes(batch)) for (final a in batchAsks(n)) for (final q in askedIn(a)) _draftKey('${n['id']}', '${q['question']}'),
     };
     final had = batchDrafts.length;
-    batchDrafts.removeWhere((k, _) => !open.contains(k));
+    batchDrafts.removeWhere((k, d) {
+      if (open.contains(k)) return false;
+      // Your own words that never went stay on this phone, under "Not sent".
+      final words = '${d['text'] ?? ''}', to = 'ask:${k.replaceFirst('/', '-')}';
+      if (d['sent'] != true && words.trim().isNotEmpty) keeper.setDraft(to, words, whereOf(to));
+      return true;
+    });
     if (batchDrafts.length != had) _saveBatchDrafts();
     notifyListeners();
   }
@@ -1227,6 +1258,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
         await answer('${a['id']}', 'allow', answers: answers);
         for (final q in answers.keys) {
           setBatchDraft(id, q, null);
+          keeper.dropAudio('say:$q');   // the Mac has the words
         }
       }
     }
@@ -1803,8 +1835,13 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Sent taskSay(String taskId, String message) => _keep('task:$taskId', '/api/tasks/$taskId/resume', {'message': message}, text: message);
   /// Your answers to Claude's questions, in words or picked. (Allow, Deny and Deploy are never kept to go later: those go
   /// now, through [answer], or not at all.)
-  Sent sayAnswers(String approvalId, Map<String, String> answers) =>
-      _keep('ask:$approvalId', '/api/approvals/$approvalId', {'decision': 'allow', 'answers': answers}, text: answers.values.join('\n'));
+  Sent sayAnswers(String approvalId, Map<String, String> answers) {
+    final s = _keep('ask:$approvalId', '/api/approvals/$approvalId', {'decision': 'allow', 'answers': answers}, text: answers.values.join('\n'));
+    for (final q in answers.keys) {
+      keeper.handOver('say:$q', s.kept);   // said in the microphone sheet of that question
+    }
+    return s;
+  }
   Future<void> keepWaiting(String taskId) => _post('/api/tasks/$taskId/keep-waiting');
 
   /// `answers`: for Claude's questions (AskUserQuestion), question text → the chosen label(s) or your own words.
@@ -1813,7 +1850,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
         .post(Uri.parse('${pairing!.base}/api/approvals/$approvalId'), headers: _headers,
             body: jsonEncode({'decision': decision, 'answers': ?answers}))
         .timeout(const Duration(seconds: 20));
-    if (r.statusCode != 200) throw Exception((jsonDecode(r.body) as Json)['error'] ?? 'HTTP ${r.statusCode}');
+    final j = jsonDecode(r.body) as Json;   // someone else's page isn't the Mac's yes
+    if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
   }
 }
 

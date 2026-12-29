@@ -2,7 +2,9 @@
 // they reached the Mac, only then remove"). On this phone, in small files of their own:
 // - what you sent ([Kept]): written before the box it came from is cleared and before any network is tried, and removed
 //   only when the Mac has answered that it has it. Until then it's sent again by itself, and shown in "Notes on this phone";
-// - recordings: written as you talk (memo.dart). One that was cut off (the app was closed) is found here on the next start;
+// - recordings: written as you talk (memo.dart). One that was cut off (the app was closed) is found here on the next start.
+//   One said into a box belongs to that box once its words are in it, then to what you send from there: it goes when the
+//   Mac has those words, not before (2026-12-29);
 // - what you typed and didn't send ([Keeper.draft]): written as you type, so closing the box, leaving the page or the app
 //   being closed doesn't lose it.
 import 'dart:convert';
@@ -15,7 +17,7 @@ import 'memo.dart' show repairWav, tooShort;
 
 /// One thing you sent, until the Mac has it.
 class Kept {
-  Kept({required this.cid, required this.at, required this.to, required this.where, required this.path, this.body = const {}, this.text = '', this.textKey = 'text', this.audio, this.upload = false, this.edited = false});
+  Kept({required this.cid, required this.at, required this.to, required this.where, required this.path, this.body = const {}, this.text = '', this.textKey = 'text', this.audio, this.upload = false, this.edited = false, List<String>? heard}) : heard = heard ?? [];
 
   Kept.fromJson(Map<String, dynamic> j)
       : cid = j['cid'] as String,
@@ -27,6 +29,7 @@ class Kept {
         text = j['text'] as String,
         textKey = j['text_key'] as String,
         audio = j['audio'] as String?,
+        heard = [...?(j['heard'] as List?)?.cast<String>()],
         upload = j['upload'] == true,
         edited = j['edited'] == true,
         error = j['error'] as String?,
@@ -49,6 +52,8 @@ class Kept {
   final String textKey;
   /// A recording, in [Keeper.home]; kept as long as this is.
   final String? audio;
+  /// Recordings some of [text] was said in, in [Keeper.home]: also kept as long as this is, in case the words are wrong.
+  final List<String> heard;
   /// The recording itself is what goes (a voice note, or one for a note's chat), with the words made here if there are any.
   final bool upload;
   /// Those words were corrected by you: the Mac uses them as they are.
@@ -65,7 +70,7 @@ class Kept {
   bool sending = false, editing = false;
 
   Map<String, dynamic> toJson() => {
-        'cid': cid, 'at': at.toIso8601String(), 'to': to, 'where': where, 'path': path, 'body': body, 'text': text, 'text_key': textKey, 'audio': audio,
+        'cid': cid, 'at': at.toIso8601String(), 'to': to, 'where': where, 'path': path, 'body': body, 'text': text, 'text_key': textKey, 'audio': audio, 'heard': heard,
         'upload': upload, 'edited': edited, 'error': error, 'refused': refused, 'folder_busy': folderBusy, 'tries': tries, 'done': done,
       };
 }
@@ -87,9 +92,12 @@ class Sent {
 
 /// Words left in a box: which one, and since when.
 class Draft {
-  Draft(this.key, this.where, this.text, this.at);
+  Draft(this.key, this.where, this.text, this.at, {this.audio = const []});
   final String key, where, text;
   final DateTime at;
+  /// Recordings said into this box whose words the Mac doesn't have yet, in [Keeper.home]. Also when the words were erased
+  /// or went on to another box: only what you send from here, or you, takes them away.
+  final List<String> audio;
 }
 
 /// A file is there whole or not at all: written beside, then put in its place. [sure]: on the disk when this returns, so a
@@ -126,7 +134,9 @@ class Keeper {
     // sent by themselves: most would arrive a second time.
     if (!_dir('kept').existsSync()) {
       for (final f in _files('voice-recording').where(_isSound)) {
-        f.renameSync('${(_dir('voice-found')..createSync(recursive: true)).path}/${_name(f)}');
+        try {
+          f.renameSync('${(_dir('voice-found')..createSync(recursive: true)).path}/${_name(f)}');
+        } catch (_) {}   // one that can't be moved must not hide everything else
       }
     }
     for (final d in ['kept', 'drafts', 'voice-recording']) {
@@ -137,20 +147,30 @@ class Keeper {
         final k = Kept.fromJson(jsonDecode(f.readAsStringSync()) as Map<String, dynamic>);
         items.add(k);
         if (k.done) remove(k);
-      } catch (_) {}   // unreadable: left where it is
+      } catch (_) {
+        unreadable.add(f);
+      }
     }
     for (final f in _files('drafts').where((f) => f.path.endsWith('.json'))) {
       try {
         final j = jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
-        _drafts[j['key'] as String] = Draft(j['key'] as String, j['where'] as String, j['text'] as String, DateTime.parse(j['at'] as String));
-      } catch (_) {}
+        final audio = [...?(j['audio'] as List?)?.cast<String>()].where((p) => File('${home!.path}/$p').existsSync()).toList();
+        _drafts[j['key'] as String] = Draft(j['key'] as String, j['where'] as String, j['text'] as String, DateTime.parse(j['at'] as String), audio: audio);
+      } catch (_) {
+        unreadable.add(f);
+      }
     }
-    final known = {for (final k in items) k.audio};
+    unreadable.addAll([..._files('kept'), ..._files('drafts')].where((f) => f.path.endsWith('.damaged')));
+    unreadable.removeWhere((f) => f.lengthSync() == 0);   // nothing is in it
+    final known = {for (final k in items) ...[k.audio, ...k.heard], for (final d in _drafts.values) ...d.audio};
     for (final dir in ['voice-outbox', 'voice-recording']) {
       for (final f in _files(dir).where((f) => _isSound(f) && !known.contains('$dir/${_name(f)}'))) {
         try {
           final k = dir == 'voice-outbox' ? _fromOutbox(f) : _cutOff(f);
           if (k == null) continue;
+          final entry = File('${_dir('kept').path}/${k.cid}.json');   // damaged: its words aren't written over
+          final i = unreadable.indexWhere((f) => f.path == entry.path);
+          if (i >= 0) unreadable[i] = entry.renameSync('${entry.path}.damaged');
           items.add(k);
           save(k);
         } catch (_) {}   // the recording itself is still there for the next start
@@ -168,6 +188,8 @@ class Keeper {
   final items = <Kept>[];
   /// Recordings this app left behind before it kept track of them, newest first.
   final found = <File>[];
+  /// Entries this app couldn't read back (a damaged file): shown as they are, so their words can still be copied out.
+  final unreadable = <File>[];
   File? audioOf(Kept k) => k.audio == null ? null : File('${home!.path}/${k.audio}');
   /// How a file of this app is written down: by its place in [home].
   String placeOf(String path) => path.startsWith('${home!.path}/') ? path.substring(home!.path.length + 1) : path;
@@ -194,9 +216,14 @@ class Keeper {
     return Kept(cid: cid, at: cidTime(cid) ?? f.statSync().modified, to: 'notes', where: 'Voice note, cut off when DevOS was closed', path: voicePath(f.path), audio: 'voice-recording/${_name(f)}', upload: true);
   }
 
-  /// Throws when it can't be written (a full phone): the box it came from then keeps it.
+  /// Throws when it can't be written (a full phone): the box it came from then keeps it. A recording is on the disk by
+  /// itself: it goes all the same (that makes room), and one that doesn't get through is found on the next start.
   void add(Kept k) {
-    save(k);
+    try {
+      save(k);
+    } catch (_) {
+      if (home == null || !k.upload) rethrow;
+    }
     items.add(k);
   }
 
@@ -214,40 +241,120 @@ class Keeper {
   void remove(Kept k) {
     items.remove(k);
     final audio = audioOf(k), entry = File('${_dir('kept').path}/${k.cid}.json');
+    final files = [
+      if (audio != null) ...[audio, File('${audio.parent.path}/${k.cid}.txt'), File('${audio.parent.path}/${k.cid}.edited')],
+      for (final p in k.heard) File('${home!.path}/$p'),
+    ];
     try {
-      if (audio != null) {
+      if (files.isNotEmpty) {
         k.done = true;
-        writeWhole(entry, jsonEncode(k.toJson()));
-        for (final f in [audio, File('${audio.parent.path}/${k.cid}.txt'), File('${audio.parent.path}/${k.cid}.edited')]) {
-          if (f.existsSync()) f.deleteSync();
+        try {
+          writeWhole(entry, jsonEncode(k.toJson()), sure: true);
+        } catch (_) {   // no room even for that: without its entry, what's left is at worst sent again
+          if (entry.existsSync()) entry.deleteSync();
         }
+        files.forEach(_delete);
       }
-      entry.deleteSync();
+      _delete(entry);
     } catch (_) {}   // sent again after a restart, and taken once
+  }
+
+  void _delete(File f) {
+    if (f.existsSync()) f.deleteSync();
+  }
+
+  /// [places], recordings, belong to [k] from now on: they go when it does. False when that couldn't be written down;
+  /// they then stay with what they belonged to.
+  bool give(List<String> places, Kept k) {
+    final had = k.heard.length;
+    k.heard.addAll(places);
+    try {
+      if (places.isNotEmpty) save(k);
+      return true;
+    } catch (_) {
+      k.heard.length = had;
+      return false;
+    }
   }
 
   // ---- What you typed and didn't send ----
   final _drafts = <String, Draft>{};
+  final _unsure = <String>{};   // written, but perhaps not on the disk yet
   /// Newest first.
-  List<Draft> get drafts => _drafts.values.where((d) => d.text.trim().isNotEmpty).toList()..sort((a, b) => b.at.compareTo(a.at));
-  String? draft(String key) => _drafts[key]?.text;
+  List<Draft> get drafts => _drafts.values.where((d) => d.text.trim().isNotEmpty || d.audio.isNotEmpty).toList()..sort((a, b) => b.at.compareTo(a.at));
+  /// The words in it; null when there are none.
+  String? draft(String key) => (_drafts[key]?.text ?? '').isEmpty ? null : _drafts[key]!.text;
 
   void setDraft(String key, String text, String where) {
-    if (text == (_drafts[key]?.text ?? '')) return;
-    final d = Draft(key, where, text, DateTime.now());
-    text.isEmpty ? _drafts.remove(key) : _drafts[key] = d;
+    final had = _drafts[key];
+    if (text == (had?.text ?? '')) return;
+    _put(Draft(key, where, text, DateTime.now(), audio: had?.audio ?? const []));
+  }
+
+  /// The words of the recording at [path] are in this box now. It stays until the Mac has them.
+  void heardInto(String key, String path, String where) {
+    final had = _drafts[key];
+    _put(Draft(key, where, had?.text ?? '', DateTime.now(), audio: [...?had?.audio, placeOf(path)]), sure: true);
+  }
+
+  /// What was said into this box is in [k], which you just sent.
+  void handOver(String key, Kept k) {
+    final d = _drafts[key];
+    if (d != null && d.audio.isNotEmpty && give(d.audio, k)) _put(Draft(key, d.where, d.text, d.at), sure: true);
+  }
+
+  /// This box's recordings are something of their own now.
+  void letGo(String key) {
+    final d = _drafts[key];
+    if (d != null) _put(Draft(key, d.where, d.text, d.at), sure: true);
+  }
+
+  /// This box's recordings are of no more use: the Mac has their words, or you deleted them.
+  void dropAudio(String key) {
+    final d = _drafts[key];
+    if (d == null || d.audio.isEmpty) return;
+    _put(Draft(key, d.where, d.text, d.at), sure: true);
+    for (final p in d.audio) {
+      try {
+        _delete(File('${home!.path}/$p'));
+      } catch (_) {}
+    }
+  }
+
+  /// Your word that both can go: the words and what was said.
+  void deleteDraft(Draft d) {
+    dropAudio(d.key);
+    setDraft(d.key, '', d.where);
+  }
+
+  /// What you typed is written with every letter, but the phone may put it on its disk later: make sure of it once you
+  /// pause, or [now] (the app goes to the background), so a phone that dies doesn't take it along.
+  void settle({bool now = false}) {
+    for (final key in _unsure.toList()) {
+      final d = _drafts[key];
+      if (d == null) {
+        _unsure.remove(key);
+      } else if (now || DateTime.now().difference(d.at) > const Duration(seconds: 1)) {
+        _put(d, sure: true);
+      }
+    }
+  }
+
+  void _put(Draft d, {bool sure = false}) {
+    final Draft(:key, :where, :text, :audio) = d;
+    final none = text.isEmpty && audio.isEmpty;
+    none ? _drafts.remove(key) : _drafts[key] = d;
     if (home == null) return;
     // Named after the key (which can hold a whole question): its plain characters, and a sum of all of them.
     final sum = utf8.encode(key).fold(0x811c9dc5, (h, b) => ((h ^ b) * 0x01000193) & 0xffffffff).toRadixString(16);
     final plain = key.replaceAll(RegExp('[^0-9a-z]'), '_');
     final f = File('${_dir('drafts').path}/${plain.length > 80 ? plain.substring(0, 80) : plain}-$sum.json');
     try {
-      if (text.isNotEmpty) {
-        writeWhole(f, jsonEncode({'key': key, 'where': where, 'text': text, 'at': d.at.toIso8601String()}));
-      } else if (f.existsSync()) {
-        f.deleteSync();
-      }
-    } catch (_) {}   // the words are still in the box
+      none ? _delete(f) : writeWhole(f, jsonEncode({'key': key, 'where': where, 'text': text, 'at': d.at.toIso8601String(), if (audio.isNotEmpty) 'audio': audio}), sure: sure);
+      sure || none ? _unsure.remove(key) : _unsure.add(key);
+    } catch (_) {   // the words are still in the box; written again when there's room
+      _unsure.add(key);
+    }
   }
 }
 
@@ -260,8 +367,15 @@ class DraftText extends TextEditingController {
   final String key, where, original;
   bool _gone = false;
 
-  /// Sent (so it's saved elsewhere), or thrown away on purpose: the box is as it was at first.
-  void done() => _gone ? _keeper.setDraft(key, '', where) : text = original;
+  /// Sent (so it's saved elsewhere: [s]), or thrown away on purpose: the box is as it was at first. What was said into it
+  /// goes along with [s]; without one it stays here.
+  void done([Sent? s]) {
+    if (s != null) _keeper.handOver(key, s.kept);
+    _gone ? _keeper.setDraft(key, '', where) : text = original;
+  }
+
+  /// The recording [add]ed words came from.
+  void heard(String path) => _keeper.heardInto(key, path, where);
 
   /// Words you said, after what's there. Also once the box is closed: they're in it when you open it again.
   void add(String words) {

@@ -1306,6 +1306,13 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     await (source == 'thread' ? refreshThreads() : refreshIdeas()).catchError((_) {});
   }
 
+  /// DevOS found it in the code and marked it done; it isn't. It opens again and isn't marked again for the same words.
+  Future<void> notDone(String source, String id) async {
+    due = await _post('/api/due/$source/${Uri.encodeComponent(id)}/not-done');
+    notifyListeners();
+    await (source == 'thread' ? refreshThreads() : source == 'note' ? refreshIdeas() : refreshActivities()).catchError((_) {});
+  }
+
   // ---- Your priority lists for notes, and plans to merge ----
 
   /// Put a note on a list ('today', 'next', 'planning'), or take it off (null): it goes to the bottom of the new list.

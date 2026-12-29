@@ -40,6 +40,7 @@ import { listIdeas, createIdea, updateIdea, ideaToTask, placeIdea, addIdeaProjec
 import { addToBatch, batchView, noteAction, startBatch, stopBatch } from './batch.ts';
 import { listPlans, scanPlans, mergePlan, dismissPlan, unmergePlan } from './plans.ts';
 import { dueView, answerDue } from './due.ts';
+import { checkSoon, notDone } from './donecheck.ts';
 import { openTerminal, listTerminals, closeTerminal, screenText, attachViewer } from './terminal.ts';
 import { readFileSync, createReadStream } from 'node:fs';
 
@@ -161,7 +162,10 @@ export function makeServer(token: string) {
       if (req.method === 'POST' && url.pathname === '/api/ideas/order') { const b = await body(req); return send(res, 200, orderIdeas(b.priority, b.ids)); }
       if (req.method === 'GET' && url.pathname === '/api/plans') return send(res, 200, listPlans());
       // Due and overdue across threads, notes and CRM activities; your word on a date (right / no deadline / your own).
-      if (req.method === 'GET' && url.pathname === '/api/due') return send(res, 200, dueView());
+      if (req.method === 'GET' && url.pathname === '/api/due') { checkSoon(); return send(res, 200, dueView()); }
+      // Their "not done" on something DevOS found in the code and marked done (donecheck.ts).
+      const undo = url.pathname.match(/^\/api\/due\/(thread|note|activity)\/([^/]{4,90})\/not-done$/);
+      if (undo && req.method === 'POST') { notDone(undo[1], decodeURIComponent(undo[2])); return send(res, 200, dueView()); }
       const du = url.pathname.match(/^\/api\/due\/(thread|note|activity)\/([^/]{4,90})$/);
       if (du && req.method === 'POST') { const b = await body(req); return send(res, 200, answerDue(du[1], decodeURIComponent(du[2]), String(b.answer ?? ''), b.date)); }
       if (req.method === 'POST' && url.pathname === '/api/plans/scan') { await scanPlans(true); return send(res, 200, listPlans()); }

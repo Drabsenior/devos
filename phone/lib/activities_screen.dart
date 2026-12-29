@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import 'busy.dart';
+import 'due_screen.dart' show DoneWhy;
 import 'kept.dart' show Sent;
 import 'session.dart';
 import 'note_screen.dart' show replyStyle;
@@ -606,6 +607,8 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
                     ),
                     Text(activityState(a), style: theme.textTheme.labelLarge?.copyWith(color: theme.colorScheme.primary)),
                   ]),
+                  if (a['status'] == 'done' && a['done_why'] != null)
+                    DoneWhy(store: widget.store, source: 'activity', id: a['id'] as String, why: a['done_why'] as String),
                   if (ts == 'done' || ts == 'merged')
                     Card(
                       margin: const EdgeInsets.only(top: 8),

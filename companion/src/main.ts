@@ -22,6 +22,7 @@ import { startPrompts } from './prompts.ts';
 import { startThreads } from './threads.ts';
 import { startPlans } from './plans.ts';
 import { startDue } from './due.ts';
+import { startDoneCheck } from './donecheck.ts';
 import { startLive } from './live.ts';
 import { startPreview, stopAllDev } from './preview.ts';
 import { killRun, restoreRun } from './phonerun.ts';
@@ -44,6 +45,7 @@ startPrompts();
 startThreads();   // replaces Unfinished work (sessions.ts) and its daily push
 startPlans();     // finds plans in notes and suggests merging a project's parts of one plan
 startDue();       // due and overdue across threads, notes and CRM activities; pushes the day before and the day of
+startDoneCheck(); // before something is shown as due, looks for it in the main code; found there, it's marked done (ADR 0029)
 startRefs();      // what each note refers to: files, memory notes, threads (refs.ts)
 startIngest();
 startSessions();

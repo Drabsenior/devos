@@ -108,7 +108,9 @@ String projectLabel(Object? p) => p == general ? 'Unclassified' : '$p';
 
 /// A note's state in words; "general" notes are just open or done. A build's real state, from the Mac: "Building"
 /// only while it runs (2026-12-23: notes said Building for days after their builds had ended).
-String statusLabel(Json n) => n['project'] == general
+String statusLabel(Json n) => n['status'] == 'deployed' && n['done_why'] != null
+    ? 'Done (in the code)'   // DevOS found it in the main code; nobody said it is deployed
+    : n['project'] == general
     ? switch (n['status']) {
         'deployed' => 'Done',
         'dropped' => 'Dropped',

@@ -1,3 +1,4 @@
+import 'package:devos_phone/due_screen.dart';
 import 'package:devos_phone/reminders_screen.dart';
 import 'package:devos_phone/store.dart';
 import 'package:flutter/material.dart';
@@ -21,5 +22,34 @@ void main() {
     expect(find.text('Old thing'), findsNothing);
     expect(find.text('Done (1)'), findsOneWidget);
     expect(find.text('Ship the seat map'), findsOneWidget);
+  });
+
+  testWidgets('what DevOS found in the code says why, on Reminders and under Due, with "Not done"', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    t.view.physicalSize = const Size(360, 800);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final s = Store();
+    s.reminders['c'] = {'id': 'c', 'title': 'Add the CSV export', 'status': 'deployed', 'done_why': 'The export is there. (commit 1a2b3c4d)', 'created_at': '2026-11-01'};
+    s.due = {'items': [], 'checked': [
+      {'source': 'note', 'kind': 'reminder', 'id': 'c', 'project': 'general', 'title': 'Add the CSV export', 'why': 'The export is there. (commit 1a2b3c4d)', 'at': '2026-12-28'},
+      {'source': 'thread', 'id': 't1', 'project': 'seeb', 'title': 'Seat map', 'why': 'The seat map is on main. (commit 9f8e7d6c)', 'at': '2026-12-28'},
+    ]};
+    Widget at(Widget page) => MaterialApp(home: MediaQuery(data: const MediaQueryData(textScaler: TextScaler.linear(1.3)), child: page));
+
+    await t.pumpWidget(at(RemindersScreen(store: s)));
+    await t.pump();
+    expect(find.text('1 found done in the code: see why'), findsOneWidget);
+    await t.tap(find.text('Done (1) · 1 found in the code'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('The export is there.'), findsOneWidget);
+
+    await t.pumpWidget(at(DueScreen(store: s)));
+    await t.pumpAndSettle();
+    expect(find.text('Found done in the code · 2'), findsOneWidget);
+    expect(find.textContaining('The seat map is on main.'), findsOneWidget);
+    expect(find.text('Not done'), findsNWidgets(2));
+    expect(find.text('Nothing is due.'), findsOneWidget);
+    expect(t.takeException(), isNull);
   });
 }

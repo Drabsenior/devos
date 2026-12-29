@@ -5,7 +5,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'busy.dart';
-import 'due_screen.dart' show DueEditor;
+import 'due_screen.dart' show DoneWhy, DueEditor;
 import 'ideas_screen.dart';
 import 'inbox_screen.dart' show CaptureBar, ThoughtCard, showError;
 import 'session.dart';
@@ -433,6 +433,8 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
         PriorityChips(store: store, idea: idea),
         DueEditor(store: store, source: 'note', id: idea['id'] as String, fallback: idea),
       ],
+      if (idea['done_why'] != null && idea['status'] == 'deployed')
+        DoneWhy(store: store, source: 'note', id: idea['id'] as String, why: idea['done_why'] as String),
       const SizedBox(height: 6),
       if (long && !_fullText) ...[
         Text(text, maxLines: 5, overflow: TextOverflow.fade, style: theme.textTheme.bodyMedium),

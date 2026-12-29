@@ -84,7 +84,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
       title: Text('${r['title']}', maxLines: 3, overflow: TextOverflow.ellipsis,
           style: done ? const TextStyle(decoration: TextDecoration.lineThrough) : null),
       subtitle: done
-          ? null
+          ? (r['done_why'] == null ? null : Text('Found done in the code: ${r['done_why']}', style: theme.textTheme.bodySmall))
           : Text(
               [if (due != null) '${dueDay(due)} · ${dueWhen(days!).toLowerCase()}', _often[r['urgency']] ?? ''].where((s) => s.isNotEmpty).join(' · '),
               style: theme.textTheme.bodySmall?.copyWith(color: days == null ? null : dueColor(days)),
@@ -108,6 +108,8 @@ class _RemindersScreenState extends State<RemindersScreen> {
               return '${b['created_at']}'.compareTo('${a['created_at']}');
             });
           final done = all.where((r) => r['status'] == 'deployed').toList();
+          final found = done.where((r) => r['done_why'] != null).length;
+          final foundInWork = (store.due?['checked'] as List? ?? const []).cast<Json>().where((i) => i['kind'] != 'reminder').length;
           final work = (store.due?['items'] as List? ?? const [])
               .cast<Json>()
               .where((i) => i['kind'] != 'reminder' && i['source'] != 'activity' && (i['days'] as num) <= 14)
@@ -149,12 +151,21 @@ class _RemindersScreenState extends State<RemindersScreen> {
                 header('From your work · next two weeks'),
                 for (final i in work) DueRow(store: store, item: i),
               ],
+              if (foundInWork > 0)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    icon: const Icon(Icons.check_circle_outline, size: 18),
+                    label: Text('$foundInWork found done in the code: see why'),
+                    onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DueScreen(store: store))),
+                  ),
+                ),
               if (done.isNotEmpty)
                 Theme(
                   data: theme.copyWith(dividerColor: Colors.transparent),
                   child: ExpansionTile(
                     tilePadding: EdgeInsets.zero,
-                    title: Text('Done (${done.length})'),
+                    title: Text('Done (${done.length})${found > 0 ? ' · $found found in the code' : ''}'),
                     children: [for (final r in done) _row(r, done: true)],
                   ),
                 ),

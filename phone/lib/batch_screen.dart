@@ -8,7 +8,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import 'busy.dart';
-import 'ideas_screen.dart' show NotesScreen, general, projectLabel;
+import 'ideas_screen.dart' show NotesScreen, addedText, general, projectLabel;
 import 'inbox_screen.dart' show showError;
 import 'memo.dart';
 import 'note_screen.dart' show showNote;
@@ -535,7 +535,8 @@ class _PrepCard extends StatelessWidget {
                           'blocked' => "can't run yet",
                           _ => asks.isEmpty ? 'no questions' : unsent ? 'answers not sent yet' : left == 0 ? 'all answered' : '$left still open',
                         },
-                      ].join(' · '),
+                        addedText(store.ideas[_id]?['created_at'] as String?),
+                      ].where((x) => x.isNotEmpty).join(' · '),
                       style: theme.textTheme.bodySmall?.copyWith(color: state == 'blocked' ? theme.colorScheme.error : null),
                     ),
                   ]),
@@ -753,7 +754,7 @@ class _NoteResult extends StatelessWidget {
               Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text('${note['title']}', style: theme.textTheme.titleMedium),
-                  Text('$label · ${projectLabel(note['project'])}', style: theme.textTheme.bodySmall?.copyWith(color: color)),
+                  Text([label, projectLabel(note['project']), addedText(store.ideas[note['id']]?['created_at'] as String?)].where((x) => x.isNotEmpty).join(' · '), style: theme.textTheme.bodySmall?.copyWith(color: color)),
                 ]),
               ),
               const Icon(Icons.chevron_right),

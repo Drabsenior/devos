@@ -423,6 +423,11 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
     final kind = idea['kind'] as String?;
     return [
       Text(idea['title'] as String, style: theme.textTheme.titleLarge),
+      if (idea['created_at'] != null)
+        Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: Text('Added ${addedLabel(idea['created_at'] as String?)}', style: theme.textTheme.bodySmall),
+        ),
       if (kind != null)
         Padding(
           padding: const EdgeInsets.only(top: 6),

@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'busy.dart';
-import 'ideas_screen.dart' show noteRank, urgencyColor, urgencyLabels;
+import 'ideas_screen.dart' show addedLabel, noteRank, urgencyColor, urgencyLabels;
 import 'inbox_screen.dart' show showError;
 import 'note_screen.dart' show pickAutoList;
 import 'screens.dart';
@@ -248,7 +248,7 @@ class _AddSheet extends StatelessWidget {
               leading: CircleAvatar(radius: 6, backgroundColor: urgencyColor(n['urgency'] as String?)),
               minLeadingWidth: 12,
               title: Text(n['title'] as String, maxLines: 2, overflow: TextOverflow.ellipsis),
-              subtitle: Text('${n['project']} · ${urgencyLabels[n['urgency']] ?? ''} · becomes a task'),
+              subtitle: Text([addedLabel(n['created_at'] as String?), '${n['project']}', urgencyLabels[n['urgency']] ?? '', 'becomes a task'].where((x) => x.isNotEmpty).join(' · ')),
               onTap: () => Navigator.pop(context, ('note', n['id'] as String)),
             ),
         ],

@@ -196,16 +196,6 @@ String _clock(Duration d) => '${d.inMinutes}:${(d.inSeconds % 60).toString().pad
 void showError(BuildContext context, Object e) =>
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))));
 
-String _ago(String iso) {
-  final t = DateTime.tryParse(iso)?.toLocal();
-  if (t == null) return '';
-  final d = DateTime.now().difference(t);
-  if (d.inMinutes < 1) return 'just now';
-  if (d.inHours < 1) return '${d.inMinutes} min ago';
-  if (d.inDays < 1) return '${d.inHours} h ago';
-  return '${t.day}/${t.month}';
-}
-
 /// A note on its way: being transcribed or sorted, just filed, or a request for work that waits for a tap.
 class ThoughtCard extends StatefulWidget {
   const ThoughtCard({super.key, required this.store, required this.item});
@@ -342,7 +332,7 @@ class _ThoughtCardState extends State<ThoughtCard> {
               ),
             const SizedBox(height: 2),
             Text(
-              '${item['source'] == 'voice' ? 'spoken' : 'typed'} · ${_ago(item['created_at'] as String)}${item['partial'] == 1 ? ' · only part of it arrived' : ''}'
+              '${item['source'] == 'voice' ? 'spoken' : 'typed'} · ${addedLabel(item['created_at'] as String)}${item['partial'] == 1 ? ' · only part of it arrived' : ''}'
               '${item['transcript'] == null || item['transcript'] == item['text']
                   ? ''
                   : item['clean'] == item['text']

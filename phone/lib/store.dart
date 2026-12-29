@@ -1216,6 +1216,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   /// 'drop': take it out; 'read': read it again; 'ask': ask its questions again, to change an answer.
   Future<void> batchNote(String noteId, String action) => batchCall('/note', {'batch': batch?['id'], 'note': noteId, 'action': action});
   Future<void> batchStop() => batchCall('/stop', {'batch': batch?['id']});
+  /// Shut the Mac down when this batch ends, or not. Off once it has ended: the Mac stays on.
+  Future<void> batchShutdown(bool on) => batchCall('/shutdown', {'batch': batch?['id'], 'on': on});
 
   /// Start it now, or [at] a time. Answers picked but not sent go first.
   Future<void> batchStart({DateTime? at}) async {

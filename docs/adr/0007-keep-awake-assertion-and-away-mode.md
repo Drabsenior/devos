@@ -1,7 +1,7 @@
 # ADR 0007: The companion holds a "prevent system sleep" assertion while agents run, with an optional away mode
 
 ## Status
-Accepted (2026-12-11)
+Accepted (2026-12-11). A batch of notes can shut the Mac down when it has ended: ADR 0023, decision 12.
 
 ## Context
 Spike 06 (`spikes/06-power-sleep-wake/FINDINGS.md`) measured sleep and wake on macOS 26.6.2 (Apple Silicon MacBook, AC power) with a 15 s heartbeat LaunchAgent and the power log.

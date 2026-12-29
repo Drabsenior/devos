@@ -4,8 +4,9 @@
 // permissions asked before the start through the phone's own queue (asks.ts) and the permission memory, their answers in the
 // build's instructions, starting now and at a picked time, at most two builds at once and room on the Mac, nothing waiting for
 // the developer in the middle, pushes and merges refused, limits, no internet and a killed companion waited out, one
-// notification and the report, also of earlier batches, and that nothing is merged.
-// Usage: npx tsx scripts/batch-test.ts <scratch dir>   (ONLY=run, ONLY=stop or ONLY=restart for just that part)
+// notification and the report, also of earlier batches, that nothing is merged, how long it will take and whether the limit
+// comes first, and shutting the Mac down after it (a stand-in: this test never shuts down or sleeps the Mac).
+// Usage: npx tsx scripts/batch-test.ts <scratch dir>   (ONLY=run, ONLY=stop, ONLY=restart or ONLY=off for just that part)
 // `--claude` instead: one note prepared and built by the real Claude (Haiku, two short runs).
 import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -13,7 +14,7 @@ import { resolve } from 'node:path';
 import type { AddressInfo } from 'node:net';
 
 if (!process.argv[2] || process.argv[2].startsWith('--')) throw new Error('scratch dir required');
-const root = resolve(process.argv[2]), real = process.argv.includes('--claude'), phase = process.env.PHASE ?? '', PARTS = ['run', 'stop', 'restart'];
+const root = resolve(process.argv[2]), real = process.argv.includes('--claude'), phase = process.env.PHASE ?? '', PARTS = ['run', 'stop', 'restart', 'off'];
 const only = real ? 'claude' : process.env.ONLY ?? '';
 if (!only) {   // all parts, side by side
   const done = await Promise.all(PARTS.map(part => new Promise<{ part: string; out: string; code: number | null }>(r => {
@@ -36,7 +37,7 @@ if (!phase) {
     git(p, '-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-q', '-m', 'init');
   }
 }
-Object.assign(process.env, { DEVOS_DATA: `${scratch}/data/`, DEVOS_PROJECTS: `${scratch}/projects`, DEVOS_BATCH_TICK_MS: '400', DEVOS_QUIET: '0-24' });
+Object.assign(process.env, { DEVOS_DATA: `${scratch}/data/`, DEVOS_PROJECTS: `${scratch}/projects`, DEVOS_BATCH_TICK_MS: '400', DEVOS_QUIET: '0-24', DEVOS_POWER_STANDIN: `${scratch}/power`, DEVOS_BATCH_WARN_MS: '2500' });
 if (real) process.env.DEVOS_BATCH_MODEL = 'haiku';
 else Object.assign(process.env, { DEVOS_CLAUDE: `${scratch}/claude`, DEVOS_BATCH_READ_MS: '4000', DEVOS_BATCH_BACKGROUND_MS: '500' });
 
@@ -337,6 +338,91 @@ batch.addToBatch([w1]); await read(); clearNotices();
 db.prepare('insert into usage_readings (at, source, window, utilization, resets_at) values (?, ?, ?, ?, ?)').run(now(), 'poll', 'seven_day', 100, new Date(Date.now() + 3 * 86_400_000).toISOString());
 batch.startBatch(view().id);
 check('the weekly limit is not waited for: the batch ends and says so', await ended(5000) && of(w1).state === 'not_started' && /weekly/.test(of(w1).why ?? ''), of(w1).why ?? '');
+}
+
+if (only === 'off') {
+// ---- How long it takes, and whether the limit comes first ----
+const est = await import('../src/estimate.ts');
+const T0 = Date.parse('2026-12-29T22:00:00Z'), MIN = 60_000, H = 60 * MIN, rate = { five: 0.7, week: 0.08 };
+const free = { used: 10, resets: T0 + 4 * H }, week = { used: 20, resets: T0 + 72 * H }, at = (ms: number) => Math.round((ms - T0) / MIN);
+const short = est.play([20, 20, 20], 2, T0, free, week, rate);
+check('estimate: two at a time, and it fits the session', short.minutes === 40 && !short.pauses.length && short.week_at === null && Math.round(short.peak) === 52, short);
+const long = est.play(Array(10).fill(20), 2, T0, free, week, rate);
+check('estimate: a session that runs out is waited for, and the end moves with it', long.pauses.length === 1 && at(long.pauses[0].from) === 63 && at(long.pauses[0].to) === 240 && long.minutes === 277 && long.left_out === 0, { ...long, from: at(long.pauses[0]?.from) });
+const wk = est.play(Array(10).fill(20), 2, T0, free, { used: 96, resets: T0 + 72 * H }, rate);
+check('estimate: the weekly limit ends it, and it says how many are left out', wk.week_at !== null && at(wk.week_at) === 13 && wk.left_out === 10, wk);
+check('estimate: without readings, only how long', est.play([20, 20], 2, T0, free, week, null).minutes === 20);
+check('no builds to go by: a guess, and it says so', est.typicalMinutes('demo').known === false && est.usageRate() === null);
+// Three earlier builds in demo of 30 minutes each, the session at 0.5% per minute of building
+db.exec('begin');
+for (const [k, ago] of [['p1', 9], ['p2', 7], ['p3', 5]] as const) {
+  const t0 = Date.now() - ago * H, ev = (m: number, kind: string, data: object) => db.prepare('insert into events (task_id, kind, data, at) values (?, ?, ?, ?)').run(k, kind, JSON.stringify(data), new Date(t0 + m * MIN).toISOString());
+  db.prepare("insert into tasks (id, project, prompt, status, created_at, updated_at) values (?, 'demo', 'earlier', 'done', ?, ?)").run(k, new Date(t0).toISOString(), new Date(t0).toISOString());
+  ev(0, 'task', { status: 'running' }); for (const m of [10, 20]) ev(m, 'text', { text: 'x' }); ev(30, 'result', { status: 'done', ok: true }); ev(30, 'task', { status: 'done' }); ev(50, 'text', { text: 'much later, not counted' });
+  for (const [w, per, reset] of [['five_hour', 0.5, 4], ['seven_day', 0.05, 90]] as const) for (const m of [0, 10, 20, 30]) db.prepare('insert into usage_readings (at, source, window, utilization, resets_at) values (?, ?, ?, ?, ?)')
+    .run(new Date(t0 + m * MIN).toISOString(), 'task', w, m * per, new Date(t0 + reset * H).toISOString());
+}
+db.exec('commit'); est.forgetPast();
+const typ = est.typicalMinutes('demo'), rt = est.usageRate();
+check('estimate: from what earlier builds took and used', typ.known && Math.round(typ.minutes) === 30 && Math.abs(rt!.five - 0.5) < 0.01 && Math.abs(rt!.week - 0.05) < 0.001, { typ, rt });
+
+// ---- Shutting the Mac down after it ----
+const power = () => existsSync(`${scratch}/power`) ? readFileSync(`${scratch}/power`, 'utf8').trim() : '';
+const bodies = () => listNotices().map((n: any) => n.body as string), off = () => view().shutdown;
+const go = async (kind: string, on = true) => { batch.addToBatch([add('demo', kind)]); await read(); if (on) await batch.setShutdown(view().id, true); clearNotices(); batch.startBatch(view().id); };
+cap.setMaxTasks(4);
+batch.addToBatch([add('demo', 'KIND-CLEAR a'), add('demo', 'KIND-CLEAR b'), add('demo', 'KIND-CLEAR c')]); await read();
+check('the page has the estimate before the start', view().estimate?.minutes === 60 && view().estimate?.limit === 'fits' && !view().estimate?.guess, view().estimate);
+check('off unless chosen', off().on === false);
+writeFileSync(`${scratch}/power.no`, '');
+const denied = await batch.setShutdown(view().id, true).then(() => '', e => e.message);
+check('macOS doesn\'t allow it: said when it is chosen, and it stays off', /allowed/.test(denied) && !off().on, denied);
+rmSync(`${scratch}/power.no`);
+await batch.setShutdown(view().id, true);
+check('chosen for this batch', off().on === true && off().state === null);
+clearNotices(); batch.startBatch(view().id); await ended();
+check('ended: one notification says how it went and when the Mac shuts down', listNotices().length === 1 && /3 done\. The Mac shuts down at \d\d:\d\d\. Tap to keep it on/.test(bodies()[0]) && off().state === 'warned', bodies());
+check('not before the warning is over', power() === '');
+check('then it shuts down, once', await until(() => off().state === 'sent', 5000) && await until(() => power() === 'shutdown', 5000));
+await sleep(1000); check('…and only once', power() === 'shutdown');
+check('still on after a while: it says so', await until(() => off().state === 'failed', 6000) && /didn't shut down/.test(bodies()[0]), bodies());
+rmSync(`${scratch}/power`);
+
+await go('KIND-CLEAR kept'); await ended(); await batch.setShutdown(view().id, false); await sleep(3500);
+check('"Keep the Mac on": it stays on', power() === '' && off().state === 'kept_on', off());
+await go('KIND-CLEAR not chosen', false); await ended(); await sleep(3500);
+check('the next batch starts with it off again, and nothing shuts down', power() === '' && !off().on && off().state === null, off());
+await go('KIND-HANG stopped'); await until(() => !!getTask(view().notes[0].task_id!)?.session_id); batch.stopBatch(view().id); await ended(); await sleep(3500);
+check('a batch they stop doesn\'t shut the Mac down', power() === '' && off().state === null, off());
+await go('KIND-FAIL failed'); await ended();
+check('a note that failed doesn\'t keep the Mac on', off().state === 'warned' && /1 failed\. The Mac shuts down/.test(bodies()[0]), bodies());
+batch.addToBatch([add('demo', 'KIND-CLEAR next')]); await read(); await sleep(3500);
+check('preparing another batch keeps it on', power() === '' && batch.batchView(batch.batchView().earlier[0].id).batch?.shutdown.state === 'kept_on');
+batch.stopBatch(view().id);
+
+// Other work on the Mac
+const { startTask } = await import('../src/agent.ts');
+await go('KIND-CLEAR beside another'); const beside = startTask('demo', 'KIND-HANG somebody else\'s build'); await ended();
+check('another build is working: it waits, and says what for', off().state === 'waiting' && /another build is still working/.test(off().why ?? '') && /another build is still working/.test(bodies().join()), [off(), bodies()]);
+await sleep(3500); check('…for as long as it takes', power() === '' && off().state === 'waiting');
+const { stop } = await import('../src/agent.ts'); stop(beside.id);
+check('it is done: the whole warning, in a notification of its own', await until(() => off().state === 'warned', 8000) && /^The Mac shuts down at/.test(bodies()[0]) && power() === '', bodies());
+db.prepare("insert into chats (id, title, created_at, updated_at) values ('c1', 'x', ?, ?)").run(now(), now());
+db.prepare("insert into chat_messages (id, chat_id, role, text, status, at) values ('m1', 'c1', 'claude', '', 'writing', ?)").run(now());
+check('a chat reply that begins during the warning takes it back', await until(() => off().state === 'waiting', 2000) && /chat reply/.test(off().why ?? '') && off().at === null, off());
+db.prepare("insert into approvals (id, task_id, tool, input, title, status, created_at, chat_id) values ('a1', '', 'Bash', '{}', 'Push', 'pending', ?, 'c1')").run(now());
+check('one that waits for their tap doesn\'t hold it', await until(() => off().state === 'warned', 2000), off());
+
+// DevOS or the Mac starting again meanwhile, and a Mac that slept
+batch.shutdownAfterRestart(Date.now() - 86_400_000);
+check('DevOS restarted during the warning: the whole warning again', off().state === 'waiting' && await until(() => off().state === 'warned', 2000));
+db.prepare('update batches set shutdown_at = ? where id = ?').run(new Date(Date.now() - 300_000).toISOString(), view().id); await sleep(1000);
+check('woken long after its time: it stays on', power() === '' && off().state === 'kept_on' && /asleep/.test(off().why ?? ''), off());
+const state = (s: string) => db.prepare('update batches set shutdown_state = ?, shutdown_at = ? where id = ?').run(s, now(), view().id);
+state('warned'); batch.shutdownAfterRestart(Date.now() + 1000);
+check('the Mac was turned on again before its time: it stays on', off().state === 'kept_on' && /restarted/.test(off().why ?? ''), off());
+state('sent'); batch.shutdownAfterRestart(Date.now() + 1000); await sleep(3000);
+check('it went down as asked: said so, and not done again', off().state === 'done' && power() === '', off());
 }
 
 if (only === 'restart') {

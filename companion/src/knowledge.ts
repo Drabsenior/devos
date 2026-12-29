@@ -16,8 +16,8 @@ export const KINDS = ['note', 'reminder', 'activity', 'build', 'thread'] as cons
 export const STATES = ['not_started', 'planning', 'in_progress', 'to_review', 'built', 'done', 'put_off', 'dropped'] as const;
 type Kind = typeof KINDS[number]; type State = typeof STATES[number];
 type Stand = { state: State; says: string };
-/** One thing DevOS knows of. `body`: every word it can be found by; `gist`: the line shown under it in a list. */
-export type Rec = Stand & { id: string; kind: Kind; project: string; title: string; body: string; gist: string; created: string; at: string };
+/** One thing DevOS knows of. `body`: every word it can be found by; `gist`: the line shown under it in a list; `task`: its build. */
+export type Rec = Stand & { id: string; task: string | null; kind: Kind; project: string; title: string; body: string; gist: string; created: string; at: string };
 
 const hasTable = (t: string) => !!db.prepare("select 1 from sqlite_master where type = 'table' and name = ?").get(t);
 const rows = (table: string, sql: string, ...a: any[]) => hasTable(table) ? db.prepare(sql).all(...a) as any[] : [];
@@ -39,7 +39,7 @@ function changedNothing(t: Task): boolean {
   unchanged.set(key, same); return same;
 }
 
-function buildStands(t: Task): Stand {
+export function buildStands(t: Task): Stand {
   const on = day(t.updated_at);
   if (t.moved_to) return { state: 'dropped', says: `Started in the wrong project, stopped, and moved to ${t.moved_to} (${on}): its build is there` };
   switch (t.status) {
@@ -112,23 +112,23 @@ export function records(): Rec[] {
   for (const i of rows('ideas', 'select * from ideas where merged_into is not null')) parts.set(i.merged_into, [...parts.get(i.merged_into) ?? [], i]);
   for (const i of rows('ideas', 'select * from ideas where merged_into is null')) {
     const c = talk.get(i.chat_id ?? ''), t = built(i.task_id), from = parts.get(i.id) ?? [];
-    out.push({ id: `note:${i.id}`, kind: i.kind === 'reminder' ? 'reminder' : 'note', project: i.project, title: i.title, ...noteStands(i, c?.replies ?? 0),
+    out.push({ id: `note:${i.id}`, kind: i.kind === 'reminder' ? 'reminder' : 'note', project: i.project, title: i.title, ...noteStands(i, c?.replies ?? 0), task: t?.id ?? null,
       body: [i.text, i.transcript, ...from.map(p => `${p.title} ${p.text}`), c?.text, buildWords(t)].filter(Boolean).join(' '),
       gist: clip(i.text, 180), created: i.created_at, at: t && t.updated_at > i.updated_at ? t.updated_at : i.updated_at });
   }
   for (const a of rows('activities', 'select * from activities')) {
     const r = parse(a.assessment), t = built(a.task_id);
-    out.push({ id: `activity:${a.id}`, kind: 'activity', project: a.project, title: a.title, ...activityStands(a),
+    out.push({ id: `activity:${a.id}`, kind: 'activity', project: a.project, title: a.title, ...activityStands(a), task: t?.id ?? null,
       body: [a.description, a.notes, a.contact, r?.summary, r?.state, r?.fix, talk.get(a.chat_id ?? '')?.text, buildWords(t)].filter(Boolean).join(' '),
       gist: clip(r?.summary || a.description, 180), created: a.created_at, at: t && t.updated_at > a.updated_at ? t.updated_at : a.updated_at });
   }
   for (const t of rows('tasks', 'select * from tasks')) {
     if (owned.has(t.id)) continue;
-    out.push({ id: `build:${t.id}`, kind: 'build', project: t.project, title: clip(t.prompt, 90), ...buildStands(t), body: `${t.prompt} ${buildWords(t)}`,
+    out.push({ id: `build:${t.id}`, kind: 'build', project: t.project, title: clip(t.prompt, 90), ...buildStands(t), task: t.id, body: `${t.prompt} ${buildWords(t)}`,
       gist: t.result ? `Last report: ${clip(t.result, 180)}` : '', created: t.created_at, at: t.updated_at });
   }
   for (const t of rows('threads', 'select * from threads'))
-    out.push({ id: `thread:${t.id}`, kind: 'thread', project: t.project, title: t.title, ...threadStands(t), body: `${t.done_text} ${t.left_text} ${t.next_step} ${t.answer ?? ''}`,
+    out.push({ id: `thread:${t.id}`, kind: 'thread', project: t.project, title: t.title, ...threadStands(t), task: t.task_id ?? null, body: `${t.done_text} ${t.left_text} ${t.next_step} ${t.answer ?? ''}`,
       gist: [t.done_text && `done: ${clip(t.done_text, 160)}`, t.status !== 'done' && t.left_text && `left: ${clip(t.left_text, 160)}`].filter(Boolean).join(' — '),
       created: t.first_at, at: t.last_at });
   return out;
@@ -145,7 +145,7 @@ const stem = (w: string) => w.length > 5 ? w.replace(/(ations?|ings?|ers?|ed|es|
 const wordsOf = (s: string) => new Set(s.replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(w => w.length > 1 && !STOP.has(w)).map(stem).filter(w => w.length > 1));
 // "announce" finds "announcement"; "test" doesn't find "testimonial": the shorter one is most of the longer.
 const near = (have: Set<string>, w: string) => have.has(w) || (w.length >= 4 && [...have].some(h => h.length >= 4 && Math.min(h.length, w.length) >= 0.6 * Math.max(h.length, w.length) && (h.startsWith(w) || w.startsWith(h))));
-const sameProject = (a: string, b: string) => { const n = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ''); return n(a) === n(b); };
+export const sameProject = (a: string, b: string) => { const n = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ''); return n(a) === n(b); };
 
 type Found = { rec: Rec; score: number; hits: number };
 /** Best first. A word in the title counts more than one in the text, and a rare word more than a common one. `prefer`
@@ -228,10 +228,10 @@ export function open(id: string): string {
 // ---- What a session is told without asking ----
 
 /** A few words for a list: "Only a note", "Built and merged". */
-const brief = (s: string) => s.replace(/ \([^)]*\), waiting for the developer's review.*$/, ', not merged').split(/[:;(]/)[0].trim();
+export const shortly = (s: string) => s.replace(/ \([^)]*\), waiting for the developer's review.*$/, ', not merged').split(/[:;(]/)[0].trim();
 export function standOf(kind: 'note' | 'build', id: string): string {
-  if (kind === 'build') { const t = getTask(id); return t ? brief(buildStands(t).says) : ''; }
-  const i = db.prepare('select * from ideas where id = ?').get(id) as any; return i ? brief(noteStands(i, 0).says) : '';
+  if (kind === 'build') { const t = getTask(id); return t ? shortly(buildStands(t).says) : ''; }
+  const i = db.prepare('select * from ideas where id = ?').get(id) as any; return i ? shortly(noteStands(i, 0).says) : '';
 }
 
 /** A project's records in short: what isn't finished, then what was finished lately. '' when there are none. */
@@ -239,7 +239,7 @@ export function overview(project: string | null, self: string | null = null): st
   if (!project || project === 'general') return '';
   const mine = records().filter(r => sameProject(r.project, project) && r.id !== self).sort((a, b) => b.at.localeCompare(a.at));
   const over = (r: Rec) => r.state === 'done' || r.state === 'dropped';
-  const show = (list: Rec[], n: number, what: string) => list.length ? [`${what}${list.length > n ? ` (${n} of ${list.length})` : ''}:`, ...list.slice(0, n).map(r => `- [${r.id}] ${clip(r.title, 90)}: ${brief(r.says)}`)] : [];
+  const show = (list: Rec[], n: number, what: string) => list.length ? [`${what}${list.length > n ? ` (${n} of ${list.length})` : ''}:`, ...list.slice(0, n).map(r => `- [${r.id}] ${clip(r.title, 90)}: ${shortly(r.says)}`)] : [];
   return [
     ...show(mine.filter(r => !over(r) && r.kind !== 'thread'), 25, 'Notes, activities and builds not finished'),
     ...show(mine.filter(r => !over(r) && r.kind === 'thread'), 8, 'Threads from their Claude Code sessions not finished'),

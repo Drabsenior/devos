@@ -23,7 +23,7 @@ import 'phone_run_screen.dart';
 import 'project_picker.dart' show ProjectButton, pickProject;
 import 'preview_screen.dart';
 import 'start_where.dart' show offerCopy;
-import 'sessions.dart' show costLabel;
+import 'sessions.dart' show usedLabel;
 import 'store.dart';
 import 'windows.dart' show OwnWindowButton;
 import 'needs_card.dart';
@@ -661,7 +661,7 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
                 else
                   Text(t?['project'] as String? ?? 'Task', maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.titleLarge),
                 if (t != null)
-                  Text([statusLabel(t), if (costLabel(t) case final c when c.isNotEmpty) '$c of Claude'].join(' · '), style: Theme.of(context).textTheme.bodySmall),
+                  Text([statusLabel(t), if (usedLabel(t) case final c when c.isNotEmpty) c].join(' · '), style: Theme.of(context).textTheme.bodySmall),
               ]),
             ),
             Visibility(

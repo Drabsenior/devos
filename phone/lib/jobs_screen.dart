@@ -15,7 +15,7 @@ import 'note_screen.dart' show showNote;
 import 'notices.dart' show openAsker;
 import 'prompts_screen.dart' show ago;
 import 'screens.dart';
-import 'sessions.dart' show costLabel;
+import 'sessions.dart' show usedLabel;
 import 'store.dart';
 import 'windows.dart';
 
@@ -102,7 +102,7 @@ class JobsScreen extends StatelessWidget {
                       projectLabel(t['project']),
                       statusLabel(t),
                       ago(t['updated_at'] as String?),
-                      if (costLabel(t).isNotEmpty) costLabel(t),
+                      if (usedLabel(t).isNotEmpty) usedLabel(t),
                       if (t['status'] == 'done' && t['worktree'] != null) 'open to review and merge',
                     ].join(' · '),
                     trailing: taskStatusIcon(t['status'] as String),
@@ -215,7 +215,7 @@ class JobsScreen extends StatelessWidget {
                 _Row(
                   icon: Icons.play_circle_outline,
                   title: '${t['prompt']}',
-                  sub: [projectLabel(t['project']), statusLabel(t), if (costLabel(t).isNotEmpty) costLabel(t)].join(' · '),
+                  sub: [projectLabel(t['project']), statusLabel(t), if (usedLabel(t).isNotEmpty) usedLabel(t)].join(' · '),
                   windowKey: 'task:${t['id']}',
                   trailing: taskStatusIcon(t['status'] as String),
                   onTap: () => task(t['id']),

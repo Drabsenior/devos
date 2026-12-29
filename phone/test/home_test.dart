@@ -13,8 +13,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 String _ago(Duration d) => DateTime.now().toUtc().subtract(d).toIso8601String();
-Json _task(String id, String status, Duration ago, {String? worktree, num? usd}) =>
-    {'id': id, 'project': 'demo', 'status': status, 'prompt': 'Build $id', 'created_at': _ago(ago), 'updated_at': _ago(ago), 'worktree': worktree, 'cost_usd': usd};
+Json _task(String id, String status, Duration ago, {String? worktree, int? tokens}) =>
+    {'id': id, 'project': 'demo', 'status': status, 'prompt': 'Build $id', 'created_at': _ago(ago), 'updated_at': _ago(ago), 'worktree': worktree, 'tokens': tokens == null ? null : '{"m":{"in":$tokens,"out":0,"cache_read":0,"cache_write":0}}'};
 Json _note(String id, Duration ago, {String? priority, String urgency = 'week', String by = 'ai', bool due = false}) => {
       'id': id, 'title': 'Note $id', 'text': 'Words', 'project': 'demo', 'status': 'idea', 'urgency': urgency, 'urgency_by': by, 'priority': priority, 'due': due,
       'created_at': _ago(ago), 'updated_at': _ago(ago),
@@ -45,8 +45,8 @@ void main() {
 
   testWidgets('sessions are at the top: going on first, then ended, newest first, each with where it stands', (t) async {
     final s = store([
-      _task('merged', 'merged', const Duration(hours: 3), usd: 2.5),
-      _task('ready', 'done', const Duration(minutes: 5), worktree: '/w', usd: 1.204),
+      _task('merged', 'merged', const Duration(hours: 3), tokens: 2500000),
+      _task('ready', 'done', const Duration(minutes: 5), worktree: '/w', tokens: 12400),
       _task('busy', 'running', const Duration(minutes: 1)),
       _task('gone', 'discarded', const Duration(minutes: 2)),
     ]);
@@ -58,8 +58,8 @@ void main() {
     expect(y('Ended'), lessThan(y('Build ready')));
     expect(y('Build ready'), lessThan(y('Build merged')));
     expect(find.text('Build gone'), findsNothing);
-    expect(find.text('Finished, not merged · 5 min ago · demo · ≈ \$1.20'), findsOneWidget);
-    expect(find.text('Merged · 3 h ago · demo · ≈ \$2.50'), findsOneWidget);
+    expect(find.text('Finished, not merged · 5 min ago · demo · 12k tokens'), findsOneWidget);
+    expect(find.text('Merged · 3 h ago · demo · 2.5M tokens'), findsOneWidget);
     // A reminder says what it is; with nothing to answer there's no "Needs you".
     expect(y('Build merged'), lessThan(y('Reminders')));
     expect(find.text('Call the bank'), findsOneWidget);

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'clock.dart';
 import 'due_screen.dart' show DueScreen;
 import 'jobs_screen.dart' show JobsScreen, jobsWorking;
+import 'sessions.dart' show tokenLabel;
 import 'store.dart';
 import 'usage_screen.dart' show UsageScreen, usageColor;
 
@@ -32,7 +33,7 @@ class StatsBar extends StatelessWidget {
     final ws = (store.usage?['windows'] as List?)?.cast<Json>() ?? const [];
     Json? w(String n) => ws.where((x) => x['window'] == n).firstOrNull;
     final today = store.usage?['today'] as Json?;
-    final usd = today == null ? null : ((today['tasks_usd_estimate'] as num?) ?? 0) + ((today['router_usd_estimate'] as num?) ?? 0);
+    final used = tokenLabel((today?['tasks_tokens'] as num? ?? 0).toInt()).replaceFirst(' tokens', '');
     final tasks = store.tasks.values;
     final needs = store.openNeeds.length + store.pending().length + tasks.where((t) => t['status'] == 'needs_you').length;
     final review = tasks.where((t) => const {'done', 'failed'}.contains(t['status'])).length;
@@ -50,7 +51,7 @@ class StatsBar extends StatelessWidget {
     final stats = [
       plan('Claude session', w('five_hour')),
       plan('Claude week', w('seven_day')),
-      _Stat(label: 'Spent today', value: usd == null ? '–' : '≈ \$${usd.toStringAsFixed(2)}', sub: today == null ? '' : '${today['tasks']} task${today['tasks'] == 1 ? '' : 's'}', onTap: usage),
+      _Stat(label: 'Tokens today', value: used.isEmpty ? '–' : used, sub: today == null ? '' : '${today['tasks']} task${today['tasks'] == 1 ? '' : 's'}', onTap: usage),
       _Stat(label: 'Working', value: '${jobsWorking(store)}', sub: 'right now', onTap: jobs),
       _Stat(label: 'Needs you', value: '$needs', sub: needs == 0 ? 'nothing waits' : 'waiting', color: needs > 0 ? Colors.amber.shade600 : null, onTap: needs == 0 ? null : onNeeds),
       _Stat(label: 'To review', value: '$review', sub: 'finished builds', onTap: jobs),

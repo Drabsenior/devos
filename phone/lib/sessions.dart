@@ -2,6 +2,8 @@
 // current session that ended … if there is something I want to continue with I can find it right away up there"): what's going
 // on now, all of it, waiting for you first; then what ended, newest first, whatever became of it. Each says in one coloured
 // word where it stands and opens where you carry on. It replaced "Active" and "Recent", which were further down.
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 
 import 'activities_screen.dart';
@@ -15,11 +17,24 @@ import 'prompts_screen.dart' show ProjectPromptsScreen, ago;
 import 'screens.dart' show TaskScreen, statusLabel, taskStatusIcon;
 import 'store.dart';
 
-/// What Claude used for it, as an API price: "≈ $1.20". Empty: not known (yet).
-String costLabel(Json t) {
-  final usd = t['cost_usd'] as num?;
-  return usd == null || usd <= 0 ? '' : usd < 0.01 ? '< \$0.01' : '≈ \$${usd.toStringAsFixed(2)}';
+/// All the tokens in a task's `tokens` ({model: {in, out, cache_read, cache_write}}); a task row carries it as JSON text.
+int tokenCount(Object? tokens) {
+  final t = tokens is String ? jsonDecode(tokens) : tokens;
+  if (t is! Map) return 0;
+  return t.values.fold(0, (n, m) => n + (m as Map).values.fold<int>(0, (a, b) => a + (b as num).toInt()));
 }
+
+/// "950 tokens", "12k tokens", "2.3M tokens". Empty: not known (yet).
+String tokenLabel(int n) => n <= 0
+    ? ''
+    : n < 1000
+        ? '$n tokens'
+        : n < 999500
+            ? '${(n / 1000).toStringAsFixed(n < 9950 ? 1 : 0)}k tokens'
+            : '${(n / 1000000).toStringAsFixed(1)}M tokens';
+
+/// What Claude used for it. Tokens, not dollars: a subscription isn't billed per token (asked 2026-12-29).
+String usedLabel(Json t) => tokenLabel(tokenCount(t['tokens']));
 
 /// Built on its own branch, and not merged.
 bool notMerged(Json t) => t['status'] == 'done' && t['worktree'] != null;
@@ -100,7 +115,7 @@ class SessionsSection extends StatelessWidget {
         title: '${t['prompt']}',
         word: word,
         color: color,
-        about: [if (!going) ago((t['updated_at'] ?? t['created_at']) as String?), projectLabel(t['project']), costLabel(t), if (t['status'] == 'interrupted') 'open to continue'],
+        about: [if (!going) ago((t['updated_at'] ?? t['created_at']) as String?), projectLabel(t['project']), usedLabel(t), if (t['status'] == 'interrupted') 'open to continue'],
         onTap: () => go(TaskScreen(store: store, taskId: t['id'] as String)),
       );
     }

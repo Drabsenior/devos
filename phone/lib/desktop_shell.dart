@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import 'activities_screen.dart';
 import 'autorun_screen.dart';
+import 'busy.dart';
 import 'compose.dart';
 import 'due_screen.dart' show DueScreen;
 import 'reminders_screen.dart';
@@ -108,20 +109,70 @@ class _DesktopShellState extends State<DesktopShell> {
             ListenableBuilder(listenable: store, builder: (context, _) => _Rail(store: store, at: _at, onPick: _go)),
             const VerticalDivider(width: 1),
             Expanded(
-              child: IndexedStack(
-                index: _at,
-                children: [
-                  for (final (i, s) in _sections.indexed)
-                    !_opened.contains(i)
-                        ? const SizedBox.shrink()
-                        : i == 0
-                            ? Workspace(key: _workspace, store: store)
-                            : s.split
-                                ? SplitPane(key: _splits[i], list: s.page(store), empty: s.empty, listKey: _navs[i])
-                                : Navigator(key: _navs[i], onGenerateRoute: (_) => MaterialPageRoute(builder: (_) => s.page(store))),
-                ],
+              child: ListenableBuilder(
+                listenable: store,
+                builder: (context, _) => IndexedStack(
+                  // Nothing loaded and no answer: say so instead of empty lists. The pages stay behind it, as you left them.
+                  index: store.unreached ? _sections.length : _at,
+                  children: [
+                    for (final (i, s) in _sections.indexed)
+                      !_opened.contains(i)
+                          ? const SizedBox.shrink()
+                          : i == 0
+                              ? Workspace(key: _workspace, store: store)
+                              : s.split
+                                  ? SplitPane(key: _splits[i], list: s.page(store), empty: s.empty, listKey: _navs[i])
+                                  : Navigator(key: _navs[i], onGenerateRoute: (_) => MaterialPageRoute(builder: (_) => s.page(store))),
+                    store.unreached ? _Unreached(store: store) : const SizedBox.shrink(),
+                  ],
+                ),
               ),
             ),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+/// In place of empty pages, while the companion on this Mac hasn't answered since the app opened (asked 2026-12-29).
+class _Unreached extends StatelessWidget {
+  const _Unreached({required this.store});
+  final Store store;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context), refused = store.refused;
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 460),
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Icon(refused ? Icons.link_off : Icons.cloud_off, size: 40, color: theme.colorScheme.outline),
+            const SizedBox(height: 16),
+            Text(refused ? "This app isn't paired with DevOS any more" : "Can't reach DevOS on this Mac",
+                textAlign: TextAlign.center, style: theme.textTheme.titleLarge),
+            const SizedBox(height: 8),
+            Text(
+              refused
+                  ? 'DevOS is running, but its pairing link has changed. Run "npm run -s pair" in its companion folder, then paste the new link here.'
+                  : 'Your projects, notes and tasks come from the DevOS companion, which isn\'t answering. This app keeps trying by itself. '
+                      'If it stays like this, run "npm run agent:restart" in the companion folder.',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+            ),
+            const SizedBox(height: 20),
+            Wrap(spacing: 8, runSpacing: 8, alignment: WrapAlignment.center, children: [
+              BusyButton(
+                icon: Icons.refresh,
+                onPressed: () async {
+                  if (!await store.reconnect()) throw Exception("Still can't reach DevOS on this Mac.");
+                },
+                label: const Text('Try again'),
+              ),
+              if (refused) OutlinedButton(onPressed: store.unpair, child: const Text('Paste a new link')),
+            ]),
           ]),
         ),
       ),

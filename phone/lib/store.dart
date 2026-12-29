@@ -25,6 +25,10 @@ class Pairing {
   String get base => 'http://$host:$port';
   String toLink() => 'devos://pair?host=$host&port=$port&token=$token';
 
+  /// The same companion, reached from the Mac it runs on. The link's address is the companion's own Tailscale machine
+  /// (ADR 0014), which this Mac can only reach while its Tailscale app is connected (2026-12-29: the desktop app stayed empty).
+  Pairing get onThisMac => Pairing('127.0.0.1', port, token);
+
   /// Parses `devos://pair?host=100.x.y.z&port=8790&token=...`, as printed by the companion.
   static Pairing? parse(String text) {
     final u = Uri.tryParse(text.trim());
@@ -190,6 +194,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
         prefs.setString('pairing', p.toLink());
       }
     }
+    if (onMac) pairing = pairing?.onThisMac;   // what is saved stays the link as given
     seenNotice = prefs.getInt('seen_notice') ?? 0;
     try {   // before any box is shown: what was left in it, and what the Mac doesn't have yet
       keeper = Keeper(await home());
@@ -206,7 +211,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> pair(Pairing p) async {
     (await SharedPreferences.getInstance()).setString('pairing', p.toLink());
-    pairing = p;
+    pairing = onMac ? p.onThisMac : p;
     _reset();
     _start();
   }
@@ -239,6 +244,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     lastId = 0;
     _seenIds.clear();
     lostSince = null;
+    refused = false;
   }
 
   void _start() {
@@ -250,6 +256,26 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
 
   Duration get _age => _lastMsg == null ? const Duration(days: 1) : DateTime.now().difference(_lastMsg!);
   bool get live => _open && _age < _staleAfter;
+
+  /// The desktop app: nothing to show, because the companion on this Mac hasn't answered since the app opened.
+  bool get unreached => onMac && !live && !synced && lostSince != null;
+  /// The desktop app: the companion answers, but doesn't take this app's token.
+  bool refused = false;
+
+  /// Why a connection failed: a WebSocket doesn't say that the token was refused, a plain request does.
+  Future<void> _checkRefused() async {
+    final p = pairing;
+    if (p == null) return;
+    try {
+      final r = await http.get(Uri.parse('${p.base}/api/status'), headers: _headers).timeout(const Duration(seconds: 5));
+      if (pairing != p || refused == (r.statusCode == 403)) return;
+      refused = r.statusCode == 403;
+    } catch (_) {
+      if (pairing != p || !refused) return;
+      refused = false;   // not running at all
+    }
+    notifyListeners();
+  }
 
   /// What the status chip says. Never a stale "live" (spike 08).
   String get status {
@@ -281,6 +307,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       _open = false;
       lostSince ??= _lastMsg ?? DateTime.now();
       notifyListeners();
+      if (unreached) _checkRefused();
     }
 
     ch.ready.then((_) {
@@ -290,6 +317,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       _open = true;
       _lastMsg = DateTime.now();
       lostSince = null;
+      refused = false;
       notifyListeners();
       refreshProjects();
       _sendPushToken();
@@ -322,6 +350,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       if (_connecting && sinceTry > const Duration(seconds: 10)) {
         _connecting = false;
         _failures++;
+        if (onMac) lostSince ??= DateTime.now();   // no answer at all is a failure too: the desktop app says so
       }
       final wait = Duration(seconds: [1, 2, 4, 8, 15][min(_failures, 4)]);
       if (!_connecting && sinceTry > wait) _connect();
@@ -692,6 +721,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   /// Built-in Tailscale (ADR 0014): the Mac says where its own Tailscale machine is. Move there once it answers,
   /// keeping the token, so a phone paired to the old address (the Tailscale app on the Mac) follows by itself.
   Future<void> _followTailnet(Json m) async {
+    if (onMac) return;   // the companion is right here (Pairing.onThisMac)
     final t = m['tailnet'] as Json?;
     final p = pairing;
     final host = t?['host'] as String?;

@@ -6,7 +6,7 @@ import 'batch_screen.dart' show BatchCard, BatchScreen, batchLine, inRunningBatc
 import 'compose.dart';
 import 'reminders_screen.dart';
 import 'ideas_screen.dart'
-    show NotesScreen, NoteTile, ProjectsListScreen, noteRank, projectLabel, swipeNote, priorityIcons, onList;
+    show NotesScreen, NoteTile, addedLabel, ProjectsListScreen, noteRank, projectLabel, swipeNote, priorityIcons, onList;
 import 'note_screen.dart' show showNote;
 import 'phone_notes.dart';
 import 'phone_run_screen.dart';
@@ -521,7 +521,7 @@ class HomeScreen extends StatelessWidget {
         ready: [
           for (final i in ready.take(2))
             row(i['kind'] == 'fix' ? Icons.build_outlined : Icons.task_alt, i['title'] as String,
-                '${projectLabel(i['project'])} · ${i['kind']} · open to start it', () => showNote(context, store, i['id'] as String)),
+                [addedLabel(i['created_at'] as String?), projectLabel(i['project']), '${i['kind']}', 'open to start it'].where((x) => x.isNotEmpty).join(' · '), () => showNote(context, store, i['id'] as String)),
         ],
         readyTotal: ready.length,
         onAllTasks: shown < total ? () => go(JobsScreen(store: store)) : null,

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import 'busy.dart';
 import 'due_screen.dart';
+import 'ideas_screen.dart' show addedLabel, addedText;
 import 'inbox_screen.dart' show showError;
 import 'phone_notes.dart' show WaitingLines, closeSheet, tellSent;
 import 'store.dart';
@@ -83,12 +84,15 @@ class _RemindersScreenState extends State<RemindersScreen> {
       leading: Checkbox(value: done, onChanged: (v) => _tick(r, v == true)),
       title: Text('${r['title']}', maxLines: 3, overflow: TextOverflow.ellipsis,
           style: done ? const TextStyle(decoration: TextDecoration.lineThrough) : null),
-      subtitle: done
-          ? null
-          : Text(
-              [if (due != null) '${dueDay(due)} · ${dueWhen(days!).toLowerCase()}', _often[r['urgency']] ?? ''].where((s) => s.isNotEmpty).join(' · '),
-              style: theme.textTheme.bodySmall?.copyWith(color: days == null ? null : dueColor(days)),
-            ),
+      subtitle: Text(
+        [
+          // A done one no longer says when it's due or how often it comes back.
+          if (!done && due != null) '${dueDay(due)} · ${dueWhen(days!).toLowerCase()}',
+          if (!done) _often[r['urgency']] ?? '',
+          addedText(r['created_at'] as String?),
+        ].where((s) => s.isNotEmpty).join(' · '),
+        style: theme.textTheme.bodySmall?.copyWith(color: done || days == null ? null : dueColor(days)),
+      ),
       onTap: () => _open(r),
     );
   }
@@ -203,6 +207,11 @@ class _ReminderSheetState extends State<_ReminderSheet> {
             padding: EdgeInsets.fromLTRB(16, 0, 16, 16 + bottom),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               TextField(controller: _text, minLines: 2, maxLines: 8, decoration: const InputDecoration(border: OutlineInputBorder())),
+              if (r['created_at'] != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text('Added ${addedLabel(r['created_at'] as String?)}', style: Theme.of(context).textTheme.bodySmall),
+                ),
               const SizedBox(height: 12),
               Wrap(spacing: 6, children: [
                 for (final e in _often.entries)

@@ -9,7 +9,7 @@ import 'package:flutter/services.dart';
 
 import 'activities_screen.dart' show ActivityScreen, ActivitiesScreen;
 import 'compose.dart' show NoteBox;
-import 'ideas_screen.dart' show DoneScreen, inDone, onList, priorityIcons, projectLabel, statusLabel;
+import 'ideas_screen.dart' show DoneScreen, addedLabel, inDone, onList, priorityIcons, projectLabel, statusLabel;
 import 'jobs_screen.dart' show investigationQueue;
 import 'kept.dart' show Sent;
 import 'memo.dart';
@@ -391,7 +391,7 @@ class WorkspaceState extends State<Workspace> {
               [
                 if (p == null) projectLabel(i['project']),
                 if (i['due'] == true) 'reminder' else if (i['status'] != 'idea') statusLabel(i),
-                if (i['created_at'] != null) ago(i['created_at'] as String),
+                if (i['created_at'] != null) addedLabel(i['created_at'] as String),
               ].join(' · '),
               () => _openNote(i['id'] as String),
             ),

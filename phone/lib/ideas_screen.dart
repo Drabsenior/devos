@@ -5,6 +5,7 @@ import 'busy.dart';
 import 'due_screen.dart' show dueDay, daysUntil;
 import 'note_screen.dart' show NoteScreen, showNote;
 import 'project_screen.dart' show showProject;
+import 'prompts_screen.dart' show ago;
 import 'compose.dart' show AddFab;
 import 'inbox_screen.dart' show ThoughtCard, showError;
 import 'screens.dart';
@@ -203,18 +204,21 @@ String whenLabel(String? iso) {
   return 'reminds in ${d.inDays} d';
 }
 
-/// When a note was made: the time if today, else "Yesterday", "Monday" or "Dec 12".
-String madeLabel(String? iso) {
+/// How long ago something was added, short (asked 2026-12-29): "just now", "5 min ago", "3 h ago", "2 d ago"; from a
+/// week on, the date ("Dec 12").
+String addedLabel(String? iso) {
   final t = iso == null ? null : DateTime.tryParse(iso)?.toLocal();
   if (t == null) return '';
   final now = DateTime.now();
-  final days = DateTime.utc(now.year, now.month, now.day).difference(DateTime.utc(t.year, t.month, t.day)).inDays;
-  const wd = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+  if (now.difference(t).inDays < 7) return ago(iso);
   const mo = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  if (days <= 0) return '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
-  if (days == 1) return 'Yesterday';
-  if (days < 7) return wd[t.weekday - 1];
   return '${mo[t.month - 1]} ${t.day}${t.year != now.year ? ', ${t.year}' : ''}';
+}
+
+/// [addedLabel] where other dates stand beside it, so it can't be read as one of them: "added 2 d ago".
+String addedText(String? iso) {
+  final a = addedLabel(iso);
+  return a.isEmpty ? '' : 'added $a';
 }
 
 /// A reminder time as a date: "Tue 16 Dec, 09:15".
@@ -576,7 +580,7 @@ class _NotesScreenState extends State<NotesScreen> {
                             TextButton(onPressed: () => setState(_clearFilters), child: const Text('Clear')),
                           ],
                         ),
-                        for (final i in _matching(all)) NoteTile(store: store, idea: i, showProject: true, showMade: true),
+                        for (final i in _matching(all)) NoteTile(store: store, idea: i, showProject: true),
                         if (_matching(all).isEmpty)
                           Padding(
                             padding: const EdgeInsets.all(24),
@@ -585,7 +589,7 @@ class _NotesScreenState extends State<NotesScreen> {
                         if (doneFound.isNotEmpty) ...[
                           header('In Done', doneFound.length),
                           for (final i in doneFound)
-                            NoteTile(store: store, idea: i, showProject: true, showMade: true, trailing: bringBackButton(store, i)),
+                            NoteTile(store: store, idea: i, showProject: true, trailing: bringBackButton(store, i)),
                         ],
                       ] else ...[
                         if (!picking)
@@ -597,7 +601,7 @@ class _NotesScreenState extends State<NotesScreen> {
                         if (_tab == 'lists') ..._lists(context, store, all, header),
                         if (_tab == 'recent')
                           for (final i in _matching(all))
-                            if (i['status'] != 'dropped') NoteTile(store: store, idea: i, showProject: true, showMade: true),
+                            if (i['status'] != 'dropped') NoteTile(store: store, idea: i, showProject: true),
                         if (_tab == 'projects' && due.isNotEmpty) ...[
                           header('Reminders', due.length),
                           for (final i in due) NoteTile(store: store, idea: i, showProject: true),
@@ -768,7 +772,7 @@ Widget swipeNote(BuildContext context, Store store, Json idea, Widget child, {do
 );
 
 class NoteTile extends StatelessWidget {
-  const NoteTile({super.key, required this.store, required this.idea, this.showProject = false, this.swipe = true, this.number, this.trailing, this.showMade = false});
+  const NoteTile({super.key, required this.store, required this.idea, this.showProject = false, this.swipe = true, this.number, this.trailing});
   final Store store;
   final Json idea;
   final bool showProject;
@@ -776,9 +780,6 @@ class NoteTile extends StatelessWidget {
   /// Its place in a priority list (shown instead of the urgency dot).
   final int? number;
   final Widget? trailing;
-
-  /// Say when it was made (in lists ordered newest first).
-  final bool showMade;
 
   /// Swipe left to delete it (off when the row sits in a card that swipes as a whole: see [swipeNote]).
   final bool swipe;
@@ -813,7 +814,7 @@ class NoteTile extends StatelessWidget {
         title: Text(idea['title'] as String, style: theme.textTheme.bodyLarge),
         subtitle: Text(
           [
-            if (showMade) madeLabel(idea['created_at'] as String?),
+            addedLabel(idea['created_at'] as String?),
             if (showProject) projectLabel(idea['project']),
             if (idea['kind'] == 'plan') 'Plan',
             if (idea['due_at'] != null && openStatuses.contains(status) && !inDone(idea))
@@ -882,7 +883,7 @@ class DoneScreen extends StatelessWidget {
                   child: Text('Nothing here yet. A note moves here once what it asked for is built and merged.', textAlign: TextAlign.center),
                 ),
               for (final i in done)
-                NoteTile(store: store, idea: i, showProject: project == null, showMade: true, trailing: bringBackButton(store, i)),
+                NoteTile(store: store, idea: i, showProject: project == null, trailing: bringBackButton(store, i)),
             ],
           ),
         ),
@@ -1093,6 +1094,7 @@ class _PlanMergeCardState extends State<PlanMergeCard> {
                 controlAffinity: ListTileControlAffinity.leading,
                 value: _ticked.contains(n['id']),
                 title: Text('${n['title']}'),
+                subtitle: switch (addedLabel(widget.store.ideas[n['id']]?['created_at'] as String?)) { '' => null, final a => Text(a) },
                 onChanged: _busy ? null : (v) => setState(() => v == true ? _ticked.add(n['id'] as String) : _ticked.remove(n['id'])),
               ),
             if (_busy)

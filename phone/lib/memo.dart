@@ -8,7 +8,7 @@ import 'dart:typed_data';
 import 'package:record/record.dart';
 
 import 'busy.dart' show busyError;
-import 'kept.dart' show DraftText, newCid;
+import 'kept.dart' show newCid;
 import 'store.dart';
 
 /// Recorded through a foreground service on Android: the microphone stays on when the screen locks or you switch apps
@@ -21,6 +21,17 @@ const _aac = RecordConfig(encoder: AudioEncoder.aacLc, sampleRate: 16000, numCha
 /// Every box's memos stop here.
 const kMaxMemo = Duration(minutes: 5);
 
+/// One recording at a time: Android's recording service is shared, so a second one ending would silence the first (and
+/// a memo can now go on while you're on a page with a mic of its own).
+Object? _onMic;
+void claimMic(Object who) {
+  if (_onMic != null && _onMic != who) throw Exception('A voice memo is already recording. Stop that one first.');
+  _onMic = who;
+}
+void freeMic(Object who) {
+  if (_onMic == who) _onMic = null;
+}
+
 class MemoRecorder {
   MemoRecorder(this.store);
   final Store store;
@@ -31,12 +42,15 @@ class MemoRecorder {
   Completer<void>? _ended;
 
   bool get recording => _file != null;
+  /// How loud it is right now, 0 to 1.
+  Future<double> loudness() async => (((await _rec.getAmplitude()).current + 45) / 45).clamp(0.0, 1.0);
   Future<bool> hasPermission() => _rec.hasPermission();
 
   Future<void> start() async {
     final pcm = !Platform.isAndroid;   // the Mac's own app has no size to save
     final f = _file = File('${store.keeper.recordings.path}/${newCid()}.${pcm ? 'wav' : 'aac'}');
     try {
+      claimMic(this);
       final out = _out = f.openSync(mode: FileMode.write);
       if (pcm) out.writeFromSync(wavHeader(0));
       final stream = await _rec.startStream(pcm ? kPcm : _aac);
@@ -51,6 +65,7 @@ class MemoRecorder {
         } catch (_) {}   // the phone is full: what's written so far is kept
       }, onDone: ended.complete, onError: (_) {}, cancelOnError: false);
     } catch (_) {
+      freeMic(this);
       _file = null;
       _out?.closeSync();
       _out = null;
@@ -68,6 +83,7 @@ class MemoRecorder {
       await _rec.stop();
       await _ended?.future.timeout(const Duration(seconds: 2), onTimeout: () {});   // its last moments
     } catch (_) {}   // whatever the microphone says, what was written is kept
+    freeMic(this);
     await _sub?.cancel();
     final out = _out;
     _out = null;
@@ -112,9 +128,9 @@ bool tooShort(File f) => f.lengthSync() < (f.path.endsWith('.wav') ? 44 + 8000 :
 /// What you said into a box, as words in it, to check and send. The recording goes only once the words are kept with the box
 /// (also when it was closed meanwhile). No words now (the Mac is off, it heard nothing): it becomes a voice note, and this
 /// returns what to tell you.
-Future<String?> dictate(Store store, String path, DraftText box) async {
+Future<String?> dictate(Store store, String path, void Function(String words) add) async {
   try {
-    box.add(await store.transcribe(path));
+    add(await store.transcribe(path));
     File(path).deleteSync();
     return null;
   } catch (e) {

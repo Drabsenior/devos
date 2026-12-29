@@ -5,8 +5,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:http/http.dart' as http;
 import 'package:record/record.dart';
 
@@ -32,6 +34,8 @@ class LiveMemo {
   final List<Uint8List> _queue = [];   // pieces not yet confirmed by the Mac, from _sent on
   int _sent = 0, _made = 0;
   bool broken = false;
+  /// How loud the last few seconds were, 0 to 1, newest last: what the sound wave draws.
+  final levels = ValueNotifier<List<double>>(const []);
   Future<void>? _pumping;
   Future<void>? _starting;
 
@@ -43,13 +47,16 @@ class LiveMemo {
     _out = _file.openSync(mode: FileMode.write)..writeFromSync(wavHeader(0));   // the length goes in at the end
     final Stream<Uint8List> stream;
     try {
+      claimMic(this);
       stream = await _rec.startStream(kPcm);
     } catch (_) {
+      freeMic(this);
       _out!.closeSync();
       _file.deleteSync();   // nothing was recorded
       rethrow;
     }
     _sub = stream.listen((d) {
+      _hear(d);
       try {
         _out?.writeFromSync(d);
       } catch (_) {}   // the phone is full: it still goes to the Mac as you talk
@@ -57,6 +64,20 @@ class LiveMemo {
       if (_pending.length >= _piece) _cut();
     });
     _starting = _hello();
+  }
+
+  void _hear(Uint8List d) {
+    final sound = ByteData.sublistView(d), heard = <double>[];
+    for (var from = 0; from + 1 < d.length; from += 3200) {   // a tenth of a second each
+      var sum = 0.0, n = 0;
+      for (var i = from; i + 1 < min(from + 3200, d.length); i += 2, n++) {
+        final v = sound.getInt16(i, Endian.little) / 32768;
+        sum += v * v;
+      }
+      heard.add(min(1, sqrt(sqrt(sum / n)) * 1.8));
+    }
+    final all = [...levels.value, ...heard];
+    levels.value = all.sublist(max(0, all.length - 80));
   }
 
   Future<void> _hello() async {
@@ -125,6 +146,7 @@ class LiveMemo {
       await _rec.stop();
       await _sub?.cancel();
     } catch (_) {}   // whatever the microphone says, what was written is kept
+    freeMic(this);
     if (_pending.length > 0) _cut();
     final out = _out;
     _out = null;

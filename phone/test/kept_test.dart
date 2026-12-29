@@ -11,6 +11,7 @@ import 'package:devos_phone/inbox_screen.dart';
 import 'package:devos_phone/memo.dart';
 import 'package:devos_phone/phone_notes.dart';
 import 'package:devos_phone/store.dart';
+import 'package:devos_phone/talking.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -362,16 +363,16 @@ void main() {
           final s = await start();
           final box = s.draftText('task:t1')..text = 'Also';
           var f = sound('1766800000007cc.aac');
-          expect(await dictate(s, f.path, box), isNull);
+          expect(await dictate(s, f.path, box.add), isNull);
           expect(box.text, 'Also the words you said');
           expect(f.existsSync(), isFalse);
           box.dispose();   // left the page while the Mac was still listening: still in the box when it's opened again
           f = sound('1766800000008dd.aac');
-          await dictate(s, f.path, box);
+          await dictate(s, f.path, box.add);
           expect(s.draftText('task:t1').text, 'Also the words you said the words you said');
           await mac.off();
           f = sound('1766800000009ee.aac');
-          expect(await dictate(s, f.path, box), contains('kept as a voice note'));
+          expect(await dictate(s, f.path, box.add), contains('kept as a voice note'));
           expect(f.existsSync(), isTrue);
           expect(s.waiting().single.cid, '1766800000009ee');
         }));
@@ -436,6 +437,153 @@ void main() {
             await s.sendKept();
           }));
       expect(mac.taken.values.map((t) => (t['text'], t['hold'])), [('now', true), ('from the train', false)]);
+    });
+
+    testWidgets('the + sheet minimized: it records on while you go through pages; the bar stops it and opens it', (tester) async {
+      keepsTalking = true;
+      addTearDown(() => keepsTalking = false);
+      // A microphone that says what the test tells it to.
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      String? sound;
+      messenger.setMockMethodCallHandler(const MethodChannel('com.llfbandit.record/messages'), (call) async {
+        if (call.method == 'create') {
+          final id = (call.arguments as Map)['recorderId'];
+          messenger.setMockMethodCallHandler(MethodChannel('com.llfbandit.record/events/$id'), (_) async => null);
+          messenger.setMockMethodCallHandler(MethodChannel(sound = 'com.llfbandit.record/eventsRecord/$id'), (_) async => null);
+        }
+        return call.method == 'hasPermission' ? true : null;
+      });
+      Future<void> say() => messenger.handlePlatformMessage(sound!, const StandardMethodCodec().encodeSuccessEnvelope(Uint8List(32000)), (_) {});
+
+      final nav = GlobalKey<NavigatorState>();
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(411, 890);
+      addTearDown(tester.view.reset);
+      mac.port = 1;   // nothing answers
+      final s = (await tester.runAsync(start))!;
+      await tester.pumpWidget(MaterialApp(
+        navigatorKey: nav,
+        builder: (_, child) => TalkingBar(talk: s.talk, open: () => openTalk(nav.currentState!.overlay!.context, s), child: child!),
+        home: Scaffold(
+          appBar: AppBar(title: const Text('Home')),
+          floatingActionButton: AddFab(store: s),
+          // As on the phone's tabs: the mini player is part of the page.
+          bottomNavigationBar: Builder(builder: (c) => TalkingCard(talk: s.talk, docked: true, open: () => openTalk(c, s))),
+        ),
+      ));
+      Future<void> record() async {
+        await tester.tap(find.byTooltip('Add'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Record'));
+        await settle(tester);
+        await say();
+        await settle(tester);
+      }
+
+      await record();
+      expect(s.talk.recording, isTrue);
+      expect(find.byKey(const ValueKey('talk-pill')), findsNothing);   // the sheet shows it: no pill
+      await tester.tap(find.text('Minimize'));
+      await settle(tester);
+      expect(find.byTooltip('Stop'), findsNothing);
+      expect(s.talk.recording, isTrue);
+      expect(s.talk.onPage, isTrue);
+      expect(find.byKey(const ValueKey('talk-pill')), findsOneWidget);
+      final semantics = tester.ensureSemantics();
+      expect(find.semantics.byLabel('Stop'), findsOne);   // a screen reader reaches the bar too
+      semantics.dispose();
+
+      // Another page, with a mic of its own: the bar is over it too, and that mic waits.
+      nav.currentState!.push(MaterialPageRoute<void>(builder: (_) => Scaffold(body: CaptureBar(store: s, to: 'notes'))));
+      await settle(tester);
+      expect(find.byKey(const ValueKey('talk-pill')), findsOneWidget);
+      await tester.tap(find.byTooltip('Record a voice memo'));
+      await settle(tester);
+      expect(find.textContaining('already recording'), findsOneWidget);
+      expect(s.talk.recording, isTrue);
+
+      // Stop on the bar: the box comes back with the memo, to say what it becomes.
+      await tester.tap(find.byKey(const ValueKey('talk-stop')));
+      await settle(tester);
+      expect(s.talk.recording, isFalse);
+      expect(find.byKey(const ValueKey('talk-pill')), findsNothing);
+      expect(find.text('Memo ready'), findsNothing);
+      expect(s.waiting(), hasLength(1));   // the Mac is off: the whole memo waits on the phone
+      expect(onDisk('voice-recording'), hasLength(1));
+      nav.currentState!.popUntil((r) => r.isFirst);
+      await settle(tester);
+
+      // Back or a touch beside the sheet minimizes too; + finds it still going; only Cancel throws it away.
+      await record();
+      await tester.tapAt(const Offset(200, 100));
+      await settle(tester);
+      expect(find.byKey(const ValueKey('talk-pill')), findsOneWidget);
+      await tester.tap(find.byTooltip('Add'));
+      await settle(tester);
+      expect(find.byTooltip('Stop'), findsOneWidget);
+      expect(find.byKey(const ValueKey('talk-pill')), findsNothing);
+      await tester.tap(find.text('Cancel'));
+      await settle(tester);
+      expect(s.talk.recording, isFalse);
+      expect(onDisk('voice-recording'), hasLength(1));   // the first one's, still waiting; the cancelled one is gone
+      expect(s.waiting(), hasLength(1));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a mic on a page: leaving the page keeps it on; the pill opens it from anywhere, and Done sends it there', (tester) async {
+      keepsTalking = true;
+      addTearDown(() => keepsTalking = false);
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      String? sound;
+      messenger.setMockMethodCallHandler(const MethodChannel('com.llfbandit.record/messages'), (call) async {
+        if (call.method == 'create') {
+          final id = (call.arguments as Map)['recorderId'];
+          messenger.setMockMethodCallHandler(MethodChannel('com.llfbandit.record/events/$id'), (_) async => null);
+          messenger.setMockMethodCallHandler(MethodChannel(sound = 'com.llfbandit.record/eventsRecord/$id'), (_) async => null);
+        }
+        return call.method == 'hasPermission' ? true : null;
+      });
+      final nav = GlobalKey<NavigatorState>();
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(411, 890);
+      addTearDown(tester.view.reset);
+      mac.port = 1;
+      final s = (await tester.runAsync(start))!;
+      await tester.pumpWidget(MaterialApp(
+        navigatorKey: nav,
+        builder: (_, child) => TalkingBar(talk: s.talk, open: () => openTalk(nav.currentState!.overlay!.context, s), child: child!),
+        home: const Scaffold(body: Text('home')),
+      ));
+      final sent = <String>[];
+      nav.currentState!.push(MaterialPageRoute<void>(
+          builder: (_) => Scaffold(body: CaptureBar(store: s, to: 'note:n1', hint: 'Ask about this note…', onVoice: (path) {
+                sent.add(path);
+                return s.sendRecording(path, toNote: 'n1');
+              }))));
+      await settle(tester);
+      await tester.tap(find.byTooltip('Record a voice memo'));
+      await settle(tester);
+      await messenger.handlePlatformMessage(sound!, const StandardMethodCodec().encodeSuccessEnvelope(Uint8List(32000)), (_) {});
+      await settle(tester);
+      expect(s.talk.recording, isTrue);
+      expect(find.byKey(const ValueKey('talk-pill')), findsNothing);   // its own box shows it
+
+      nav.currentState!.pop();   // off to look at something else
+      await settle(tester);
+      expect(s.talk.recording, isTrue);
+      expect(find.byKey(const ValueKey('talk-pill')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('talk-pill')));
+      await settle(tester);
+      expect(find.text('For: Ask about this note'), findsOneWidget);
+      expect(find.byKey(const ValueKey('talk-pill')), findsNothing);
+      await tester.tap(find.text('Done'));
+      await settle(tester);
+      expect(s.talk.recording, isFalse);
+      expect(sent, hasLength(1));
+      expect(s.waiting('note:n1'), hasLength(1));
+      expect(find.text('For: Ask about this note'), findsNothing);
+      expect(find.byKey(const ValueKey('talk-pill')), findsNothing);
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('typed and not sent: there again after the sheet was closed, and after the app was', (tester) async {

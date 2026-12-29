@@ -9,7 +9,8 @@ and fewer steps and buttons. Answered beforehand: it is about the buttons under 
 Claude's question card; another pick stops the first and starts clean; two picks run as one task, in order.
 
 ## Decision
-1. **Buttons under a reply or a finished build:** one tap sends. Holding one (or a right click) picks several, which go with
+1. **Buttons under a reply (a chat's or a manager's, ADR 0034) or a finished build (its page or its next-step card,
+   ADR 0029):** one tap sends. Holding one (or a right click) picks several, which go with
    Send as a numbered list, "in this order, as one task". The buttons stay: tapping another replaces the first pick, until
    something else is said, the build asks something new, or it is merged.
 2. **After a memo:** the new-note sheet shows two buttons and "Other…". Where it went shows as "You picked: …" with
@@ -18,7 +19,7 @@ Claude's question card; another pick stops the first and starts clean; two picks
 3. **Claude's question card:** taps as before (pick, then Answer), because go-aheads for irreversible steps are asked
    there. Holding adds a second pick where one was asked for. After answering: "You answered: … Change".
 4. **Stop, start clean** (`companion/src/takeback.ts`): the run is stopped and waited for. A build the first pick started
-   is discarded; one it only sent a message to, or asked, has its copy put back to how it was at that moment (a commit of
+   is discarded, also one started by tapping a manager's Build card; one it only sent a message to, or asked, has its copy put back to how it was at that moment (a commit of
    the whole copy is made before every pick and answer). Then the new pick runs.
 5. **What is never undone:** merged work; the developer's own checkout (a session in "your folder" is stopped and told to
    say what it left); pushes, deploys and anything a chat or command did outside a task's copy; a build the developer has

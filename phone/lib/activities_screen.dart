@@ -469,6 +469,13 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
         if (_scroll.hasClients) _scroll.animateTo(_scroll.position.maxScrollExtent, duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
       });
 
+  /// Holds what it needs itself: a memo can be stopped after this page is gone.
+  Sent Function(String path) _voice(Store store, String id) => (path) {
+        final s = store.activitySay(id, '', audio: path);
+        if (mounted) _toBottom();
+        return s;
+      };
+
   Sent _ask(String text, {String? audio}) {
     final s = store.activitySay(widget.id, text, audio: audio);
     _toBottom();
@@ -676,7 +683,7 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
                 buildWorking: working,
                 to: 'activity:${widget.id}',
                 onAsk: _ask,
-                onVoice: (path) => _ask('', audio: path),
+                onVoice: _voice(widget.store, widget.id),
                 onBuild: _build,
               ),
             ]),

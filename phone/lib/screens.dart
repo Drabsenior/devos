@@ -6,7 +6,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import 'busy.dart';
 import 'kept.dart';
-import 'memo.dart';
+import 'talking.dart';
 import 'phone_notes.dart' show PhoneNotesScreen, WaitingLines, closeSheet, tellSent;
 import 'ideas_screen.dart' show projectLabel;
 import 'note_screen.dart' show replyStyle;
@@ -91,7 +91,7 @@ class ConnectionChip extends StatelessWidget {
     final (color, word) = store.live ? (Colors.green, 'live') : (store.lostSince != null ? (Colors.red, 'offline') : (Colors.amber, 'connecting'));
     // The bell sits beside it on every page that shows the connection, and Home on every page but Home.
     return Row(mainAxisSize: MainAxisSize.min, children: [
-      if (home && Navigator.of(context).canPop()) const HomeButton(),
+      if (home && !(ModalRoute.of(context)?.isFirst ?? true)) const HomeButton(),   // not canPop(): Home takes Back while a memo records
       NoticeBell(store: store),
       Padding(
         padding: const EdgeInsets.only(right: 4),
@@ -1465,44 +1465,45 @@ class _TaskActionsState extends State<_TaskActions> {
   late final _msg = widget.store.draftText('task:${widget.task['id']}');   // kept as you type
   bool _busy = false;
   // Say the follow-up instead of typing it: the words land in the box to check, then Send.
-  late final _rec = MemoRecorder(widget.store);
-  bool _recording = false, _hearing = false;
+  late final _talk = keepsTalking ? widget.store.talk : Talking(widget.store);
+  String get _key => 'task:${widget.task['id']}';
+  bool get _recording => _talk.recordingFor(_key);
+  bool get _hearing => _talk.hearing(_key);
+
+  @override
+  void initState() {
+    super.initState();
+    _talk
+      ..attach(_key, _msg)
+      ..addListener(_talked);
+  }
+
+  void _talked() {
+    if (mounted) setState(() {});
+  }
 
   @override
   void dispose() {
-    // Closed while recording: what you said still ends up in the box, there when you open the task again.
-    _rec.recording ? _heard().whenComplete(_rec.dispose).ignore() : _rec.dispose();
+    _talk
+      ..removeListener(_talked)
+      ..detach(_key, _msg);
+    if (!keepsTalking) _talk.stop();   // the Mac: what you said still ends up in the box
     _msg.dispose();
     super.dispose();
   }
 
-  Future<String?> _heard() async {
-    final store = widget.store, box = _msg, path = await _rec.stop();
-    if (mounted) {
-      setState(() {
-        _recording = false;
-        _hearing = path != null;
-      });
-    }
-    return path == null ? null : dictate(store, path, box);
-  }
-
   Future<void> _mic() async {
-    final m = ScaffoldMessenger.of(context);
+    if (_recording) return _talk.stop();
+    final m = ScaffoldMessenger.of(context), talk = _talk, key = _key;
+    final of = 'the follow-up box of the ${widget.task['project']} build';
     try {
-      if (_recording) {
-        final said = await _heard();
-        if (said != null) m.showSnackBar(SnackBar(content: Text(said)));
-        return;
-      }
-      if (!await _rec.hasPermission()) throw Exception('DevOS needs the microphone. Allow it in Settings → Apps → DevOS.');
-      await _rec.start();
-      if (!mounted) return _rec.cancel();
-      setState(() => _recording = true);
+      await talk.record(key, label: 'A follow-up on the ${widget.task['project']} build', done: (path) async {
+        final r = await talk.intoBox(key, path);
+        final say = r.error ?? (r.elsewhere ? 'What you said is in $of.' : null);
+        if (say != null && m.mounted) m.showSnackBar(SnackBar(content: Text(say)));
+      });
     } catch (e) {
       m.showSnackBar(SnackBar(content: Text(busyError(e))));
-    } finally {
-      if (mounted) setState(() => _hearing = false);
     }
   }
 
@@ -1533,7 +1534,9 @@ class _TaskActionsState extends State<_TaskActions> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => MicShown(talk: _talk, owner: _key, child: _actions(context));
+
+  Widget _actions(BuildContext context) {
     final t = widget.task;
     final id = t['id'] as String;
     final status = t['status'] as String;

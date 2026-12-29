@@ -10,7 +10,7 @@ import 'package:flutter/material.dart';
 import 'busy.dart';
 import 'ideas_screen.dart' show NotesScreen, general, projectLabel;
 import 'inbox_screen.dart' show showError;
-import 'memo.dart';
+import 'talking.dart';
 import 'note_screen.dart' show showNote;
 import 'project_picker.dart' show pickProject;
 import 'project_screen.dart' show showProject;
@@ -637,37 +637,50 @@ class _SaySheet extends StatefulWidget {
 
 class _SaySheetState extends State<_SaySheet> {
   late final _text = widget.store.draftText('say:${widget.question}', original: widget.now)..addListener(() => setState(() {}));
-  late final _rec = MemoRecorder(widget.store);
-  DateTime? _since;
-  Timer? _tick;
+  late final _talk = keepsTalking ? widget.store.talk : Talking(widget.store);
+  String get _key => 'say:${widget.question}';
+  String? _error;
 
-  Future<void> _start() async {
-    if (!await _rec.hasPermission()) throw Exception('DevOS needs the microphone. Allow it in Settings → Apps → DevOS.');
-    await _rec.start();
-    if (!mounted) return _rec.cancel();
-    setState(() => _since = DateTime.now());
-    _tick = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
+  @override
+  void initState() {
+    super.initState();
+    _talk
+      ..attach(_key, _text)
+      ..addListener(_talked);
   }
 
-  Future<void> _stop() async {
-    _tick?.cancel();
-    final store = widget.store, box = _text, path = await _rec.stop();
-    if (mounted) setState(() => _since = null);
-    final said = path == null ? null : await dictate(store, path, box);
-    if (said != null && mounted) throw Exception(said);   // the button shows it
+  void _talked() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _start() async {
+    final m = ScaffoldMessenger.of(context), talk = _talk, key = _key, original = widget.now;
+    setState(() => _error = null);
+    await talk.record(key, label: 'An answer: ${widget.question}', done: (path) async {
+      final r = await talk.intoBox(key, path, original: original);
+      if (mounted) {
+        setState(() => _error = r.error);
+      } else {
+        final say = r.error ?? (r.elsewhere ? 'Your answer is kept: tap the mic on that question to see it.' : null);
+        if (say != null && m.mounted) m.showSnackBar(SnackBar(content: Text(say)));
+      }
+    });
   }
 
   @override
   void dispose() {
-    _tick?.cancel();
-    // Closed while recording: what you said is in the box when you open this question again.
-    _rec.recording ? _stop().whenComplete(_rec.dispose).ignore() : _rec.dispose();
+    _talk
+      ..removeListener(_talked)
+      ..detach(_key, _text);
+    if (!keepsTalking) _talk.stop();   // closed while recording: what you said is in the box when you open it again
     _text.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => Padding(
+  Widget build(BuildContext context) => MicShown(talk: _talk, owner: _key, child: _sheet(context));
+
+  Widget _sheet(BuildContext context) => Padding(
         padding: EdgeInsets.fromLTRB(20, 0, 20, 16 + MediaQuery.viewInsetsOf(context).bottom),
         child: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -681,20 +694,21 @@ class _SaySheetState extends State<_SaySheet> {
               textCapitalization: TextCapitalization.sentences,
               decoration: const InputDecoration(border: OutlineInputBorder(), hintText: 'Write it, or tap the microphone'),
             ),
+            if (_error != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error))),
             const SizedBox(height: 12),
             Row(children: [
               // Expanded: "Recording 0:12, tap to stop" is long at large text sizes.
               Expanded(
                 child: Align(
                   alignment: Alignment.centerLeft,
-                  child: _since != null
-                      ? BusyButton.tonal(icon: Icons.stop, label: Text('Stop (${DateTime.now().difference(_since!).inSeconds} s)'), onPressed: _stop)
+                  child: _talk.recordingFor(_key)
+                      ? BusyButton.tonal(icon: Icons.stop, label: Text('Stop (${_talk.length.inSeconds} s)'), onPressed: () async => _talk.stop())
                       : BusyButton.tonal(icon: Icons.mic_none, label: const Text('Say it'), onPressed: _start),
                 ),
               ),
               const SizedBox(width: 8),
               FilledButton(
-                onPressed: _since != null
+                onPressed: _talk.recordingFor(_key) || _talk.hearing(_key)
                     ? null
                     : () {
                         final t = _text.text.trim();

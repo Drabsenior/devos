@@ -1,12 +1,14 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 
+import 'compose.dart' show openTalk;
 import 'desktop_shell.dart';
 import 'home.dart';
 import 'notices.dart';
 import 'push.dart';
 import 'screens.dart';
 import 'store.dart';
+import 'talking.dart';
 import 'windows.dart';
 
 final navigatorKey = GlobalKey<NavigatorState>();
@@ -37,7 +39,19 @@ class DevOSApp extends StatelessWidget {
       navigatorKey: windowKey == null ? navigatorKey : null,
       title: 'DevOS',
       // The newest notification pops up over any page (on the Mac: in the window you're in).
-      builder: (context, child) => NoticePopup(store: store, navigator: navigatorKey, child: child ?? const SizedBox.shrink()),
+      // And above every page, the voice memo that goes on while its box is closed (talking.dart).
+      builder: (context, child) => NoticePopup(
+        store: store,
+        navigator: navigatorKey,
+        child: TalkingBar(
+          talk: store.talk,
+          open: () {
+            final over = navigatorKey.currentState?.overlay?.context;
+            if (over != null) openTalk(over, store);
+          },
+          child: child ?? const SizedBox.shrink(),
+        ),
+      ),
       theme: roundedTheme(Brightness.light),
       darkTheme: roundedTheme(Brightness.dark),
       home: ListenableBuilder(
@@ -45,7 +59,7 @@ class DevOSApp extends StatelessWidget {
         builder: (context, _) {
           if (!store.loaded) return const Scaffold(body: Center(child: CircularProgressIndicator()));
           if (windowKey != null && store.pairing != null) return windowPage(store, windowKey!);
-          return store.pairing == null ? PairScreen(store: store) : onMac ? DesktopShell(store: store) : HomeScreen(store: store);
+          return store.pairing == null ? PairScreen(store: store) : onMac ? DesktopShell(store: store) : PhoneShell(store: store);
         },
       ),
     );

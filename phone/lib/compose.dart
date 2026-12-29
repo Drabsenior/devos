@@ -6,11 +6,10 @@ import 'package:flutter/services.dart';
 import 'busy.dart';
 import 'ideas_screen.dart' show projectLabel;
 import 'kept.dart';
-import 'memo.dart' show kMaxMemo;
 import 'screens.dart' show TaskScreen, WhereChoice;
 import 'note_screen.dart';
 import 'start_where.dart';
-import 'live_memo.dart';
+import 'talking.dart';
 import 'phone_notes.dart' show closeSheet, sayKept, tellSent;
 import 'run_status.dart' show ClaudeChip;
 import 'store.dart';
@@ -24,6 +23,10 @@ class AddFab extends StatelessWidget {
   Widget build(BuildContext context) =>
       FloatingActionButton(heroTag: 'add', tooltip: 'Add', onPressed: () => showCompose(context, store), child: const Icon(Icons.add));
 }
+
+/// From the pill: back to where that memo is shown.
+void openTalk(BuildContext context, Store store) =>
+    store.talk.recording && store.talk.owner != null ? showListening(context, store.talk) : showCompose(context, store);
 
 Future<void> showCompose(BuildContext context, Store store) => showModalBottomSheet(
       context: context,
@@ -76,7 +79,10 @@ class _ComposeState extends State<_Compose> {
   /// What you type is kept on this phone as you type: closed by a touch beside the sheet, it's here when you open it again.
   late final _text = widget.store.draftText(widget.inline ? 'compose:box' : 'compose');   // each has its own words
   final _focus = FocusNode();
-  LiveMemo? _live;
+  /// The + sheet on the phone shares one memo, which goes on when the sheet is closed; any other box has its own.
+  bool get _stays => keepsTalking && !widget.inline;
+  late final Talking _talk = _stays ? widget.store.talk : Talking(widget.store);
+  bool _shows = false;   // this box is on top, showing the mic or what it records
   /// The words just sent: saved on this phone (the box is empty again), on their way to the Mac.
   String? _sent;
   /// A voice memo sent "on hold": the sheet stays open with its words and what DevOS thinks it is, until you pick.
@@ -89,9 +95,6 @@ class _ComposeState extends State<_Compose> {
   /// The Mac couldn't be reached: the memo waits on the phone, with its words made here.
   Kept? _offline;
   bool _transcribingHere = false, _offlineDone = false;
-  DateTime? _recStart;
-  Timer? _tick;
-
   bool _busy = false;
   String? _error;
 
@@ -100,6 +103,24 @@ class _ComposeState extends State<_Compose> {
     super.initState();
     _focus.addListener(() => setState(() {}));
     _text.addListener(() => setState(() {}));
+    _talk.addListener(_talked);
+  }
+
+  void _talked() {
+    if (!mounted) return;
+    setState(() {});
+    if (_shows && _talk.ended) _finish().ignore();   // stopped here, on the bar, or at the time limit
+  }
+
+  /// Kept up to date from build: while no box shows the memo, the bar above every page does.
+  void _showing(bool shows) {
+    if (shows == _shows) return;
+    _shows = shows;
+    final talk = _talk;
+    scheduleMicrotask(() {   // after this frame: the bar redraws
+      talk.shown(null, shows);
+      if (shows) _talked();
+    });
   }
 
   /// Empty again, for the next note (the box on a page).
@@ -121,11 +142,16 @@ class _ComposeState extends State<_Compose> {
 
   @override
   void dispose() {
-    _tick?.cancel();
-    final store = widget.store, live = _live, id = _held, waits = _offline, words = _words;
+    _talk.removeListener(_talked);
+    final store = widget.store, talk = _talk, id = _held, waits = _offline, words = _words;
     final text = words?.text.trim() ?? '', edited = _edited && text.isNotEmpty, chose = _chose, offlineDone = _offlineDone;
-    // Closed while recording (Back, a swipe): what was said is kept and sent, as if Stop. Only Cancel throws it away.
-    live?.stop().then((r) => r.id == null ? null : store.releaseThought(r.id!)).whenComplete(live.dispose).ignore();
+    // Closed while recording (Back, a swipe): the + sheet on the phone only minimizes it. Elsewhere what was said is kept
+    // and sent, as if Stop. Only Cancel throws it away.
+    if (!_stays) {
+      talk.stop();
+      talk.take()?.then((r) => r.id == null ? null : store.releaseThought(r.id!)).ignore();
+    }
+    if (_shows) scheduleMicrotask(() => talk.shown(null, false));
     // After this frame: the store tells every page about it, and none may redraw while this one goes.
     Future.microtask(() {
       if (id != null && !chose) {
@@ -154,45 +180,34 @@ class _ComposeState extends State<_Compose> {
   }
 
   Future<void> _record() async {
-    final focus = FocusScope.of(context), live = LiveMemo(widget.store);   // it streams while you talk: the words come as you go
+    if (!widget.inline) FocusScope.of(context).unfocus();   // the keyboard goes; on a page the box keeps ⌘⇧D to stop
+    setState(() => _error = null);
     try {
-      if (!await live.hasPermission()) throw Exception('DevOS needs the microphone. Allow it in Settings → Apps → DevOS.');
-      if (!widget.inline) focus.unfocus();   // the keyboard goes; on a page the box keeps ⌘⇧D to stop
-      await live.start();
+      await _talk.start();
     } catch (e) {
-      live.dispose();
       if (mounted) setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
       return;
     }
-    if (!mounted) return live.cancel().whenComplete(live.dispose);
-    setState(() {
-      _live = live;
-      _recStart = DateTime.now();
-      _error = null;
-    });
-    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted) return;
-      if (DateTime.now().difference(_recStart!) >= kMaxMemo) {
-        _stop();
-      } else {
-        setState(() {});
-      }
-    });
+    if (!mounted && !_stays) await _talk.cancel();
   }
 
   Future<void> _stop({bool cancel = false}) async {
-    _tick?.cancel();
-    final live = _live;
-    if (live == null) return;
-    final m = ScaffoldMessenger.maybeOf(context), nav = Navigator.of(context), store = widget.store;
-    setState(() {
-      _live = null;
-      _recStart = null;
-      _busy = !cancel;
-    });
+    if (!cancel) return _talk.stop();   // [_talked] takes it from here
     try {
-      if (cancel) return await live.cancel();
-      final r = await live.stop();
+      await _talk.cancel();
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+    }
+  }
+
+  /// The memo that was just stopped: what it is, to pick from.
+  Future<void> _finish() async {
+    final heard = _talk.take();
+    if (heard == null) return;
+    final m = ScaffoldMessenger.maybeOf(context), nav = Navigator.of(context), store = widget.store;
+    setState(() => _busy = true);
+    try {
+      final r = await heard;
       if (!mounted) {
         if (r.id != null) await store.releaseThought(r.id!);   // nobody is here to say what it is: filed like any other
         if (r.kept != null) sayKept(m, nav, store, r.kept!.refused ? r.kept!.error : null);
@@ -206,7 +221,6 @@ class _ComposeState extends State<_Compose> {
     } catch (e) {
       if (mounted) setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
     } finally {
-      live.dispose();
       if (mounted) setState(() => _busy = false);
     }
   }
@@ -498,7 +512,7 @@ class _ComposeState extends State<_Compose> {
   Widget _liveWords(ThemeData theme) => ListenableBuilder(
         listenable: widget.store,
         builder: (context, _) {
-          final words = (widget.store.inbox[_live?.id]?['text'] as String?) ?? '';
+          final words = _talk.words;
           return Padding(
             padding: const EdgeInsets.only(top: 12, left: 8, right: 8),
             child: ConstrainedBox(
@@ -541,7 +555,7 @@ class _ComposeState extends State<_Compose> {
               contentPadding: const EdgeInsets.all(16),
             ),
           ),
-          if (rec && _live != null) _liveWords(theme),
+          if (rec) _liveWords(theme),
           if (_error != null) Padding(padding: const EdgeInsets.only(top: 8, left: 8), child: Text(_error!, style: TextStyle(color: theme.colorScheme.error))),
           const SizedBox(height: 10),
           Row(children: [
@@ -575,11 +589,24 @@ class _ComposeState extends State<_Compose> {
     );
   }
 
+  /// The sheet while it records.
+  Widget _listening(ThemeData theme) => ListeningView(
+        talk: _talk,
+        onCancel: () => _stop(cancel: true),
+        onDone: _stop,
+        onMinimize: _stays ? () => closeSheet(context) : null,
+        below: Column(mainAxisSize: MainAxisSize.min, children: [
+          Align(alignment: Alignment.centerLeft, child: _liveWords(theme)),
+          if (_error != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_error!, style: TextStyle(color: theme.colorScheme.error))),
+        ]),
+      );
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final rec = _recStart != null;
-    final d = rec ? DateTime.now().difference(_recStart!) : Duration.zero;
+    final rec = _talk.recordingFor(null);   // another box's memo is not this one's
+    final d = _talk.length;
+    _showing((ModalRoute.isCurrentOf(context) ?? true) && _offline == null && _sent == null && _held == null);
     final typing = (_focus.hasFocus && MediaQuery.viewInsetsOf(context).bottom > 0) || _text.text.trim().isNotEmpty;
     if (_offline != null) {
       return Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 16), child: SafeArea(top: false, child: _offlineView(theme)));
@@ -612,6 +639,7 @@ class _ComposeState extends State<_Compose> {
       );
     }
     if (widget.inline) return _pageBox(theme, rec, d);
+    if (rec) return _listening(theme);
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
       child: SafeArea(
@@ -619,20 +647,7 @@ class _ComposeState extends State<_Compose> {
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
             Expanded(
-              child: rec
-                  ? Container(
-                      height: 52,
-                      padding: const EdgeInsets.symmetric(horizontal: 20),
-                      decoration: BoxDecoration(color: theme.colorScheme.errorContainer, borderRadius: BorderRadius.circular(28)),
-                      child: Row(children: [
-                        Icon(Icons.fiber_manual_record, color: Colors.red.shade400, size: 18),
-                        const SizedBox(width: 8),
-                        Text('Recording ${d.inMinutes}:${(d.inSeconds % 60).toString().padLeft(2, '0')}', style: theme.textTheme.titleMedium),
-                        const Spacer(),
-                        TextButton(onPressed: () => _stop(cancel: true), child: const Text('Cancel')),
-                      ]),
-                    )
-                  : TextField(
+              child: TextField(
                       controller: _text,
                       focusNode: _focus,
                       minLines: 1,
@@ -657,18 +672,17 @@ class _ComposeState extends State<_Compose> {
               child: _busy
                   ? const SizedBox(key: ValueKey('busy'), width: 52, height: 52,
                       child: Center(child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))))
-                  : typing && !rec
+                  : typing
                   ? IconButton.filled(key: const ValueKey('send'), tooltip: 'Send', iconSize: 24, onPressed: _send, icon: const Icon(Icons.send))
                   : IconButton.filledTonal(
-                      key: ValueKey(rec ? 'stop' : 'mic'),
-                      tooltip: rec ? 'Stop' : 'Record',
+                      key: const ValueKey('mic'),
+                      tooltip: 'Record',
                       iconSize: 26,
-                      onPressed: rec ? _stop : _record,
-                      icon: Icon(rec ? Icons.stop : Icons.mic_none),
+                      onPressed: _record,
+                      icon: const Icon(Icons.mic_none),
                     ),
             ),
           ]),
-          if (rec && _live != null) _liveWords(theme),
           if (_error != null) Padding(padding: const EdgeInsets.only(top: 8, left: 8), child: Text(_error!, style: TextStyle(color: theme.colorScheme.error))),
         ]),
       ),

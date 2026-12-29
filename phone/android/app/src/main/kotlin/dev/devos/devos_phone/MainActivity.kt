@@ -14,8 +14,14 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "devos/run").setMethodCallHandler { call, result ->
-            @Suppress("UNCHECKED_CAST")
-            RunOnPhone.handle(this, call.method, call.arguments as? Map<String, Any?>, result)
+            // Back on Home while a voice memo records: leave the app without closing it.
+            if (call.method == "toBack") {
+                moveTaskToBack(true)
+                result.success(null)
+            } else {
+                @Suppress("UNCHECKED_CAST")
+                RunOnPhone.handle(this, call.method, call.arguments as? Map<String, Any?>, result)
+            }
         }
     }
 

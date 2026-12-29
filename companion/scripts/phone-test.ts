@@ -97,7 +97,9 @@ async function scrollTo(re: RegExp, swipes = 6) {   // down first, then back up
   }
   return n;
 }
-const toTaskList = () => menu('Tasks');   // "New task" is on the Tasks page
+/** The Now tab: what needs you, what's working, what finished; "New task" is there. */
+async function toNow() { await toHome(); await tap(/^Now\n/); await sleep(600); }
+const toTaskList = toNow;
 async function newTask(prompt: string, queue = false) {
   await tap(/^New task$/);
   await tap(/^Project$/);
@@ -114,9 +116,9 @@ try {
   await step('app open on Home, connected', async () => { await toHome(); await waitFor(/^live$/, 20_000); });
   const ONLY = process.env.ONLY;   // ONLY=leave or ONLY=inbox runs just that part
   if (!ONLY) {
-  await step('Mac line shows power state', async () => { await waitFor(/On (power|battery)/); shot('1-task-list'); });
+  await step('Mac line shows power state', async () => { await waitFor(/On power|Battery \d+%/); shot('1-task-list'); });
 
-  await step('start a task from the phone', () => newTask('Create a file PHONE_TEST.md containing the word ok. Then reply done.'));
+  await step('start a task from the phone', async () => { await toTaskList(); await newTask('Create a file PHONE_TEST.md containing the word ok. Then reply done.'); });
   await step('approval card appears; Allow', async () => { await waitFor(/The agent wants to/, 60_000); shot('2-approval'); await tap(/^Allow$/); });
   await step('task finishes', async () => { await waitFor(/Finished/, 90_000); shot('3-finished'); });
   await step('review shows the file and a clean merge', async () => {
@@ -147,7 +149,7 @@ try {
   await toTaskList();
   await step('queue a task for before you leave', async () => { await newTask('Create a file LEAVE_TEST.md containing ok. Then reply done.', true); await sleep(800); });
   await step('Before you leave shows the Mac checks and the queued task', async () => {
-    await menu('Tasks'); await tap(/^Before you leave\n/);   // the banner: title and subtitle in one node
+    await toNow(); await tap(/^Before you leave\n/);   // the banner: title and subtitle in one node
     await waitFor(/^Your Mac$/, 20_000); await waitFor(/Claude Code and git found/); await waitFor(/LEAVE_TEST\.md/);
     const s = texts(); say(`leave screen: ${JSON.stringify(s.filter(t => /Run|Edit|asks|approved|said no|Start \d/.test(t)))}`);
     shot('8-before-you-leave');
@@ -247,7 +249,7 @@ try {
       });
     } finally { await api('/api/usage/notify', before); }
   }
-  await menu('Tasks');
+  await toNow();
   await step('tasks are grouped by project', async () => {
     const projects = (await (await import('../src/agent.ts')).listProjects());
     await waitFor(new RegExp(`^(${projects.join('|')})\\n`), 10_000); shot('19-tasks-by-project');
@@ -651,7 +653,7 @@ if (process.env.RETURN) {   // back to the chat the developer was in, whatever h
       const here = onHome() ? screen().find(n => re.test(n.text) && n.y > 300 && n.y < 1900) : undefined;   // often still in view
       if (!here) await toHome();
       const onHomePage = ['waiting_approval', 'running', 'paused_offline', 'queued'].includes(task.status);   // a finished one isn't in Active: straight to its project's page
-      if (!here) try { if (!onHomePage) throw 0; await scrollTo(re, 8); } catch { await menu('Tasks'); await tap(new RegExp(`^${task.project}\\n`)); await scrollTo(re, 8); }   // not among Active's first rows: its project's page has it
+      if (!here) try { if (!onHomePage) throw 0; await scrollTo(re, 8); } catch { await toNow(); await tap(new RegExp(`^${task.project}\\n`)); await scrollTo(re, 8); }   // not among Active's first rows: its project's page has it
       await tap(re); await sleep(1500);
       if (onHome()) throw new Error('still on Home');
       await waitFor(re, 10_000);

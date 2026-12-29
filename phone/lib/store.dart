@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'kept.dart';
+import 'talking.dart';
 import 'offline_stt.dart';
 
 class Pairing {
@@ -893,6 +894,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   /// The app's own folder on this phone (a test gives its own).
   static Future<Directory> Function() home = getApplicationDocumentsDirectory;
   Keeper keeper = Keeper();
+  /// The + sheet's voice memo, which goes on while the sheet is closed.
+  late final talk = Talking(this);
   /// What the Mac doesn't have yet, oldest first; for one place only, with [to].
   List<Kept> waiting([String? to]) => to == null ? keeper.items : keeper.items.where((k) => k.to == to).toList();
   DateTime _keptTried = DateTime(2000), _refusedTried = DateTime(2000);

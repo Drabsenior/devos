@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'autorun_screen.dart';
 import 'batch_screen.dart' show BatchCard, BatchScreen, batchLine, inRunningBatch;
@@ -24,12 +25,75 @@ import 'live_screen.dart';
 import 'activities_screen.dart';
 import 'due_screen.dart' show DueCard, DueScreen;
 import 'jobs_screen.dart';
+import 'talking.dart';
+
+/// The phone's two tabs (asked 2026-12-28: "a separate place where what's recently been going on shows up"): Home, and
+/// Now (jobs_screen.dart). Back on Now goes to Home.
+class PhoneShell extends StatefulWidget {
+  const PhoneShell({super.key, required this.store});
+  final Store store;
+
+  @override
+  State<PhoneShell> createState() => _PhoneShellState();
+}
+
+class _PhoneShellState extends State<PhoneShell> {
+  int _at = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final tabs = ListenableBuilder(
+      listenable: widget.store,
+      builder: (context, _) {
+        final needs = needsYouCount(widget.store);
+        return NavigationBar(
+          selectedIndex: _at,
+          onDestinationSelected: (i) => setState(() => _at = i),
+          destinations: [
+            const NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home), label: 'Home'),
+            NavigationDestination(
+              icon: Badge(isLabelVisible: needs > 0, label: Text('$needs'), child: const Icon(Icons.bolt_outlined)),
+              selectedIcon: Badge(isLabelVisible: needs > 0, label: Text('$needs'), child: const Icon(Icons.bolt)),
+              label: 'Now',
+            ),
+          ],
+        );
+      },
+    );
+    final talk = widget.store.talk;
+    // A voice memo that goes on while you browse sits just above the tabs.
+    final bar = Column(mainAxisSize: MainAxisSize.min, children: [
+      TalkingCard(talk: talk, docked: true, open: () => openTalk(context, widget.store)),
+      tabs,
+    ]);
+    return ListenableBuilder(
+      listenable: talk,
+      // While a voice memo records, Back on Home only leaves the app: closing it would end the memo.
+      builder: (context, tabs) => PopScope(
+        canPop: _at == 0 && !talk.recording,
+        onPopInvokedWithResult: (popped, _) {
+          if (popped) return;
+          if (_at != 0) return setState(() => _at = 0);
+          const MethodChannel('devos/run').invokeMethod<void>('toBack').ignore();
+        },
+        child: tabs!,
+      ),
+      // Both kept, so each stays where you scrolled it.
+      child: IndexedStack(index: _at, children: [
+        HeroMode(enabled: _at == 0, child: HomeScreen(store: widget.store, bottomBar: bar)),
+        HeroMode(enabled: _at == 1, child: JobsScreen(store: widget.store, bottomBar: bar)),
+      ]),
+    );
+  }
+}
 
 /// The dashboard: status tiles (connection, Mac, session, week, tasks, automatic runs), then only what's due.
 /// The "+" adds a note or a task; everything else is in the menu.
 class HomeScreen extends StatelessWidget {
-  const HomeScreen({super.key, required this.store});
+  const HomeScreen({super.key, required this.store, this.bottomBar});
   final Store store;
+  /// The phone's tabs, when this is one of them.
+  final Widget? bottomBar;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -315,6 +379,7 @@ class HomeScreen extends StatelessWidget {
           ],
         ),
         drawer: onMac ? null : AppMenu(store: store),
+        bottomNavigationBar: bottomBar,
         floatingActionButton: onMac ? null : AddFab(store: store),
         // Until the first sync after opening, one steady "Syncing" (not empty tiles that fill in one by one).
         body: !store.synced
@@ -529,7 +594,7 @@ class HomeScreen extends StatelessWidget {
           Semantics(container: true, child: Row(children: [
             Text('Recent', style: theme.textTheme.titleLarge),
             const Spacer(),
-            TextButton(onPressed: () => go(JobsScreen(store: store)), child: const Text('All jobs')),
+            TextButton(onPressed: () => go(JobsScreen(store: store)), child: const Text('See all')),
           ])),
           const SizedBox(height: 8),
           ...(open ? rows : rows.take(FoldedSection.first)),
@@ -851,13 +916,6 @@ class AppMenu extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.fromLTRB(28, 16, 16, 8),
           child: Text('DevOS', style: Theme.of(context).textTheme.titleLarge),
-        ),
-        item(
-          Icons.task_alt,
-          'Jobs',
-          'Builds and investigations: now, stopped, finished',
-          () => go(JobsScreen(store: store)),
-          badge: store.pending().length,
         ),
         item(
           Icons.notes,

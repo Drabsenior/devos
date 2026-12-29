@@ -11,6 +11,7 @@ import 'inbox_screen.dart' show CaptureBar, ThoughtCard, showError;
 import 'session.dart';
 import 'screens.dart' show TaskScreen, HomeButton;
 import 'notices.dart' show ShowsTask, askingTask, askingChat;
+import 'kept.dart' show Sent;
 import 'store.dart';
 import 'windows.dart' show OwnWindowButton;
 import 'threads_screen.dart' show showThread;
@@ -376,7 +377,7 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
               held: store.pendingChat(chatId).isNotEmpty,
               buildWorking: const ['running', 'waiting_approval', 'queued', 'paused_offline'].contains(store.tasks[idea['task_id']]?['status']),
               onAsk: (t) => store.noteSay(_ideaId!, t, code: _code),
-              onVoice: (path) => store.sendRecording(path, toNote: _ideaId!, code: _code),
+              onVoice: _voice(store, _ideaId!, _code),
               onBuild: (t) async {
                 final m = ScaffoldMessenger.of(context);
                 final how = await store.sessionBuild('note', _ideaId!, t);
@@ -389,7 +390,7 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
               to: 'note:$_ideaId',
               hint: store.pendingChat(chatId).isNotEmpty ? 'Tap a button above, or say something else…' : writing ? 'Claude is writing…' : 'Ask, or say what to fix or build…',
               onText: (t) => store.noteSay(_ideaId!, t, code: _code),
-              onVoice: (path) => store.sendRecording(path, toNote: _ideaId!, code: _code),
+              onVoice: _voice(store, _ideaId!, _code),
             ),
         ]),
       );
@@ -1007,3 +1008,6 @@ class KindChip extends StatelessWidget {
     );
   }
 }
+
+/// Holds what it needs itself: a memo can be stopped after its page is gone.
+Sent Function(String path) _voice(Store store, String note, bool code) => (path) => store.sendRecording(path, toNote: note, code: code);

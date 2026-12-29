@@ -100,7 +100,9 @@ class _DesignPanelState extends State<DesignPanel> {
         final safe = MediaQuery.paddingOf(context), keys = MediaQuery.viewInsetsOf(context).bottom;
         final wide = box.maxWidth >= 600;
         final width = wide ? 380.0 : box.maxWidth - 16;
-        final room = box.maxHeight - safe.vertical - keys - 16;
+        // On the phone it rests above the tabs, so you can go from one to the next while it's open.
+        final rest = keys > 0 ? keys : safe.bottom + (onMac || wide ? 0 : 80);
+        final room = box.maxHeight - safe.top - rest - 16;
         final height = _folded ? 56.0 : (wide ? 460.0 : box.maxHeight * 0.46).clamp(0.0, room);
         final freeUp = (room - height).clamp(0.0, double.infinity), freeLeft = wide ? box.maxWidth - width - 32 : 0.0;
         // Kept inside the window, also after it got smaller or the panel unfolded.
@@ -108,7 +110,7 @@ class _DesignPanelState extends State<DesignPanel> {
         return Stack(children: [
           Positioned(
             right: (wide ? 16 : 8) + at.dx,
-            bottom: 8 + (keys > 0 ? keys : safe.bottom) + at.dy,
+            bottom: 8 + rest + at.dy,
             width: width,
             height: height,
             child: FocusScope(
@@ -401,7 +403,7 @@ class _SectionsTab extends _Tab {
     final theme = Theme.of(context);
     final look = looks.now;
     // The Overview on the Mac has no tiles; where they are in the order is kept for what it is.
-    final rows = [for (final s in look.sections) if (!(s == 'tiles' && onMac)) s];
+    final rows = [for (final s in look.sections) if (!(s == 'glance' && onMac)) s];
     return ReorderableListView(
       padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
       buildDefaultDragHandles: false,
@@ -412,7 +414,7 @@ class _SectionsTab extends _Tab {
       onReorder: (from, to) => looks.change((l) {
         final moved = [...rows];
         moved.insert(to > from ? to - 1 : to, moved.removeAt(from));
-        return l.copyWith(sections: [if (rows.length < l.sections.length) 'tiles', ...moved]);
+        return l.copyWith(sections: [if (rows.length < l.sections.length) 'glance', ...moved]);
       }),
       children: [
         for (final (i, s) in rows.indexed)

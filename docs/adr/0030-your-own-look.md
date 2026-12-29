@@ -10,7 +10,8 @@ Said by voice: "Some kind of design choices. Let's say border roundness. Let's s
 1. **A look** (`Look` in `phone/lib/look.dart`) is one small set of values: corners, text size, spacing, color, strength, light or dark, button and card style, and Home's sections in order with the hidden ones. `lookTheme` turns it into the app's theme. With nothing changed it is exactly the look DevOS had (a test compares them).
 2. **A panel over the app** (`design_panel.dart`), above every page, not a settings page with a sample: each slider moves the real pages. It can be dragged out of the way and folded, and the app under it works. The panel's own corners, spacing and text stay as they come, so a slider never moves away under the finger. Undo takes back a whole drag.
 3. **Saved looks:** a small picture of each; a tap puts the whole app in it. Changes not saved yet are one more of them, and stay while you look at another.
-4. **"Needs you", when hidden, still shows while Claude waits for your answer**: hiding it must not leave a build waiting unseen.
+4. **"Needs you", when hidden, still shows while Claude waits for your answer**: hiding it must not leave a build waiting unseen. A new DevOS waiting to be installed likewise stays at the top until you say later.
+   The sections are those of Home as ADR 0035 arranged it. On the Mac's Overview their three columns stay as that arranged them until you move a section; then they fill from the left in your order. On the phone the panel rests above the tabs.
 5. **Kept on each device** (shared preferences): the phone and the Mac have different sections and screens.
 
 For new screens: `rounded(context, 14)` instead of `BorderRadius.circular(14)`, and `spaced(context, …)` for gaps between cards; the number is the one in DevOS's own look.

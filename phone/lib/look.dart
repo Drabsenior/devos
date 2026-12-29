@@ -4,6 +4,7 @@
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -11,14 +12,16 @@ import 'store.dart' show Json, onMac;
 
 final looks = Looks();
 
-/// Home's sections, in the order they come in. On the Mac they are the Overview's, which has no tiles.
+/// Home's sections, in the order they come in. On the Mac they are the Overview's, which has no strip at the top.
 const homeSections = {
-  'tiles': 'Status tiles',
+  'glance': 'Mac and usage',
   'batch': 'Batch run',
+  'sessions': 'Sessions',
+  'waiting': 'To merge or install',
   'needs': 'Needs you',
-  'active': 'Active',
-  'recent': 'Recent',
+  'reminders': 'Reminders',
   'today': 'Today',
+  'ready': 'Ready to start',
 };
 
 const buttonStyles = {'filled': 'Filled', 'soft': 'Soft', 'outlined': 'Outlined', 'raised': 'Raised'};
@@ -40,7 +43,7 @@ class Look {
     this.mode = 'system',
     this.buttons = 'filled',
     this.cards = 'soft',
-    this.sections = const ['tiles', 'batch', 'needs', 'active', 'recent', 'today'],
+    this.sections = const ['glance', 'batch', 'sessions', 'waiting', 'needs', 'reminders', 'today', 'ready'],
     this.hidden = const {},
   });
 
@@ -413,13 +416,31 @@ ThemeData lookTheme(Look look, Brightness b) {
   );
 }
 
-/// Home's sections to show, in your order. "Needs you" also shows while hidden when Claude [waits] for your answer.
-List<String> shownSections(Look look, {bool waits = false}) => [
-      for (final s in look.sections)
-        if (!(s == 'tiles' && onMac) && (!look.hidden.contains(s) || (s == 'needs' && waits))) s,
-    ];
+/// Home's sections to show, in your order. Hidden or not, "Needs you" shows when Claude [waits] for your answer, and a
+/// new DevOS to [install] is at the top (under the strip, when that comes first) until you say later.
+List<String> shownSections(Look look, {bool waits = false, bool install = false}) {
+  final shown = [
+    for (final s in look.sections)
+      if (!(s == 'glance' && onMac) && (!look.hidden.contains(s) || (s == 'needs' && waits))) s,
+  ];
+  if (install) {
+    shown.remove('waiting');
+    shown.insert(shown.firstOrNull == 'glance' ? 1 : 0, 'waiting');
+  }
+  return shown;
+}
 
-/// The desktop Overview's three columns: as DevOS comes, two sections, two sections, one.
+/// The desktop Overview's columns. In DevOS's own order: what's going on, what waits for you, today. In yours: from the
+/// top of the left column down, then the next.
+List<List<String>> columnsFor(Look look, List<String> shown) {
+  if (!listEquals(look.sections, Looks.own.sections)) return [for (final c in inColumns(shown)) if (c.isNotEmpty) c];
+  return [
+    for (final column in const [['sessions'], ['batch', 'waiting', 'needs', 'reminders'], ['today', 'ready']])
+      if (column.any(shown.contains)) [for (final s in column) if (shown.contains(s)) s],
+  ];
+}
+
+/// [all] in order, in columns as even as they go.
 List<List<T>> inColumns<T>(List<T> all, [int columns = 3]) {
   final out = <List<T>>[];
   var i = 0;

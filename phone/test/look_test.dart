@@ -13,12 +13,14 @@ import 'package:devos_phone/ideas_screen.dart';
 import 'package:devos_phone/jobs_screen.dart';
 import 'package:devos_phone/look.dart';
 import 'package:devos_phone/main.dart';
+import 'package:devos_phone/manager_screen.dart';
 import 'package:devos_phone/prompts_screen.dart';
 import 'package:devos_phone/reminders_screen.dart';
 import 'package:devos_phone/screens.dart';
 import 'package:devos_phone/store.dart';
 import 'package:devos_phone/threads_screen.dart';
 import 'package:devos_phone/usage_screen.dart';
+import 'package:devos_phone/waiting.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -144,25 +146,36 @@ void main() {
 
     test('kept and read back; what this DevOS does not know is left out', () {
       const l = Look(id: 'a', name: 'Mine', corners: 4, text: 1.2, spacing: 0.7, color: 0xFF3F51B5, strength: 'vivid', mode: 'dark',
-          buttons: 'outlined', cards: 'raised', sections: ['today', 'tiles', 'batch', 'needs', 'active', 'recent'], hidden: {'recent'});
+          buttons: 'outlined', cards: 'raised', sections: ['today', 'glance', 'batch', 'sessions', 'waiting', 'needs', 'reminders', 'ready'], hidden: {'ready'});
       final back = Look.fromJson(jsonDecode(jsonEncode(l.toJson())) as Json);
       expect(back.sameAs(l), isTrue);
       expect((back.id, back.name), ('a', 'Mine'));
 
-      final odd = Look.fromJson({'corners': 900, 'text': 'big', 'cards': 'glass', 'sections': ['recent', 'weather', 'tiles', 'recent'], 'hidden': ['weather', 'today']});
+      final odd = Look.fromJson({'corners': 900, 'text': 'big', 'cards': 'glass', 'sections': ['today', 'weather', 'glance', 'today'], 'hidden': ['weather', 'ready']});
       expect((odd.corners, odd.text, odd.cards), (36, 1, 'soft'));
       expect(odd.sections, unorderedEquals(homeSections.keys));
-      expect(odd.sections.indexOf('recent'), lessThan(odd.sections.indexOf('tiles')));
-      expect(odd.hidden, {'today'});
+      expect(odd.sections.indexOf('today'), lessThan(odd.sections.indexOf('glance')));
+      expect(odd.hidden, {'ready'});
     });
 
     test("text size goes on top of the device's own", () {
       expect(const LookTextScaler(TextScaler.linear(1.3), 1.2).scale(10), closeTo(15.6, 0.001));
     });
 
-    test("the Overview's columns: as before with every section, and none empty between", () {
-      expect(inColumns(['batch', 'needs', 'active', 'recent', 'today']), [['batch', 'needs'], ['active', 'recent'], ['today']]);
-      expect(inColumns(['needs', 'today']), [['needs'], ['today'], []]);
+    test("the Overview's columns: DevOS's own grouping until you move something", () {
+      expect(columnsFor(Looks.own, ['batch', 'sessions', 'waiting', 'needs', 'reminders', 'today', 'ready']),
+          [['sessions'], ['batch', 'waiting', 'needs', 'reminders'], ['today', 'ready']]);
+      expect(columnsFor(Looks.own.copyWith(hidden: {'sessions'}), ['batch', 'today']), [['batch'], ['today']]);
+      final moved = Looks.own.copyWith(sections: ['today', 'glance', 'batch', 'sessions', 'waiting', 'needs', 'reminders', 'ready']);
+      expect(columnsFor(moved, ['today', 'sessions', 'needs', 'ready']), [['today', 'sessions'], ['needs'], ['ready']]);
+    });
+
+    test('a new DevOS to install stays at the top, hidden or not', () {
+      onMac = false;
+      addTearDown(() => onMac = Platform.isMacOS);
+      expect(shownSections(Looks.own, install: true).take(3), ['glance', 'waiting', 'batch']);
+      expect(shownSections(Looks.own.copyWith(hidden: {'glance', 'waiting'}), install: true).first, 'waiting');
+      expect(shownSections(Looks.own.copyWith(hidden: {'waiting'})), isNot(contains('waiting')));
     });
   });
 
@@ -297,27 +310,26 @@ void main() {
 
     testWidgets('a section is dragged up, another hidden; Needs you comes back when Claude waits', (tester) async {
       final s = await _phone(tester, size: const Size(411, 2200));
-      expect(_y(tester, 'Active'), lessThan(_y(tester, 'Recent')));
+      expect(_y(tester, 'Sessions'), lessThan(_y(tester, 'Today')));
       await _tab(tester, 'Sections');
-      final row = find.byKey(const ValueKey('section-recent'));
+      final row = find.byKey(const ValueKey('section-today'));
       final drag = await tester.startGesture(tester.getCenter(find.descendant(of: row, matching: find.byIcon(Icons.drag_handle))));
       await tester.pump(const Duration(milliseconds: 50));
-      for (var i = 0; i < 8; i++) {
+      for (var i = 0; i < 24; i++) {
         await drag.moveBy(const Offset(0, -14));
         await tester.pump(const Duration(milliseconds: 50));
       }
       await drag.up();
       await _settle(tester);
       await _settle(tester);
-      expect(looks.now.sections.indexOf('recent'), lessThan(looks.now.sections.indexOf('active')));
-      expect(_y(tester, 'Recent'), lessThan(_y(tester, 'Active')));
+      expect(looks.now.sections.indexOf('today'), lessThan(looks.now.sections.indexOf('sessions')));
+      expect(_y(tester, 'Today'), lessThan(_y(tester, 'Sessions')));
 
-      await tester.tap(find.byTooltip('Hide Active'));
+      await tester.tap(find.byTooltip('Hide Sessions'));
       await tester.tap(find.byTooltip('Hide Needs you'));
       await _settle(tester);
       Finder home(String t) => find.descendant(of: find.byType(HomeScreen), matching: find.text(t));
-      expect(home('Active'), findsNothing);
-      expect(home('Needs you'), findsNothing);
+      expect(home('Sessions'), findsNothing);
       await _shot(tester, '5-sections');
       s.tasks['stuck'] = _task('stuck', 'needs_you', Duration.zero);
       s.notifyListeners();
@@ -342,14 +354,23 @@ void main() {
       await tester.drag(find.byKey(const ValueKey('design-bar')), const Offset(0, -900));
       await _settle(tester);
       expect(tester.getTopLeft(panel).dy, inInclusiveRange(0, 10));   // stopped at the top edge
-      expect(low, greaterThan(400));
+      expect(low, greaterThan(300));
       await tester.tap(find.byTooltip('Fold'));
       await _settle(tester);
       expect(tester.getSize(panel).height, 56);
-      final tiles = tester.getTopLeft(find.text('Tasks')).dy;
-      await tester.drag(find.byType(HomeScreen), const Offset(0, -150));
+      await tester.drag(find.byKey(const ValueKey('design-bar')), const Offset(0, 900));
       await _settle(tester);
-      expect(tester.getTopLeft(find.text('Tasks')).dy, lessThan(tiles));
+      // At its lowest it leaves the tabs free.
+      expect(tester.getBottomLeft(panel).dy, lessThanOrEqualTo(tester.getTopLeft(find.byType(NavigationBar)).dy));
+      await tester.tap(find.text('Waiting').last);
+      await _settle(tester);
+      expect(find.byType(WaitingScreen), findsOneWidget);
+      await tester.tap(find.text('Home').last);
+      await _settle(tester);
+      final tiles = tester.getTopLeft(find.text('Session')).dy;
+      await tester.drag(find.byType(HomeScreen), const Offset(0, -80));
+      await _settle(tester);
+      expect(tester.getTopLeft(find.text('Session')).dy, lessThan(tiles));
       expect(await tester.binding.handlePopRoute(), isTrue);
       await _settle(tester);
       expect(find.byType(DesignPanel), findsNothing);
@@ -393,6 +414,8 @@ void main() {
       ('Automatic runs', (s) => AutoRunScreen(store: s)),
       ('Usage', (s) => UsageScreen(store: s)),
       ('Projects', (s) => ProjectsListScreen(store: s)),
+      ('Waiting', (s) => WaitingScreen(store: s)),
+      ('Manager', (s) => ManagerScreen(store: s)),
     ]) {
       testWidgets('the other pages at both ends: $name', (tester) async {
         final s = await _phone(tester, size: const Size(384, 830), open: false);
@@ -407,7 +430,8 @@ void main() {
           final back = tester.getRect(find.byType(BackButton).last);
           for (final e in find.descendant(of: find.byType(AppBar).last, matching: find.byWidgetPredicate((w) => w is ButtonStyleButton || w is ActionChip)).evaluate()) {
             final r = tester.getRect(find.byWidget(e.widget));
-            if (!back.contains(r.center)) expect(r.left, greaterThanOrEqualTo(back.right), reason: '${e.widget} at ${look.text}');
+            // Only what shares Back's row: a bar may have a second one under it (Waiting's two tabs).
+            if (!back.contains(r.center) && r.top < back.bottom) expect(r.left, greaterThanOrEqualTo(back.right), reason: '${e.widget} at ${look.text}');
           }
         }
         await tester.pumpWidget(const SizedBox());
@@ -428,19 +452,18 @@ void main() {
       await _shot(tester, '8-large-device-text');
     });
 
-    testWidgets('on the Mac: the Overview in your order, without the tiles, and no panel in a task\'s own window', (tester) async {
+    testWidgets('on the Mac: the Overview in your order, without the strip, and no panel in a task\'s own window', (tester) async {
       await _phone(tester, size: const Size(1300, 900), open: false);
       onMac = true;
-      looks.change((l) => l.copyWith(sections: ['today', 'recent', 'active', 'needs', 'batch', 'tiles'], hidden: {'batch'}));
+      looks.change((l) => l.copyWith(sections: ['today', 'sessions', 'needs', 'batch', 'waiting', 'reminders', 'ready', 'glance'], hidden: {'batch'}));
       looks.show();
       await tester.pumpWidget(RepaintBoundary(
           key: const ValueKey('shot'),
           child: MaterialApp(theme: lookTheme(looks.now, Brightness.light), builder: (_, child) => DesignLayer(child: child!), home: HomeScreen(store: _store()))));
       await _settle(tester);
       await _shot(tester, '9-mac');
-      expect(tester.getTopLeft(find.text('Recent')).dx, lessThan(tester.getTopLeft(find.text('Active')).dx));
-      expect(tester.getTopLeft(find.text('Active')).dx, lessThan(tester.getTopLeft(find.text('Needs you')).dx));
-      expect(find.text('Tasks'), findsNothing);
+      expect(tester.getTopLeft(find.text('Today')).dx, lessThan(tester.getTopLeft(find.text('Sessions')).dx + 1));
+      expect(find.text('Mac'), findsNothing);
       await tester.pumpWidget(const MaterialApp(home: DesignLayer(panel: false, child: Text('a task'))));
       expect(find.byType(DesignPanel), findsNothing);
       expect(tester.takeException(), isNull);

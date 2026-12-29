@@ -94,7 +94,8 @@ export function startPush() {
     // A chat holding a push or deploy (or a command Claude Code would ask about) until you tap: its page has the card.
     if (e.kind === 'approval' && d.status === 'pending' && d.chat_id) {
       notify('DevOS', `${d.project ?? 'A chat'}: ${d.action ? `${d.action}? Tap to look and confirm` : 'Claude needs your OK to go on'}`,
-        { chat_id: d.chat_id, ...(d.idea_id ? { idea_id: d.idea_id } : {}), ...(d.activity_id ? { screen: 'activity', activity_id: d.activity_id } : {}) },
+        { chat_id: d.chat_id, ...(d.idea_id ? { idea_id: d.idea_id } : {}), ...(d.activity_id ? { screen: 'activity', activity_id: d.activity_id } : {}),
+          ...(d.manager ? { screen: 'manager', project: d.project } : {}) },
         `chat-${d.chat_id}`, 'loud').catch(err => console.error(`push: ${(err as Error).message}`));
       return;
     }

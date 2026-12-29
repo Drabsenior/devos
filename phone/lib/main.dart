@@ -1,14 +1,17 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 
+import 'compose.dart' show openTalk;
 import 'design_panel.dart';
 import 'desktop_shell.dart';
 import 'home.dart';
 import 'look.dart';
+import 'mac_attention.dart';
 import 'notices.dart';
 import 'push.dart';
 import 'screens.dart';
 import 'store.dart';
+import 'talking.dart';
 import 'windows.dart';
 
 final navigatorKey = GlobalKey<NavigatorState>();
@@ -24,8 +27,16 @@ void main([List<String> args = const []]) {
   } else {
     runApp(DevOSApp(store: store));
   }
-  // Push is the phone's (Firebase); the desktop app is live while it's open.
-  if (!onMac) Push(store, navigatorKey).init();
+  // Push is the phone's (Firebase); the desktop app is live while it's open, and shows macOS's own notifications.
+  if (!onMac) {
+    Push(store, navigatorKey).init();
+    store.talk.listenOutside(() {
+      final over = navigatorKey.currentState?.overlay?.context;
+      if (over != null) openTalk(over, store);
+    });
+  } else {
+    macAttention.start(store, navigatorKey);
+  }
 }
 
 class DevOSApp extends StatelessWidget {
@@ -40,9 +51,24 @@ class DevOSApp extends StatelessWidget {
       navigatorKey: windowKey == null ? navigatorKey : null,
       title: 'DevOS',
       // The newest notification pops up over any page (on the Mac: in the window you're in).
-      builder: (context, child) => DesignLayer(
-        panel: windowKey == null,
-        child: NoticePopup(store: store, navigator: navigatorKey, child: child ?? const SizedBox.shrink()),
+      // And above every page, the voice memo that goes on while its box is closed (talking.dart).
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: false),   // the time pickers too: AM and PM
+        child: DesignLayer(
+          panel: windowKey == null,
+          child: NoticePopup(
+            store: store,
+            navigator: navigatorKey,
+            child: TalkingBar(
+              talk: store.talk,
+              open: () {
+                final over = navigatorKey.currentState?.overlay?.context;
+                if (over != null) openTalk(over, store);
+              },
+              child: child ?? const SizedBox.shrink(),
+            ),
+          ),
+        ),
       ),
       theme: lookTheme(looks.now, Brightness.light),
       darkTheme: lookTheme(looks.now, Brightness.dark),
@@ -53,7 +79,7 @@ class DevOSApp extends StatelessWidget {
         builder: (context, _) {
           if (!store.loaded) return const Scaffold(body: Center(child: CircularProgressIndicator()));
           if (windowKey != null && store.pairing != null) return windowPage(store, windowKey!);
-          return store.pairing == null ? PairScreen(store: store) : onMac ? DesktopShell(store: store) : HomeScreen(store: store);
+          return store.pairing == null ? PairScreen(store: store) : onMac ? DesktopShell(store: store) : PhoneShell(store: store);
         },
       ),
     ));

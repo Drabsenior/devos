@@ -6,6 +6,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
+import 'clock.dart';
 import 'busy.dart';
 import 'kept.dart' show Sent;
 import 'session.dart';
@@ -323,7 +324,6 @@ class _SourceLine extends StatelessWidget {
     final err = source['last_error'] as String?;
     final last = DateTime.tryParse(source['last_ok'] as String? ?? '')?.toLocal();
     final next = DateTime.tryParse(source['next_run'] as String? ?? '')?.toLocal();
-    String hm(DateTime t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
     return Card(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
@@ -335,8 +335,8 @@ class _SourceLine extends StatelessWidget {
               Text('${source['name']} · every ${(source['every_hours'] as num).toStringAsFixed(0)} h', style: theme.textTheme.titleSmall),
               Text(
                 [
-                  if (last != null) 'pulled ${hm(last)}',
-                  if (next != null) 'next ${hm(next)}',
+                  if (last != null) 'pulled ${clock(last)}',
+                  if (next != null) 'next ${clock(next)}',
                   if (assessing > 0) '$assessing to assess',
                 ].join(' · '),
                 style: theme.textTheme.bodySmall,
@@ -468,6 +468,13 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
   void _toBottom() => WidgetsBinding.instance.addPostFrameCallback((_) {
         if (_scroll.hasClients) _scroll.animateTo(_scroll.position.maxScrollExtent, duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
       });
+
+  /// Holds what it needs itself: a memo can be stopped after this page is gone.
+  Sent Function(String path) _voice(Store store, String id) => (path) {
+        final s = store.activitySay(id, '', audio: path);
+        if (mounted) _toBottom();
+        return s;
+      };
 
   Sent _ask(String text, {String? audio}) {
     final s = store.activitySay(widget.id, text, audio: audio);
@@ -676,7 +683,7 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
                 buildWorking: working,
                 to: 'activity:${widget.id}',
                 onAsk: _ask,
-                onVoice: (path) => _ask('', audio: path),
+                onVoice: _voice(widget.store, widget.id),
                 onBuild: _build,
               ),
             ]),

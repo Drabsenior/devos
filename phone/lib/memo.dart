@@ -81,6 +81,17 @@ class MemoFile {
   }
 }
 
+/// One recording at a time: Android's recording service is shared, so a second one ending would silence the first (and
+/// a memo can now go on while you're on a page with a mic of its own).
+Object? _onMic;
+void claimMic(Object who) {
+  if (_onMic != null && _onMic != who) throw Exception('A voice memo is already recording. Stop that one first.');
+  _onMic = who;
+}
+void freeMic(Object who) {
+  if (_onMic == who) _onMic = null;
+}
+
 class MemoRecorder {
   MemoRecorder(this.store);
   final Store store;
@@ -93,12 +104,15 @@ class MemoRecorder {
   Completer<void>? _ended;
 
   bool get recording => _file != null;
+  /// How loud it is right now, 0 to 1.
+  Future<double> loudness() async => (((await _rec.getAmplitude()).current + 45) / 45).clamp(0.0, 1.0);
   Future<bool> hasPermission() => _rec.hasPermission();
 
   Future<void> start() async {
     final pcm = !Platform.isAndroid;   // the Mac's own app has no size to save
     final f = _file = File('${store.keeper.recordings.path}/${newCid()}.${pcm ? 'wav' : 'aac'}');
     try {
+      claimMic(this);
       final out = _out = MemoFile(f);
       final stream = await _rec.startStream(pcm ? kPcm : _aac);
       final ended = _ended = Completer<void>();
@@ -110,6 +124,7 @@ class MemoRecorder {
         out.add(sound);
       }, onDone: ended.complete, onError: (_) {}, cancelOnError: false);
     } catch (_) {
+      freeMic(this);
       _file = null;
       _out?.finish();
       _out = null;
@@ -127,6 +142,7 @@ class MemoRecorder {
       await _rec.stop();
       await _ended?.future.timeout(const Duration(seconds: 2), onTimeout: () {});   // its last moments
     } catch (_) {}   // whatever the microphone says, what was written is kept
+    freeMic(this);
     await _sub?.cancel();
     cut = _out?.finish() == false;
     _out = null;
@@ -157,13 +173,16 @@ Uint8List withoutSetup(Uint8List d) {
 /// Under a quarter of a second: there's nothing in it (the Mac calls it empty too).
 bool tooShort(File f) => f.lengthSync() < (f.path.endsWith('.wav') ? 44 + 8000 : 1000);
 
-/// What you said into a box, as words in it, to check and send (also when it was closed meanwhile). The recording stays with
-/// the box, then with what you send from it, until the Mac has the words (asked 2026-12-29). No words now (the Mac is off, it
-/// heard nothing): it becomes a voice note, and this returns what to tell you. [cut]: its end is missing (MemoRecorder.cut).
-Future<String?> dictate(Store store, String path, DraftText box, {bool cut = false}) async {
+/// What you said into a box, as words in it, to check and send. The recording stays with the box, then with what you send
+/// from it, until the Mac has the words (asked 2026-12-29). No words now (the Mac is off, it heard nothing): it becomes a
+/// voice note, and this returns what to tell you. [box]: asked for once there are words, as it may have been closed or
+/// opened meanwhile. [cut]: the recording's end is missing (MemoRecorder.cut).
+Future<String?> dictate(Store store, String path, DraftText Function() box, {bool cut = false}) async {
   try {
-    box.add(await store.transcribe(path));
-    box.heard(path);
+    final words = await store.transcribe(path);
+    box()
+      ..add(words)
+      ..heard(path);
     return cut ? kCutShort : null;
   } catch (e) {
     store.sendRecording(path);

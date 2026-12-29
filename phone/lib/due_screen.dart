@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'activities_screen.dart' show ActivityScreen;
 import 'busy.dart';
-import 'ideas_screen.dart' show projectLabel;
+import 'ideas_screen.dart' show addedText, projectLabel;
 import 'inbox_screen.dart' show showError;
 import 'note_screen.dart' show showNote;
 import 'reminders_screen.dart' show RemindersScreen;
@@ -115,6 +115,8 @@ class DueRow extends StatelessWidget {
     final days = (item['days'] as num).toInt();
     final sure = item['sure'] == true;
     final what = '${item['what'] ?? ''}';
+    // A note says when it was added (a thread or a CRM activity isn't something you added here).
+    final added = item['source'] == 'note' ? addedText((store.ideas[item['id']] ?? store.reminders[item['id']])?['created_at'] as String?) : '';
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       ListTile(
         contentPadding: EdgeInsets.zero,
@@ -125,6 +127,7 @@ class DueRow extends StatelessWidget {
         subtitle: Text(
           [
             item['kind'] == 'reminder' ? 'Reminder' : projectLabel(item['project']),
+            if (added.isNotEmpty) added,
             if (what.isNotEmpty) '${item['title']}',
             '${dueDay(item['due'] as String?)}${sure ? '' : ' (found in your words)'}',
           ].join(' · '),

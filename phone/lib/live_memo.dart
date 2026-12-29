@@ -5,8 +5,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:http/http.dart' as http;
 import 'package:record/record.dart';
 
@@ -34,6 +36,8 @@ class LiveMemo {
   final List<Uint8List> _queue = [];   // pieces not yet confirmed by the Mac, from _sent on
   int _sent = 0, _made = 0;
   bool broken = false;
+  /// How loud the last few seconds were, 0 to 1, newest last: what the sound wave draws.
+  final levels = ValueNotifier<List<double>>(const []);
   Future<void>? _pumping;
   Future<void>? _starting;
 
@@ -45,18 +49,35 @@ class LiveMemo {
     final out = _out = MemoFile(_file);
     final Stream<Uint8List> stream;
     try {
+      claimMic(this);
       stream = await _rec.startStream(kPcm);
     } catch (_) {
+      freeMic(this);
       out.finish();
       _file.deleteSync();   // nothing was recorded
       rethrow;
     }
     _sub = stream.listen((d) {
+      _hear(d);
       out.add(d);
       _pending.add(d);
       if (_pending.length >= _piece) _cut();
     });
     _starting = _hello();
+  }
+
+  void _hear(Uint8List d) {
+    final sound = ByteData.sublistView(d), heard = <double>[];
+    for (var from = 0; from + 1 < d.length; from += 3200) {   // a tenth of a second each
+      var sum = 0.0, n = 0;
+      for (var i = from; i + 1 < min(from + 3200, d.length); i += 2, n++) {
+        final v = sound.getInt16(i, Endian.little) / 32768;
+        sum += v * v;
+      }
+      heard.add(min(1, sqrt(sqrt(sum / n)) * 1.8));
+    }
+    final all = [...levels.value, ...heard];
+    levels.value = all.sublist(max(0, all.length - 80));
   }
 
   Future<void> _hello() async {
@@ -125,13 +146,14 @@ class LiveMemo {
       await _rec.stop();
       await _sub?.cancel();
     } catch (_) {}   // whatever the microphone says, what was written is kept
+    freeMic(this);
     if (_pending.length > 0) _cut();
     if (_out?.finish() == false) cut = true;
     _out = null;
   }
 
   /// Stop and hand the memo over: the Mac's inbox item when it has all of it, or what waits on this phone.
-  Future<({String? id, Kept? kept})> stop() async {
+  Future<({String? id, Kept? kept, bool cut})> stop() async {
     await _close();
     await _starting;
     final until = DateTime.now().add(const Duration(seconds: 20));
@@ -147,17 +169,17 @@ class LiveMemo {
         final item = r.statusCode == 200 ? (jsonDecode(r.body) as Json)['item'] : null;
         if (item is Json && item['id'] == id && (item['audio'] is String && item['partial'] != 1 || tooShort(_file))) {
           _file.deleteSync();
-          return (id: id, kept: null);
+          return (id: id, kept: null, cut: false);   // the Mac has all of it, also what didn't fit here
         }
       } catch (_) {}
     }
     if (tooShort(_file)) {   // a slip of the finger
       _file.deleteSync();
-      return (id: null, kept: null);
+      return (id: null, kept: null, cut: cut);
     }
     // The stream didn't get through: the whole recording goes instead (same id, so the Mac takes the item over).
     final s = store.sendRecording(_file.path, hold: hold), went = await s.went;
-    return went.reply == null ? (id: null, kept: s.kept) : (id: (went.reply!['item'] as Json)['id'] as String, kept: null);
+    return went.reply == null ? (id: null, kept: s.kept, cut: cut) : (id: (went.reply!['item'] as Json)['id'] as String, kept: null, cut: cut);
   }
 
   /// Throw it away, here and on the Mac: only when you say so.

@@ -1,30 +1,33 @@
 // The desktop workspace, laid out like an editor (asked 2026-12-23: "like Cursor"): your projects and a project's
 // chats on the left; in the middle a note box (no project is opened by itself, asked 2026-12-28), or the chat, Ask (talk it through, nothing changes) or Agent (Claude Code in the
 // project's folder, as in your terminal); on the right your notes (the picked project's), the project's threads and due dates, what
-// changed, and what's running everywhere; a terminal in the project's folder at the bottom (⌃`).
+// changed, and what's running everywhere; a terminal in the project's folder at the bottom (⌃`). Over all of it, always, the
+// stats (stats_bar.dart).
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'activities_screen.dart' show ActivityScreen, ActivitiesScreen;
 import 'compose.dart' show NoteBox;
-import 'ideas_screen.dart' show openStatuses, priorityIcons, projectLabel, statusLabel;
+import 'ideas_screen.dart' show DoneScreen, addedLabel, inDone, onList, priorityIcons, projectLabel, statusLabel;
 import 'jobs_screen.dart' show investigationQueue;
 import 'kept.dart' show Sent;
 import 'memo.dart';
 import 'phone_notes.dart' show WaitingLines, tellSent;
 import 'live_screen.dart' show LiveSessionScreen, liveActive, liveStatus;
 import 'needs_card.dart';
+import 'next_step.dart' show nextStepLine, nextStepOf;
 import 'choices.dart' show askerTitle;
 import 'notices.dart' show openAsker;
 import 'note_screen.dart' show NoteScreen;
 import 'prompts_screen.dart' show ago;
 import 'screens.dart' as screens show statusLabel;
 import 'screens.dart' show TaskScreen, ApprovalCard, ChangesScreen, taskStatusIcon;
+import 'stats_bar.dart';
 import 'store.dart';
 import 'terminal_panel.dart';
 import 'threads_screen.dart' show showThread;
-import 'usage_screen.dart' show usageColor;
+import 'waiting.dart' show WaitingBanner, WaitingScreen;
 import 'run_status.dart' show ClaudeChip;
 import 'windows.dart';
 
@@ -47,6 +50,8 @@ class WorkspaceState extends State<Workspace> {
   GlobalKey<NavigatorState> _nav = GlobalKey();
   bool _terminal = false, _right = true;
   double _termHeight = 260;
+  final _rightScroll = ScrollController();
+  final _needsFold = GlobalKey<_FoldState>();
 
   @override
   void initState() {
@@ -54,6 +59,21 @@ class WorkspaceState extends State<Workspace> {
     _loadProjects();
     store.refreshSessions().catchError((_) {});
     store.refreshDue().catchError((_) {});
+  }
+
+  @override
+  void dispose() {
+    _rightScroll.dispose();
+    super.dispose();
+  }
+
+  /// From the stats: the side panel at its top, with "Needs you" unfolded.
+  Future<void> _showNeeds() async {
+    setState(() => _right = true);
+    await WidgetsBinding.instance.endOfFrame;
+    if (_rightScroll.hasClients) _rightScroll.jumpTo(0);
+    await WidgetsBinding.instance.endOfFrame;
+    _needsFold.currentState?.open();
   }
 
   Future<void> _loadProjects() async {
@@ -101,6 +121,12 @@ class WorkspaceState extends State<Workspace> {
   /// Push a page into the middle (a thread, a note, a diff), above the chat; Back returns to it.
   void _push(Widget page) => _nav.currentState?.push(MaterialPageRoute(builder: (_) => page));
   BuildContext? get _centerContext => _nav.currentContext;
+  /// The built notes, off the list on the right: in the middle too.
+  void _openDone(String? project) {
+    _nav.currentState?.popUntil((r) => r.isFirst);
+    _push(DoneScreen(store: store, project: project));
+  }
+
   /// A note from the list on the right: in the middle, above what's there (the note box stays as it was), one at a time.
   void _openNote(String id) {
     _nav.currentState?.popUntil((r) => r.isFirst);
@@ -180,13 +206,14 @@ class WorkspaceState extends State<Workspace> {
         builder: (context, _) {
           final theme = Theme.of(context);
           final p = _project;
-          return Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          final panes = Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             SizedBox(width: 264, child: _left(theme)),
             const VerticalDivider(width: 1),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                 _toolbar(theme),
                 const Divider(height: 1),
+                WaitingBanner(store: store, open: () => _push(WaitingScreen(store: store))),
                 Expanded(child: _center()),
                 if (_terminal && p != null) ...[
                   MouseRegion(
@@ -208,6 +235,11 @@ class WorkspaceState extends State<Workspace> {
               const VerticalDivider(width: 1),
               SizedBox(width: 340, child: _rightPanel(theme)),
             ],
+          ]);
+          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            StatsBar(store: store, open: _push, onNeeds: _showNeeds),
+            const Divider(height: 1),
+            Expanded(child: panes),
           ]);
         },
       );
@@ -305,22 +337,22 @@ class WorkspaceState extends State<Workspace> {
     final stuck = store.tasks.values.where((t) => t['status'] == 'needs_you').toList();
     final threads = p == null ? const <Json>[] : store.threads.where((t) => t['project'] == p && t['status'] == 'open').toList();
     // Every open note, or the picked project's: due reminders first, then the newest.
-    final notes = store.ideas.values.where((i) => (p == null || i['project'] == p) && (i['due'] == true || openStatuses.contains(i['status']))).toList()
+    final notes = store.ideas.values.where((i) => (p == null || i['project'] == p) && (i['due'] == true || onList(i))).toList()
       ..sort((a, b) {
         final due = (b['due'] == true ? 1 : 0) - (a['due'] == true ? 1 : 0);
         return due != 0 ? due : '${b['created_at']}'.compareTo('${a['created_at']}');
       });
+    final doneNotes = store.ideas.values.where((i) => (p == null || i['project'] == p) && inDone(i)).length;
     final due = p == null ? const <Json>[] : ((store.due?['items'] as List?) ?? const []).cast<Json>().where((i) => i['project'] == p).toList();
     final running = store.tasks.values.where((t) => const {'running', 'waiting_approval', 'waiting_you', 'paused_offline'}.contains(t['status'])).toList();
     final investigating = store.activities.values.where((a) => a['investigate'] == 'running').toList(), inLine = investigationQueue(store);
-    final ws = (store.usage?['windows'] as List?)?.cast<Json>() ?? const [];
-    Json? w(String n) => ws.where((x) => x['window'] == n).firstOrNull;
     final openTask = _open != null && _open!.startsWith('task:') ? store.tasks[_open!.substring(5)] : null;
     final taskStates = store.tasks.values.where((t) => t['project'] == p).map((t) => '${t['id']}${t['status']}').join();
     final needCount = needs.length + approvals.length + stuck.length;
-    return ListView(padding: const EdgeInsets.only(bottom: 24), children: [
+    return ListView(controller: _rightScroll, padding: const EdgeInsets.only(bottom: 24), children: [
       // Only while something waits for your tap, folded to one line: the notes are what's here (asked 2026-12-28).
       if (needCount > 0) _Fold(
+        key: _needsFold,
         title: 'Needs you',
         count: needCount,
         folded: true,
@@ -361,11 +393,12 @@ class WorkspaceState extends State<Workspace> {
               i['title'] as String? ?? 'Note',
               [
                 if (p == null) projectLabel(i['project']),
-                if (i['due'] == true) 'reminder' else if (i['status'] != 'idea') statusLabel(i),
-                if (i['created_at'] != null) ago(i['created_at'] as String),
+                if (nextStepOf(i) case final n?) nextStepLine(n) else if (i['due'] == true) 'reminder' else if (i['status'] != 'idea') statusLabel(i),
+                if (i['created_at'] != null) addedLabel(i['created_at'] as String),
               ].join(' · '),
               () => _openNote(i['id'] as String),
             ),
+          if (doneNotes > 0) _Line(Icons.task_alt, 'Done', '$doneNotes built', () => _openDone(p)),
         ],
       ),
       if (p != null)
@@ -400,17 +433,6 @@ class WorkspaceState extends State<Workspace> {
         count: running.length + store.liveSessions.where(liveActive).length + investigating.length + inLine.length,
         trailing: AllInWindowsButton(store: store, small: true),
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-            child: Wrap(spacing: 6, runSpacing: 6, children: [
-              for (final (label, key) in const [('Session', 'five_hour'), ('Week', 'seven_day')])
-                Chip(
-                  visualDensity: VisualDensity.compact,
-                  avatar: Icon(Icons.speed, size: 16, color: usageColor(w(key)?['utilization'] as num?, context)),
-                  label: Text('$label ${(w(key)?['utilization'] as num?)?.round() ?? '–'}%'),
-                ),
-            ]),
-          ),
           if (running.isEmpty && !store.liveSessions.any(liveActive) && investigating.isEmpty && inLine.isEmpty) const _Quiet('Nothing running.'),
           for (final a in investigating)
             _Line(Icons.manage_search, 'Investigating: ${a['title']}', '${a['project']} · answers in its conversation', () => _push(ActivityScreen(store: store, id: a['id'] as String)), window: 'activity:${a['id']}'),
@@ -485,7 +507,7 @@ class _NewChatState extends State<_NewChat> {
         _hearing = path != null;
       });
     }
-    return path == null ? null : dictate(store, path, box, cut: _rec.cut);
+    return path == null ? null : dictate(store, path, () => box, cut: _rec.cut);
   }
 
   /// Say it instead of typing (asked 2026-12-23: "an option for an audio memo on the Claude chat on the PC"): click to
@@ -813,7 +835,7 @@ class _Row extends StatelessWidget {
 
 /// A section of the side panel that folds away.
 class _Fold extends StatefulWidget {
-  const _Fold({required this.title, required this.children, this.count = 0, this.trailing, this.folded = false});
+  const _Fold({super.key, required this.title, required this.children, this.count = 0, this.trailing, this.folded = false});
   final String title;
   final List<Widget> children;
   final int count;
@@ -826,6 +848,7 @@ class _Fold extends StatefulWidget {
 
 class _FoldState extends State<_Fold> {
   late bool _open = !widget.folded;
+  void open() => setState(() => _open = true);
 
   @override
   Widget build(BuildContext context) {

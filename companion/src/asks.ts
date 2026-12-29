@@ -13,18 +13,19 @@ const waiting = new Map<string, Waiting>();
 
 /** As the phone gets it: with its project, and the page it belongs to when a chat asks. */
 export function approvalView(a: Approval) {
-  const c = a.chat_id ? db.prepare('select project, idea_id, activity_id from chats where id = ?').get(a.chat_id) as { project: string | null; idea_id: string | null; activity_id: string | null } | undefined : undefined;
+  const c = a.chat_id ? db.prepare('select project, idea_id, activity_id, manager from chats where id = ?').get(a.chat_id) as { project: string | null; idea_id: string | null; activity_id: string | null; manager: number | null } | undefined : undefined;
   if (a.note_id) return { ...a, idea_id: a.note_id, activity_id: null, project: (db.prepare('select project from ideas where id = ?').get(a.note_id) as { project: string } | undefined)?.project ?? null };
-  return { ...a, project: a.chat_id ? c?.project ?? null : getTask(a.task_id)?.project ?? null, idea_id: c?.idea_id ?? null, activity_id: c?.activity_id ?? null };
+  return { ...a, project: a.chat_id ? c?.project ?? null : getTask(a.task_id)?.project ?? null, idea_id: c?.idea_id ?? null, activity_id: c?.activity_id ?? null, manager: !!c?.manager };
 }
 
-/** Park a request until it's answered on the phone. `before`: run when it is, before the asker goes on. */
+/** Park a request until it's answered on the phone. `before`: run when it is, before the asker goes on. `action`: the
+ *  button's word, when it isn't a push or deploy (the manager's Build and Merge, manager.ts). */
 export function queueAsk(owner: Owner, tool: string, input: Record<string, unknown>, cwd: string | null | undefined,
-  { signal, suggestions, reason, before }: { signal: AbortSignal; suggestions?: unknown; reason?: string | null; before?: () => void }): { id: string; answered: Promise<PermissionResult> } {
+  { signal, suggestions, reason, before, action }: { signal: AbortSignal; suggestions?: unknown; reason?: string | null; before?: () => void; action?: string }): { id: string; answered: Promise<PermissionResult> } {
   const aid = randomBytes(4).toString('hex'); const chat = 'chat_id' in owner ? owner.chat_id : null, note = 'note_id' in owner ? owner.note_id : null;
   db.prepare('insert into approvals (id, task_id, chat_id, tool, input, title, status, created_at, suggested, reason, action, note_id) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .run(aid, 'task_id' in owner ? owner.task_id : '', chat, tool, JSON.stringify(input), describe(tool, input, cwd), 'pending', now(),
-      JSON.stringify(suggestedRules(suggestions)), reason ?? null, tool === 'Bash' ? outwardAction(String(input.command ?? '')) : null, note);
+      JSON.stringify(suggestedRules(suggestions)), reason ?? null, action ?? (tool === 'Bash' ? outwardAction(String(input.command ?? '')) : null), note);
   const answered = new Promise<PermissionResult>(resolve => {
     waiting.set(aid, { resolve, before });
     signal.addEventListener('abort', () => dropAsk(aid));
@@ -59,7 +60,8 @@ export function answer(approvalId: string, decision: 'allow' | 'deny', message?:
   waiting.delete(approvalId);
   const updated = settle(approvalId, decision === 'allow' ? 'allowed' : 'denied', message ?? null);
   // Remember the answer for the whole user (ADR 0008). Guard prompts are remembered too, but their rules are never proposed.
-  remember({ project: approvalView(a).project ?? '', task_id: a.task_id || null, tool: a.tool, input: JSON.parse(a.input),
+  // The manager's cards are DevOS's own, not a permission: each one is its own yes.
+  if (!a.tool.startsWith('mcp__devos__')) remember({ project: approvalView(a).project ?? '', task_id: a.task_id || null, tool: a.tool, input: JSON.parse(a.input),
     suggested: JSON.parse(a.suggested ?? '[]'), answer: decision, source: 'phone' });
   w.before?.();
   w.resolve(decision === 'allow' ? { behavior: 'allow', updatedInput: JSON.parse(a.input) } : { behavior: 'deny', message: message || (a.action
@@ -82,6 +84,8 @@ export function describe(tool: string, input: any, cwd?: string | null): string 
   if (['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(tool)) return `${tool}: ${s(input.file_path ?? input.notebook_path)}`;
   if (tool === 'Read') return `Read: ${s(input.file_path)}`;
   if (tool === 'WebFetch') return `Fetch: ${s(input.url)}`;
+  if (tool === 'mcp__devos__start_build') return `Build: ${s(input.description ?? input.title)}`;
+  if (tool === 'mcp__devos__merge_build') return `Merge: ${s(input.description ?? input.title)}`;
   if (tool === 'AskUserQuestion') return `Claude asks: ${s(input.questions?.[0]?.question)}`;
   return `${tool}: ${s(JSON.stringify(input))}`;
 }

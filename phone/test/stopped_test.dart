@@ -1,4 +1,4 @@
-// A build you stop stays in sight (2026-12-25: "I stopped it ... it just disappeared"): on Home, and in Jobs, Stopped.
+// A build you stop stays in sight (2026-12-25: "I stopped it ... it just disappeared"): on Home, and on the Now page, under Stopped.
 import 'package:devos_phone/home.dart';
 import 'package:devos_phone/jobs_screen.dart';
 import 'package:devos_phone/screens.dart';
@@ -34,26 +34,21 @@ Future<void> _open(WidgetTester tester, Widget page) async {
 }
 
 void main() {
-  testWidgets('Jobs lists every stopped build under Stopped, not under Finished', (tester) async {
+  testWidgets('Now lists every stopped build under Stopped, not under Recently finished', (tester) async {
     await _open(tester, JobsScreen(store: _store()));
-    await tester.tap(find.text('Stopped 2'));
-    await tester.pump(const Duration(milliseconds: 300));
+    double y(String t) => tester.getTopLeft(find.text(t)).dy;
     expect(find.text('Build fresh'), findsOneWidget);
     expect(find.text('Build old'), findsOneWidget);
-    expect(find.text('Build ready'), findsNothing);
-    await tester.tap(find.text('Finished 1'));
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('Build ready'), findsOneWidget);
-    expect(find.text('Build fresh'), findsNothing);
+    expect(y('Build old'), lessThan(y('Recently finished')));
+    expect(y('Build ready'), greaterThan(y('Recently finished')));
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('Home shows a build stopped today once, under Active', (tester) async {
+  testWidgets('Home lists a stopped build among the sessions that ended, to continue', (tester) async {
     await _open(tester, HomeScreen(store: _store()));
-    expect(find.text('Active'), findsOneWidget);
     expect(find.text('Build fresh'), findsOneWidget);
-    expect(find.textContaining('open to continue'), findsOneWidget);
-    expect(tester.getTopLeft(find.text('Build fresh')).dy, lessThan(tester.getTopLeft(find.text('Recent')).dy));
+    expect(find.textContaining('Stopped · 5 min ago · demo · open to continue'), findsOneWidget);
+    expect(tester.getTopLeft(find.text('Build fresh')).dy, lessThan(tester.getTopLeft(find.text('Build ready')).dy));
   });
 
   testWidgets('Builds by project counts the stopped ones', (tester) async {

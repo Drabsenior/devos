@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 
+import 'clock.dart';
 import 'busy.dart';
-import 'ideas_screen.dart' show noteRank, urgencyColor, urgencyLabels;
+import 'ideas_screen.dart' show addedLabel, noteRank, urgencyColor, urgencyLabels;
 import 'inbox_screen.dart' show showError;
 import 'note_screen.dart' show pickAutoList;
 import 'screens.dart';
@@ -21,7 +22,7 @@ String whenText(String? iso) {
   final t = iso == null ? null : DateTime.tryParse(iso)?.toLocal();
   if (t == null) return '';
   const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-  final hm = '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+  final hm = clock(t);
   final d = t.difference(DateTime.now());
   if (d.inHours < 20 && t.day == DateTime.now().day) return 'today $hm';
   return '${days[t.weekday - 1]} $hm';
@@ -248,7 +249,7 @@ class _AddSheet extends StatelessWidget {
               leading: CircleAvatar(radius: 6, backgroundColor: urgencyColor(n['urgency'] as String?)),
               minLeadingWidth: 12,
               title: Text(n['title'] as String, maxLines: 2, overflow: TextOverflow.ellipsis),
-              subtitle: Text('${n['project']} · ${urgencyLabels[n['urgency']] ?? ''} · becomes a task'),
+              subtitle: Text([addedLabel(n['created_at'] as String?), '${n['project']}', urgencyLabels[n['urgency']] ?? '', 'becomes a task'].where((x) => x.isNotEmpty).join(' · ')),
               onTap: () => Navigator.pop(context, ('note', n['id'] as String)),
             ),
         ],

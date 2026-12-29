@@ -140,7 +140,7 @@ export function setNotifySettings(b: Record<string, unknown>) {
   return usageStatus();
 }
 
-const clock = (iso: string) => { const t = new Date(iso); return `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`; };
+const clock = (iso: string) => { const t = new Date(iso); return `${t.getHours() % 12 || 12}:${String(t.getMinutes()).padStart(2, '0')} ${t.getHours() < 12 ? 'AM' : 'PM'}`; };
 const inWords = (ms: number) => { const m = Math.max(1, Math.round(ms / 60_000)); return m >= 120 ? `${Math.round(m / 60)} h` : `${m} min`; };
 
 /** The latest reading of a window, before any reset hides its number. */

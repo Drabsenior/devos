@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'clock.dart';
 import 'busy.dart';
 import 'kept.dart';
 import 'start_where.dart' show offerCopy;
@@ -350,7 +351,7 @@ class _PhoneNotesScreenState extends State<PhoneNotesScreen> {
   String _when(DateTime at) {
     final t = at.toLocal(), now = DateTime.now();
     String two(int n) => n.toString().padLeft(2, '0');
-    final time = '${two(t.hour)}:${two(t.minute)}';
+    final time = clock(t);
     return t.year == now.year && t.month == now.month && t.day == now.day ? 'today $time' : '${t.year}-${two(t.month)}-${two(t.day)} $time';
   }
 }

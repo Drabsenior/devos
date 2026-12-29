@@ -1,0 +1,113 @@
+// The numbers that matter, always on top of the Mac app's main page, whatever is open under them (asked 2026-12-28: "I always
+// want them to show on the main page, not somewhere else"): the Claude plan's session and week, what DevOS spent today, and
+// what runs, waits for you, is ready to review and is due. Each opens its page.
+import 'package:flutter/material.dart';
+
+import 'clock.dart';
+import 'due_screen.dart' show DueScreen;
+import 'jobs_screen.dart' show JobsScreen, jobsWorking;
+import 'store.dart';
+import 'usage_screen.dart' show UsageScreen, usageColor;
+
+
+/// "resets 17:29", or "resets Wed 03:59".
+String _resets(Json? w) {
+  if (w == null) return 'no reading yet';
+  if (w['reset_since'] != null) return 'just reset';
+  final at = DateTime.tryParse(w['resets_at'] as String? ?? '')?.toLocal();
+  if (at == null) return 'reset time unknown';
+  final far = at.difference(DateTime.now()).inHours >= 20;
+  return 'resets ${far ? '${const ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][at.weekday - 1]} ' : ''}${clock(at)}';
+}
+
+class StatsBar extends StatelessWidget {
+  const StatsBar({super.key, required this.store, required this.open, required this.onNeeds});
+  final Store store;
+  final void Function(Widget page) open;
+  final VoidCallback onNeeds;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final ws = (store.usage?['windows'] as List?)?.cast<Json>() ?? const [];
+    Json? w(String n) => ws.where((x) => x['window'] == n).firstOrNull;
+    final today = store.usage?['today'] as Json?;
+    final usd = today == null ? null : ((today['tasks_usd_estimate'] as num?) ?? 0) + ((today['router_usd_estimate'] as num?) ?? 0);
+    final tasks = store.tasks.values;
+    final needs = store.openNeeds.length + store.pending().length + tasks.where((t) => t['status'] == 'needs_you').length;
+    final review = tasks.where((t) => const {'done', 'failed'}.contains(t['status'])).length;
+    final due = ((store.due?['items'] as List?) ?? const []).cast<Json>().where((i) => (i['days'] as num) <= 0).toList();
+    final late = due.where((i) => (i['days'] as num) < 0).length;
+    void usage() => open(UsageScreen(store: store));
+    void jobs() => open(JobsScreen(store: store));
+
+    Widget plan(String label, Json? x) {
+      final pct = x?['utilization'] as num?;
+      final color = x?['stale'] == true ? theme.disabledColor : usageColor(pct, context);
+      return _Stat(label: label, value: pct == null ? '–' : '${pct.round()}%', sub: _resets(x), color: color, bar: pct == null ? 0 : (pct / 100).clamp(0, 1).toDouble(), onTap: usage);
+    }
+
+    final stats = [
+      plan('Claude session', w('five_hour')),
+      plan('Claude week', w('seven_day')),
+      _Stat(label: 'Spent today', value: usd == null ? '–' : '≈ \$${usd.toStringAsFixed(2)}', sub: today == null ? '' : '${today['tasks']} task${today['tasks'] == 1 ? '' : 's'}', onTap: usage),
+      _Stat(label: 'Working', value: '${jobsWorking(store)}', sub: 'right now', onTap: jobs),
+      _Stat(label: 'Needs you', value: '$needs', sub: needs == 0 ? 'nothing waits' : 'waiting', color: needs > 0 ? Colors.amber.shade600 : null, onTap: needs == 0 ? null : onNeeds),
+      _Stat(label: 'To review', value: '$review', sub: 'finished builds', onTap: jobs),
+      _Stat(label: 'Due', value: store.due == null ? '–' : '${due.length}', sub: late > 0 ? 'incl. $late late' : 'today', color: late > 0 ? Colors.red.shade400 : null, onTap: () => open(DueScreen(store: store))),
+    ];
+    // They share the width; a narrow window gets two rows, never a hidden stat.
+    return ColoredBox(
+      color: theme.colorScheme.surfaceContainerLow,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        child: LayoutBuilder(builder: (context, box) {
+          final perRow = box.maxWidth >= 1200 ? stats.length : 4;
+          return Column(mainAxisSize: MainAxisSize.min, children: [
+            for (var i = 0; i < stats.length; i += perRow)
+              Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                for (var j = i; j < i + perRow; j++) Expanded(child: j < stats.length ? stats[j] : const SizedBox.shrink()),
+              ]),
+          ]);
+        }),
+      ),
+    );
+  }
+}
+
+class _Stat extends StatelessWidget {
+  const _Stat({required this.label, required this.value, required this.sub, this.color, this.bar, required this.onTap});
+  final String label, value, sub;
+  final Color? color;
+  final double? bar;   // how full, for the plan's windows
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final quiet = theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant);
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(label, style: quiet, maxLines: 1, overflow: TextOverflow.ellipsis),
+          Row(crossAxisAlignment: CrossAxisAlignment.baseline, textBaseline: TextBaseline.alphabetic, children: [
+            Text(value, style: theme.textTheme.titleMedium?.copyWith(color: color, fontWeight: FontWeight.w600)),
+            const SizedBox(width: 6),
+            Expanded(child: Text(sub, style: quiet, maxLines: 1, overflow: TextOverflow.ellipsis)),
+          ]),
+          if (bar != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 3),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(2),
+                child: LinearProgressIndicator(value: bar, minHeight: 4, color: color, backgroundColor: theme.colorScheme.surfaceContainerHighest),
+              ),
+            ),
+        ]),
+      ),
+    );
+  }
+}

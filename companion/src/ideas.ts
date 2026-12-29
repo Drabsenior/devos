@@ -13,6 +13,7 @@ import { setAutoRun } from './autorun.ts';
 import { notify } from './push.ts';
 import { linkedFolder } from './folders.ts';
 import { SURE, basedOnText, createProject } from './newproject.ts';
+import { nextStep, startNextSteps } from './nextstep.ts';
 
 db.exec(`
   create table if not exists projects (name text primary key, description text not null, updated_at text not null);
@@ -131,10 +132,11 @@ export function view(i: Idea) {
   const replies = i.chat_id ? (db.prepare("select count(*) n from chat_messages where chat_id = ? and role = 'claude'").get(i.chat_id) as { n: number } | undefined)?.n ?? 0 : 0;
   const from = db.prepare('select id, title, text, created_at from ideas where merged_into = ? order by created_at').all(i.id) as { id: string; title: string; text: string; created_at: string }[];
   let refs: Ref[] | null = null; try { refs = i.refs ? JSON.parse(i.refs) : null; } catch {}
-  const done = inDone(i);
-  return { ...i, refs, in_done: done, remind_at: done ? null : i.remind_at, build: buildState(i), start_hint: startHint(i), has_code: hasCode(i.project), can_read: hasCode(i.project) || !!linkedFolder(i.project), replies, merged_from: from.length ? from : null,
+  const done = inDone(i), build = buildState(i);
+  return { ...i, refs, in_done: done, remind_at: done ? null : i.remind_at, build, next: done && build !== 'review' ? null : nextStep(i), start_hint: startHint(i), has_code: hasCode(i.project), can_read: hasCode(i.project) || !!linkedFolder(i.project), replies, merged_from: from.length ? from : null,
     due_sure: !!i.due_at && (i.due_by === 'you' || i.due_ok === 'yes'),
-    due: !done && OPEN.includes(i.status) && !!i.reminded_at && (!i.touched_at || i.touched_at <= i.reminded_at) };
+    // Not while its build runs: what that needs has its own card. It's due again once the build ends.
+    due: !done && OPEN.includes(i.status) && build !== 'running' && !!i.reminded_at && (!i.touched_at || i.touched_at <= i.reminded_at) };
 }
 export const listIdeas = () => (db.prepare('select * from ideas where merged_into is null order by created_at desc limit 1000').all() as Idea[]).map(view);
 export const getIdea = (id: string) => { const i = getRow(id); return i ? view(i) : undefined; };
@@ -350,14 +352,22 @@ export function notePrompt(id: string): string {
   return prompt;
 }
 
+/** In a reminder: a build that has ended says what it waits for. */
+function standing(i: Idea): string {
+  if (i.status === 'built') return ' (built, not deployed)';
+  const b = buildState(i), n = b === 'review' ? nextStep(i) : null;
+  return n?.ask ? ' (built, asks you something)' : n?.merge === 'nothing' ? ' (finished, nothing to merge)' : n ? ' (built, ready to review)' : b === 'stopped' ? ' (build stopped)' : '';
+}
+
 /** Send what has come due as one push, and schedule each idea's next reminder. Returns the ideas that came due. */
 export async function checkReminders(nowMs = Date.now()) {
   const due = (db.prepare(`select * from ideas where status in ('idea', 'building', 'built') and ${NOT_IN_DONE} and merged_into is null and remind_at is not null and remind_at <= ?
-    order by case urgency when 'today' then 0 when 'week' then 1 when 'month' then 2 else 3 end, created_at`).all(at(nowMs)) as Idea[]);
+    order by case urgency when 'today' then 0 when 'week' then 1 when 'month' then 2 else 3 end, created_at`).all(at(nowMs)) as Idea[])
+    .filter(i => buildState(i) !== 'running');   // it comes back when the build has ended, saying what's next
   if (!due.length) return [];
   for (const i of due) save(i.id, { reminded_at: at(nowMs), reminders: i.reminders + 1,
     remind_at: i.urgency ? at(nextReminder(i.urgency, nowMs, false)) : null, remind_by: null }, false);
-  const line = (i: Idea) => `${i.project === GENERAL ? '' : `${i.project}: `}${i.title}${i.status === 'built' ? ' (built, not deployed)' : ''}`;
+  const line = (i: Idea) => `${i.project === GENERAL ? '' : `${i.project}: `}${i.title}${standing(i)}`;
   for (const [mine, one, many, screen] of [[true, 'Reminder', 'Reminders', 'reminders'], [false, 'A note to look at', 'Notes to look at', 'ideas']] as const) {
     const of = due.filter(i => (i.kind === REMINDER) === mine); if (!of.length) continue;
     const body = of.length === 1 ? line(of[0]) : `${of.length} ${mine ? 'reminders' : 'ideas'}: ${of.map(line).join('; ')}`;
@@ -383,6 +393,8 @@ export function startIdeas() {
     if (d.status === 'discarded') save(i.id, { status: 'idea', task_id: null, ...again }, false);
     else save(i.id, { back_at: null, ...again }, false);
   });
+  // A build started or ended, or can or can't be merged now: its note says so on the phone at once.
+  startNextSteps(taskId => { for (const i of db.prepare('select * from ideas where task_id = ? and merged_into is null').all(taskId) as Idea[]) emit(null, 'idea', view(i)); });
   setTimeout(() => void checkReminders(), 30_000).unref();
   setInterval(() => void checkReminders(), 5 * 60_000).unref();
 }

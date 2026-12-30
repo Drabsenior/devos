@@ -36,6 +36,7 @@ class RunLine extends StatelessWidget {
     final parts = [
       modelLabel(task['run_model'] as String?),
       if (task['run_effort'] != null) 'effort ${task['run_effort']}',
+      if (task['run_why'] != null) 'picked by Auto',
       _mode(task['run_mode'] as String?),
     ].where((p) => p.isNotEmpty);
     return Text(parts.join(' · '), style: Theme.of(context).textTheme.labelSmall?.copyWith(color: Theme.of(context).colorScheme.outline));
@@ -44,7 +45,7 @@ class RunLine extends StatelessWidget {
 
 /// The 'session' event in a build's log: what this run started on.
 String sessionText(Json d) {
-  final from = d['model_from'] == 'phone' ? 'picked on the phone' : 'same as your Mac';
+  final from = switch (d['model_from']) { 'phone' => 'picked on the phone', 'auto' => 'picked by Auto', _ => 'same as your Mac' };
   return 'Claude: ${modelLabel(d['model'] as String?)}${d['effort'] != null ? ' · effort ${d['effort']}' : ''} · ${_mode(d['permission_mode'] as String?)} ($from)';
 }
 
@@ -152,7 +153,8 @@ class _WorkingLineState extends State<WorkingLine> {
   }
 }
 
-/// Which Claude builds and chats run on: the same model and effort as Claude Code on your Mac, or others picked here.
+/// Which Claude builds and chats run on unless one has its own pick ([ClaudeChip]): the same model and effort as Claude
+/// Code on your Mac, or others picked here.
 class ClaudePicker extends StatelessWidget {
   const ClaudePicker({super.key, required this.store});
   final Store store;
@@ -218,7 +220,7 @@ class ClaudePicker extends StatelessWidget {
             'Same as Agent${c['effort'] != null ? ' (${c['effort']})' : ''}'),
       ],
       const SizedBox(height: 4),
-      Text('Applies to the next message or build. Higher effort uses more of your plan. Auto picks both for each job: Haiku reads '
+      Text('The default for every build and chat, from the next message on. To change just one, use the button beside its message box. Higher effort uses more of your plan. Auto picks both for each job: Haiku reads '
           'each build first (a few seconds); chat messages are judged instantly from what you ask.',
           style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.outline)),
     ]);
@@ -238,35 +240,64 @@ void showClaudePicker(BuildContext context, Store store) {
   );
 }
 
-/// What the next message or build runs on, always in sight beside the box you type in, and changed right there
-/// (asked 2026-12-23: "on agent or ask … always see what model and effort is being used and an option to configure
-/// it"). Two choices, each from now on: Agent (builds and sessions; a running build keeps what it started with) and
-/// Chat (Ask conversations, "a separate configuration"). `ask`: an Ask chat, which Gemini may answer instead (its
-/// engine is picked here too). `code`: Ask with "Look in the code", which is always Claude.
+/// What Auto last picked here and why, e.g. (what: "Opus 5.6 · high", why: "a payment bug"). Null when Auto hasn't
+/// picked yet, or didn't pick the latest.
+typedef AutoPick = ({String what, String why});
+
+/// For a build: what its latest run got from Auto (the Mac keeps Auto's reason only when Auto picked).
+AutoPick? autoPickOfBuild(Json? task) {
+  if (task?['run_why'] == null || task?['run_model'] == null) return null;
+  final e = task!['run_effort'];
+  return (what: '${modelLabel(task['run_model'] as String?)}${e != null ? ' · $e' : ''}', why: '${task['run_why']}');
+}
+
+/// For a chat: from its latest answer, which says "Sonnet 5.6 · low (auto: an ordinary question)".
+AutoPick? autoPickOfChat(List<Json>? messages) {
+  final m = (messages ?? const <Json>[]).where((m) => m['role'] == 'claude' && '${m['engine'] ?? ''}'.isNotEmpty).lastOrNull;
+  final x = RegExp(r'^(.*?) \(auto: (.*)\)').firstMatch('${m?['engine'] ?? ''}');
+  return x == null ? null : (what: x.group(1)!, why: x.group(2)!);
+}
+
+/// The model and effort of this chat or build, always in sight beside the box you type in, and changed right there
+/// (asked 2026-12-23: "always see what model and effort is being used and an option to configure it"). A pick here is
+/// for this chat or build only, and Auto's choice shows on the button (both asked 2026-12-26, ADR 0042). The defaults
+/// for all of them are in [ClaudePicker], which the menu's last line opens.
+/// `scope`: what it picks for, as the Mac names it (claude.ts), e.g. "build:1a2b3c4d" or "chat:note:1a2b3c4d". Without
+/// one the chat or build doesn't exist yet: `draft` is the pick so far, and `onDraft` gets each change, to send along
+/// when it starts. `chat`: a conversation, not a build. `auto`: what Auto last picked here.
 class ClaudeChip extends StatefulWidget {
-  const ClaudeChip({super.key, required this.store, this.ask = false, this.code = false, this.project});
+  const ClaudeChip({super.key, required this.store, this.scope, this.draft = const {}, this.onDraft, this.chat = false, this.project, this.auto})
+      : assert(scope != null || onDraft != null);
   final Store store;
-  final bool ask, code;
+  final String? scope;
+  final Json draft;
+  final void Function(Json pick)? onDraft;
+  final bool chat;
   final String? project;
+  final AutoPick? auto;
 
   @override
   State<ClaudeChip> createState() => _ClaudeChipState();
 }
 
 class _ClaudeChipState extends State<ClaudeChip> {
+  /// Gemini can answer only a conversation that isn't about a note or an activity: a new one.
+  bool get _mayBeGemini => widget.chat && widget.scope == null;
+
   @override
   void initState() {
     super.initState();
     final s = widget.store;
     if (s.claude == null) s.refreshClaude().catchError((_) {});
-    if (widget.ask && s.chatPrefs[widget.project ?? ''] == null) s.loadChatPrefs(widget.project).catchError((_) => <String, dynamic>{});
+    if (_mayBeGemini && s.chatPrefs[widget.project ?? ''] == null) s.loadChatPrefs(widget.project).catchError((_) => <String, dynamic>{});
   }
 
-  Future<void> _try(BuildContext context, Future<void> Function() f) async {
+  Future<void> _try(Future<void> Function() f) async {
+    final m = ScaffoldMessenger.maybeOf(context);
     try {
       await f();
     } catch (e) {
-      if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Not changed: ${e.toString().replaceFirst('Exception: ', '')}')));
+      m?.showSnackBar(SnackBar(content: Text('Not changed: ${e.toString().replaceFirst('Exception: ', '')}')));
     }
   }
 
@@ -275,68 +306,129 @@ class _ClaudeChipState extends State<ClaudeChip> {
         listenable: widget.store,
         builder: (context, _) {
           final s = widget.store, c = s.claude, theme = Theme.of(context);
+          final word = widget.chat ? 'Chat' : 'Build', here = widget.chat ? 'this chat' : 'this build';
+          final all = (widget.chat ? (c?['chat'] as Json?) : null) ?? c;   // the default (an older Mac has one for both)
+          final picks = c?['picks'] as Json?;   // null: an older Mac, which can't pick for just one
+          final own = (widget.scope == null ? widget.draft : (picks?[widget.scope] as Json?)) ?? const <String, dynamic>{};
+          final model = '${own['model'] ?? ''}', eff = '${own['effort'] ?? ''}';
+          final picked = model.isNotEmpty || eff.isNotEmpty;
+          final known = c?['known'] as Json? ?? const {};
+          String name(String m) => '${(known[m] as Json?)?['label'] ?? modelLabel(m)}';
+          final running = model.isEmpty ? '${all?['model'] ?? ''}' : model;
+          final auto = running == 'auto';
+          // The effort when none is picked: the model's own on the Mac, or Auto's.
+          final Json? from = model.isEmpty ? all : (known[model] as Json?);
+          final byDefault = from?['effort'] as String?;
+          final effort = eff.isEmpty ? byDefault : eff;
           final p = s.chatPrefs[widget.project ?? ''];
-          final gemini = widget.ask && !widget.code && p?['engine'] == 'gemini';
-          final Json? chat = widget.ask ? (c?['chat'] as Json?) : null;   // an older Mac has one choice for both
-          final kind = chat != null ? 'chat' : 'agent';
-          final now = chat ?? c;   // what answers here
-          final def = chat != null ? 'Same as Agent' : onMac ? 'Claude Code default' : 'Same as Mac';
-          final effort = now?['effort'] as String?;
+          final gemini = _mayBeGemini && !picked && p?['engine'] == 'gemini';
+          final last = auto ? widget.auto : null;
+          final modelName = model.isEmpty ? '${all?['model_label'] ?? 'Claude'}' : name(model);
           final label = c == null
               ? 'Claude'
               : gemini
                   ? 'Gemini · ${'${p?['gemini_model'] ?? ''}'.replaceFirst('gemini-', '')}'
-                  : now?['model'] == 'auto'
-                      ? '${chat != null ? 'Chat' : 'Agent'} · Auto'
-                      : '${chat != null ? 'Chat' : 'Agent'} · ${now?['model_label']} · ${effort ?? 'default effort'}';
-          Widget head(String t) => Padding(
-                padding: const EdgeInsets.fromLTRB(12, 8, 12, 2),
-                child: Text(t, style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.outline)),
+                  : auto
+                      ? '$word · Auto${last != null ? ': ${last.what}' : effort != null ? ' · $effort' : ''}'
+                      : '$word · $modelName · ${effort ?? 'default effort'}';
+
+          Widget head(String t) => ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 300),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 2),
+                  child: Text(t, style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.outline)),
+                ),
               );
-          Widget item(String text, bool on, VoidCallback? go) => MenuItemButton(
+          // A model leaves the menu open, for the effort that goes with it.
+          Widget item(String text, bool on, VoidCallback? go, {bool stay = false}) => MenuItemButton(
                 leadingIcon: Icon(on ? Icons.check : null, size: 18),
+                closeOnActivate: !stay,
                 onPressed: go,
                 child: Text(text),
               );
-          final Object? pickModel = chat != null ? chat['pick_model'] : (c?['phone_model']);
-          final Object? pickEffort = chat != null ? chat['pick_effort'] : (c?['phone_effort']);
-          final model = '${pickModel ?? ''}', eff = '${pickEffort ?? ''}';
-          final Object? defModel = chat != null ? (c?['model_label']) : (c?['mac_model_label']);
-          final Object? defEffort = chat != null ? (c?['effort']) : (c?['mac_effort']);
-          Future<void> set({String? m, String? e}) => _try(context, () => s.setClaude(model: m ?? model, effort: e ?? eff, kind: kind));
+          void set({String? m, String? e}) {
+            final pick = <String, dynamic>{'model': m ?? model, 'effort': e ?? eff};
+            if (widget.scope == null) {
+              widget.onDraft!(pick);
+            } else {
+              _try(() => s.pickClaude(widget.scope!, model: pick['model'] as String, effort: pick['effort'] as String));
+            }
+          }
+
+          final defaultAuto = all?['model'] == 'auto';
           return MenuAnchor(
             menuChildren: c == null
                 ? [head('Loading…')]
                 : [
-                    if (widget.ask && !widget.code) ...[
-                      head('Answered by'),
-                      item('Claude', !gemini, () => _try(context, () async => s.saveChatPrefs(widget.project, {'engine': 'claude'}))),
+                    if (_mayBeGemini) ...[
+                      head('New chats are answered by'),
+                      item('Claude', !gemini, () => _try(() async => s.saveChatPrefs(widget.project, {'engine': 'claude'}))),
                       item('Gemini (${p?['gemini_model'] ?? 'Gemini'})', gemini,
-                          p?['gemini_ready'] == true ? () => _try(context, () async => s.saveChatPrefs(widget.project, {'engine': 'gemini'})) : null),
+                          p?['gemini_ready'] == true
+                              ? () {
+                                  if (picked) set(m: '', e: '');
+                                  _try(() async => s.saveChatPrefs(widget.project, {'engine': 'gemini'}));
+                                }
+                              : null),
                       const Divider(height: 8),
                     ],
-                    head(gemini ? 'Chat model (code questions, or when Gemini is busy)' : chat != null ? 'Chat model' : 'Agent model'),
-                    item('$def ($defModel)', model.isEmpty, () => set(m: '')),
-                    for (final m in (c['models'] as List).cast<String>()) item(modelLabel(m), model == m, () => set(m: m)),
-                    const Divider(height: 8),
-                    head(model == 'auto' ? 'Effort: Auto picks it with the model' : 'Effort (higher uses more of your plan)'),
-                    if (model != 'auto') ...[
-                      item('$def${defEffort != null ? ' ($defEffort)' : ''}', eff.isEmpty, () => set(e: '')),
-                      for (final e in (c['efforts'] as List).cast<String>()) item(e, eff == e, () => set(e: e)),
+                    if (last != null) ...[
+                      head('Auto picked ${last.what}: ${last.why}'),
+                      const Divider(height: 8),
                     ],
-                    head(chat != null ? 'For every Ask chat from now on (Agent is set apart)' : 'For every build and session from now on (Ask chats are set apart)'),
+                    if (picks != null) ...[
+                      head('Model for $here'),
+                      item(defaultAuto ? 'Auto (the default)' : 'Default (${all?['model_label']})', !gemini && (model.isEmpty || (model == 'auto' && defaultAuto)),
+                          () => set(m: '', e: '')),
+                      for (final m in (c['models'] as List).cast<String>())
+                        if (m != 'auto' || !defaultAuto) item(name(m), model == m, () => set(m: m), stay: true),
+                      const Divider(height: 8),
+                      head('Effort for $here (higher uses more of your plan)'),
+                      item(auto ? 'Auto picks it too' : 'Default${byDefault != null ? ' ($byDefault)' : ''}', eff.isEmpty, () => set(e: '')),
+                      for (final e in (c['efforts'] as List).cast<String>()) item(e, eff == e, () => set(e: e)),
+                      const Divider(height: 8),
+                      head('Only for $here, from its next message on.'),
+                    ],
+                    MenuItemButton(
+                      leadingIcon: const Icon(Icons.tune, size: 18),
+                      onPressed: () => showClaudePicker(this.context, s),
+                      child: const Text('Change the default for all…'),
+                    ),
                   ],
             builder: (context, menu, _) => Tooltip(
-              message: 'What answers here. Click to change the model and effort.',
+              message: 'The model and effort of $here${picked ? ', picked by you' : ''}. Tap to change them.',
               child: ActionChip(
-                avatar: Icon(gemini ? Icons.auto_awesome_outlined : Icons.memory, size: 16),
-                label: Text(label),
+                avatar: Icon(gemini ? Icons.auto_awesome_outlined : picked ? Icons.push_pin_outlined : Icons.memory, size: 16),
+                label: Text(label, overflow: TextOverflow.ellipsis),
                 labelStyle: theme.textTheme.labelMedium,
                 visualDensity: VisualDensity.compact,
                 onPressed: () => menu.isOpen ? menu.close() : menu.open(),
               ),
             ),
           );
+        },
+      );
+}
+
+/// A note's or an activity's page: the chat's model and the build's, each picked by itself. Before there is a build, the
+/// pick waits on the note and goes with the build when it starts.
+class ClaudeChips extends StatelessWidget {
+  const ClaudeChips({super.key, required this.store, required this.owner, this.chatId, this.taskId, this.builds = true});
+  final Store store;
+  final String owner;   // "note:<id>" or "activity:<id>"
+  final String? chatId, taskId;
+  final bool builds;   // it can be built
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: store,
+        builder: (context, _) {
+          final t = store.tasks[taskId];
+          final mine = taskId != null && t?['status'] != 'discarded';   // after a discarded build the next one is new
+          return Wrap(spacing: 8, children: [
+            ClaudeChip(store: store, chat: true, scope: 'chat:$owner', auto: autoPickOfChat(store.chatMessages[chatId])),
+            if (builds) ClaudeChip(store: store, scope: mine ? 'build:$taskId' : 'build:$owner', auto: mine ? autoPickOfBuild(t) : null),
+          ]);
         },
       );
 }

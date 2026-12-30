@@ -473,3 +473,12 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   `tune-phone-test.ts` 12/12 on the real phone (Galaxy A16). In the Mac app: opening, live changes, "Keep this" and
   Preview were checked by script. Not seen yet: the Mac app on screen or with a mouse (macOS lets the test take neither
   screenshots of it nor send it clicks).
+- **DevOS's own sound for every notification** (asked 2026-12-26: "chime then voice", for everything, also with the app
+  open). Until now only a finished task had the chime, nothing had a voice, everything else used the phone's own sound,
+  and with the app open there was only a silent pop-up. Now each channel has the chime and then its words: "DevOS needs
+  you", "DevOS, task update", "DevOS" (`phone/tool/make_sounds.sh`: `say` and ffmpeg). With the app on screen Android
+  shows and plays nothing, so the app plays the channel's sound itself (`Sounds.kt`, `sounds.dart`), once per
+  notification, and not while a memo is recorded. Android never changes a channel's sound, so the channels are new ones;
+  the app tells the Mac which set it has, and an older app keeps getting the old ones. A batch that ends in the quiet
+  hours is now really silent (ADR 0023): it used "Updates", which has a sound.
+  Tested: `push-sound-test.ts` 9/9; `phone/test/sounds_test.dart`. Not heard on the real phone yet.

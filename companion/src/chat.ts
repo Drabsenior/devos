@@ -13,7 +13,7 @@ import { query, createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod';
 import { randomBytes } from 'node:crypto';
 import { CLAUDE_BIN, DATA, PROJECTS_DIR, agentEnv } from './config.ts';
-import { claudeChoice, learnModel, modelLabel, AUTO } from './claude.ts';
+import { claudeChoice, learnModel, modelLabel, movePick, ownPick, setOwnPick, checkPick, AUTO } from './claude.ts';
 import { chatPick, deployPick } from './auto.ts';
 import { replyRule, readStyle, STYLES } from './reply.ts';
 import { existsSync } from 'node:fs';
@@ -59,8 +59,12 @@ export function chatView(cid: string) {
   return { chat: c, messages: messages(cid) };
 }
 
+/** Where a model and effort picked for just this conversation are kept (claude.ts). */
+const pickScope = (c: Chat) => `chat:${c.activity_id ? `activity:${c.activity_id}` : c.idea_id ? `note:${c.idea_id}` : c.id}`;
+
 export function deleteChat(cid: string) {
   stopReply(cid);
+  const c = getChat(cid); if (c && ownPick(pickScope(c))) setOwnPick(pickScope(c), null);
   db.prepare('delete from chat_messages where chat_id = ?').run(cid); db.prepare('delete from chats where id = ?').run(cid);
   emit(null, 'chat_deleted', { id: cid });
 }
@@ -298,8 +302,9 @@ function update(mid: string, f: Partial<Msg>) {
 }
 
 /** Add your message, then stream Claude's answer to the phone ('chat' events). Returns at once with both messages. */
-export function say(cid: string | null, text: string, project: string | null = null, ideaId: string | null = null, code = false, activityId: string | null = null, how: { investigate?: boolean; late?: boolean } = {}) {
+export function say(cid: string | null, text: string, project: string | null = null, ideaId: string | null = null, code = false, activityId: string | null = null, how: { investigate?: boolean; late?: boolean; pick?: { model?: unknown; effort?: unknown } } = {}) {
   text = text.trim(); if (!text) throw new Error('say something first');
+  const picked = checkPick(how.pick);   // the model and effort picked for this conversation, sent with its first message
   const t = now();
   if (!cid) {
     cid = id();
@@ -307,6 +312,7 @@ export function say(cid: string | null, text: string, project: string | null = n
     if (ideaId) linkChat(ideaId, cid);
   }
   const c = getChat(cid); if (!c) throw new Error('no such chat');
+  if (picked) setOwnPick(pickScope(c), picked);
   // A card waits in this chat: a plain yes, typed or said, is the tap (they're looking at the exact command). Anything
   // else ends the wait: nothing runs, and Claude answers what they said. `late`: it waited on the phone for the Mac, so it
   // was said before this card was there: never a yes to it.
@@ -482,10 +488,11 @@ async function answer(c: Chat, reply: Msg, code = false, investigate = false) {
   let text = ''; let lastSent = 0;
   let over = false, q: ReturnType<typeof query> | null = null;   // over: ended by them (Stop, or something else said at a card)
   const cut = new AbortController(), asks = new Map<string, string>();   // asks: its cards still waiting, and what each would do
+  let using = '';   // the model and effort writing it, on the chat's button while it writes and under the answer after
   const taps: string[] = [], words = beforeOptions(); let options: string | null = null;   // what they tapped; the reply's buttons
   const push = (force = false) => {   // a few updates a second is plenty for the phone
     if (over || (!force && Date.now() - lastSent < 250)) return;
-    lastSent = Date.now(); flash('chat_delta', { chat_id: c.id, id: reply.id, text, doing });
+    lastSent = Date.now(); flash('chat_delta', { chat_id: c.id, id: reply.id, text, doing, ...(using ? { engine: using } : {}) });
   };
   const finish = () => {
     writing.delete(reply.id);
@@ -505,7 +512,7 @@ async function answer(c: Chat, reply: Msg, code = false, investigate = false) {
     for (const ask of asks.keys()) dropAsk(ask);
     if (limit) clearTimeout(limit);
     cut.abort(); q?.close();
-    update(reply.id, { text: [...taps, text.trim(), ...notRun, note].filter(Boolean).join('\n\n'), status: 'done', looked: looked.size ? JSON.stringify([...looked].slice(0, 30)) : null });
+    update(reply.id, { text: [...taps, text.trim(), ...notRun, note].filter(Boolean).join('\n\n'), status: 'done', looked: looked.size ? JSON.stringify([...looked].slice(0, 30)) : null, ...(using ? { engine: using } : {}) } as any);
     finish();
   };
   turn.stop = () => end(root ? `${STOPPED} Nothing already changed or run was undone.` : STOPPED);
@@ -543,7 +550,7 @@ async function answer(c: Chat, reply: Msg, code = false, investigate = false) {
       else if (tool === 'WebFetch') looked.add(`web: ${hostOf(i.url)}`);
       return {};
     };
-    // Gemini, if they chose it (not with full access: that is Claude Code).
+    // Gemini, if they chose it (not with full access: that is Claude Code; nor when they picked a Claude model for this chat).
     // If Gemini is busy or slow (it answered 503 "high demand", once after a full minute, on 2026-12-14), Claude answers.
     let by = 'claude';
     // The morning brief's chat (threads.ts): Claude with the developer's list, and tools to act on it; never Gemini.
@@ -551,7 +558,7 @@ async function answer(c: Chat, reply: Msg, code = false, investigate = false) {
     const owner = c.activity_id ? { kind: 'activity' as const, id: c.activity_id } : c.idea_id && getIdea(c.idea_id) ? { kind: 'note' as const, id: c.idea_id } : null;
     const mcpServers = { devos: chatTools(brief ? null : owner, o => { options = JSON.stringify(o); }, words.askedWhileBuilding, () => over, true,
       root && !investigate ? tuneTool({ chat_id: c.id }, () => c.project && c.project !== GENERAL ? c.project : null, () => tuneFolder(c.id, c.project)) : null) };
-    if (!root && !brief && !owner && engine() === 'gemini') {
+    if (!root && !brief && !owner && engine() === 'gemini' && !ownPick(pickScope(c))) {
       try {
         const g = await geminiAnswer(system(c.project, c.idea_id, null, true, null, last.text), past, last,
           t => { if (!over) text = t; push(); }, d => { doing = d; push(true); }, cut.signal);
@@ -601,17 +608,20 @@ async function answer(c: Chat, reply: Msg, code = false, investigate = false) {
         ? { tools: [], mcpServers: { ...mcpServers, threads: briefTools() }, allowedTools: BRIEF_TOOLS, permissionMode: 'dontAsk', maxTurns: 12, cwd: DATA }
         : { tools: ['WebSearch', 'WebFetch', ...(memDir ? ['Read'] : [])], mcpServers, canUseTool: webOnly, hooks: { PreToolUse: [{ hooks: [webHook] }] }, permissionMode: 'default', maxTurns: 10, cwd: DATA };
     const instructions = system(c.project, c.idea_id, root ? { folder, started: past.length > 0, ...(investigate ? {} : { tuneFrom: tuneFolder(c.id, c.project === GENERAL ? null : c.project) }) } : null, !root, c.activity_id ?? null, last.text);
-    let choice = claudeChoice('chat');   // the chat's own pick, else the same Claude as builds (claude.ts)
+    let choice = claudeChoice('chat', pickScope(getChat(c.id) ?? c));   // picked for this chat, else for all chats, else the same as builds (claude.ts)
     let why = '';   // Auto's reason, shown under the answer
-    if (choice.model === AUTO && investigate) { choice = { ...choice, model: 'sonnet', effort: 'medium' }; why = 'an investigation from the queue: Sonnet, to keep a batch light'; }
-    if (choice.model === AUTO) { const p = (root && deployPick(last.text)) || chatPick(last.text, !!root); choice = { ...choice, model: p.model, effort: p.effort }; why = p.why; }
+    if (choice.model === AUTO && investigate) { choice = { ...choice, model: 'sonnet', effort: choice.effort ?? 'medium' }; why = 'an investigation from the queue: Sonnet, to keep a batch light'; }
+    if (choice.model === AUTO) { const p = (root && deployPick(last.text)) || chatPick(last.text, !!root); choice = { ...choice, model: p.model, effort: choice.effort ?? p.effort }; why = p.why; }
     let ran = choice.model;
+    // Which model and effort answers (asked 2026-12-23: always see it), and why when Auto picked.
+    const said = () => `${modelLabel(ran)}${choice.effort ? ` · ${choice.effort}` : ''}${why ? ` (auto: ${why})` : ''}${by === 'claude' ? '' : ` · ${by.replace(/^claude /, '')}`}`;
+    using = said(); push(true);
     q = query({ prompt, options: { pathToClaudeCodeExecutable: CLAUDE_BIN, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}), systemPrompt: brief ? briefSystem() : root ? { type: 'preset', preset: 'claude_code', append: instructions } : instructions,
       settingSources: [], persistSession: false, includePartialMessages: true, env: agentEnv(), ...setup } as any });
     for await (const m of q) {
       words.see(m);
       const ev = (m as any).event;
-      if (m.type === 'system' && (m as any).subtype === 'init') { learnModel(choice.model, (m as any).model); ran = (m as any).model ?? ran; }   // "Sonnet 5.6", not just "Sonnet"
+      if (m.type === 'system' && (m as any).subtype === 'init') { learnModel(choice.model, (m as any).model); ran = (m as any).model ?? ran; using = said(); push(true); }   // "Sonnet 5.6", not just "Sonnet"
       if (m.type === 'stream_event' && ev?.type === 'content_block_delta' && ev.delta?.type === 'text_delta') { text += ev.delta.text; push(); }
       if (m.type === 'stream_event' && ev?.type === 'message_start' && text) { text += '\n\n'; }   // a new turn after looking
       if (m.type === 'assistant' && !root) for (const b of (m as any).message?.content ?? []) {
@@ -642,9 +652,7 @@ async function answer(c: Chat, reply: Msg, code = false, investigate = false) {
     if (res?.is_error) throw new Error(String(res.result ?? res.subtype ?? 'error').slice(0, 300));
     text = [...taps, words.whole(String(res?.result ?? text).trim() || text)].join('\n\n');
     const cost = typeof res?.total_cost_usd === 'number' ? res.total_cost_usd : null;
-    // Which model and effort answered (asked 2026-12-23: always see it), and why when Auto picked.
-    const said = `${modelLabel(ran)}${choice.effort ? ` · ${choice.effort}` : ''}${why ? ` (auto: ${why})` : ''}${by === 'claude' ? '' : ` · ${by.replace(/^claude /, '')}`}`;
-    update(reply.id, { text, status: 'done', cost_usd: cost, engine: said, looked: looked.size ? JSON.stringify([...looked].slice(0, 30)) : null, options } as any);
+    update(reply.id, { text, status: 'done', cost_usd: cost, engine: using, looked: looked.size ? JSON.stringify([...looked].slice(0, 30)) : null, options } as any);
   } catch (e) {
     if (limit) clearTimeout(limit);
     if (over) return;   // ended on purpose, and already written down
@@ -714,6 +722,7 @@ export function attachChat(cid: string, ideaId: string) {
   const c = getChat(cid), i = getIdea(ideaId); if (!c || !i) return;
   db.prepare('update chats set idea_id = ?, project = ?, title = ? where id = ?').run(ideaId, i.project, i.title.slice(0, 80), cid);
   linkChat(ideaId, cid);
+  movePick(`chat:${cid}`, `chat:note:${ideaId}`);
   emit(null, 'chat', { chat: getChat(cid) });
 }
 

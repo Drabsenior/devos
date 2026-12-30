@@ -6,6 +6,7 @@ import { repoDir, whyNoTasks } from './folders.ts';
 import { alsoOf, batchGoing, db, getTask, now, updateTask, type Task } from './db.ts';
 import { emit } from './events.ts';
 import { listProjects, startInFolder, startTask } from './agent.ts';
+import { ownPick } from './claude.ts';
 import { changes, discard } from './review.ts';
 import { getIdea, updateIdea } from './ideas.ts';
 import { getActivity } from './ingest.ts';
@@ -85,7 +86,8 @@ export async function moveTask(id: string, project: string, where?: string): Pro
   const inFolder = where ? where === 'folder' : !!t.folder;
   if (inFolder && alsoOf(t).length) throw new Error('it works in several projects, so it needs its own copy of each: move it with "its own copy"');
   const words = renamed(wordsOf(t), t, project);
-  const started = inFolder ? startInFolder(project, words) : startTask(project, words, false, othersOf(t, project).map(c => c.project));   // throws before anything else changes
+  const pick = ownPick(`build:${id}`) ?? null;   // the model and effort picked for it go along
+  const started = inFolder ? startInFolder(project, words, pick) : startTask(project, words, false, othersOf(t, project).map(c => c.project), pick);   // throws before anything else changes
   let kept = false;
   if (t.branch) { try { kept = changes(id).files.length > 0; } catch { kept = !!t.worktree; } }
   // Marked before anything waits: tapped twice (or sent again on a bad connection), it doesn't start twice.

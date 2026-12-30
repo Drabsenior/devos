@@ -238,7 +238,7 @@ ${conversation(a) ? `The developer talked it through on their phone. The convers
 assessment above, including anything they added beyond the original request (they decide the scope; the latest word wins):\n\n${conversation(a)}\n\n` : ''}${extra ? `The developer's instruction for this build: ${extra}\n\n` : ''}Do this work in the codebase. Check the assessment against the code yourself before relying on it. Keep the change focused on this
 request. If something is unclear or a decision is the developer's (behaviour a client will see, data changes, anything risky), ask
 before doing it. Run the relevant checks or tests before you finish, and end with what you changed and how to verify it.`;
-  let t = startTask(a.project, prompt, background);
+  let t = startTask(a.project, prompt, background, [], `build:activity:${id}`);
   if (background) t = setAutoRun(t.id, true, 'leftover');
   return save(id, { task_id: t.id, status: 'building', background: background ? 1 : a.background });
 }

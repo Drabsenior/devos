@@ -80,7 +80,6 @@ class _PairScreenState extends State<PairScreen> {
 class ConnectionChip extends StatelessWidget {
   const ConnectionChip({super.key, required this.store, this.home = true});
   final Store store;
-
   /// Off on Notes (asked 2026-12-24): Back is enough there.
   final bool home;
 
@@ -89,7 +88,7 @@ class ConnectionChip extends StatelessWidget {
     // The desktop app: the sidebar has the bell, and it says when the companion isn't answering.
     if (onMac) return const SizedBox.shrink();
     final (color, word) = store.live ? (Colors.green, 'live') : (store.lostSince != null ? (Colors.red, 'offline') : (Colors.amber, 'connecting'));
-    // The bell sits beside it on every page that shows the connection, and Home on every page but Home.
+    // The bell sits beside it on every page that shows the connection, and Home on every page but Home and Notes.
     return Row(mainAxisSize: MainAxisSize.min, children: [
       if (home && Navigator.of(context).canPop()) const HomeButton(),
       NoticeBell(store: store),
@@ -408,6 +407,7 @@ class _NewTaskSheetState extends State<NewTaskSheet> {
   late String? _project = widget.project;
   String? _error;
   bool _busy = false;
+  Json _pick = const {};   // the model and effort for this task
 
   @override
   Widget build(BuildContext context) {
@@ -439,6 +439,8 @@ class _NewTaskSheetState extends State<NewTaskSheet> {
               maxLines: 8,
               decoration: InputDecoration(labelText: 'What should the agent do?', errorText: _error),
             ),
+            const SizedBox(height: 8),
+            Align(alignment: Alignment.centerLeft, child: ClaudeChip(store: widget.store, draft: _pick, onDraft: (p) => setState(() => _pick = p))),
             const SizedBox(height: 12),
             Row(children: [
               Expanded(
@@ -473,7 +475,7 @@ class _NewTaskSheetState extends State<NewTaskSheet> {
   Future<void> _start({bool queue = false}) async {
     try {
       if (_prompt.text.trim().isEmpty) throw Exception('Say what to do first.');
-      final s = widget.store.startTask(_project!, _prompt.text, queue: queue, inFolder: inFolder && !queue);
+      final s = widget.store.startTask(_project!, _prompt.text, queue: queue, inFolder: inFolder && !queue, pick: _pick);
       _prompt.done();
       setState(() => _busy = true);
       final reply = await tellSent(context, widget.store, s);   // the Mac is off: the task starts when it answers
@@ -1673,8 +1675,11 @@ class _TaskActionsState extends State<_TaskActions> {
               ),
             ]),
           WaitingLines(store: widget.store, to: 'task:$id'),
-          if (canFollowUp)
-            Align(alignment: Alignment.centerLeft, child: Padding(padding: const EdgeInsets.only(top: 6), child: ClaudeChip(store: widget.store))),
+          if (canFollowUp || status == 'queued')
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Padding(padding: const EdgeInsets.only(top: 6), child: ClaudeChip(store: widget.store, scope: 'build:$id', auto: autoPickOfBuild(t))),
+            ),
           if (canFollowUp)
             Padding(
               padding: const EdgeInsets.only(top: 4),

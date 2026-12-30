@@ -9,6 +9,9 @@ import { emit, subscribe } from './events.ts';
 
 const KEY_FILE = `${DATA}fcm-service-account.json`;
 db.exec('create table if not exists push_tokens (token text primary key, created_at text not null, last_ok text, last_error text)');
+// Which notification channels the app on that phone has (0: the ones before DevOS's voice, 2026-12-26). Android gives a
+// push for a channel it doesn't have a plain sound and no pop-up, and the app is updated apart from the Mac.
+if (!new Set((db.prepare('pragma table_info(push_tokens)').all() as { name: string }[]).map(c => c.name)).has('channels')) db.exec('alter table push_tokens add column channels integer not null default 0');
 // Every notification is also kept here, for the phone's bell (asked 2026-12-16): the list of what happened, with or
 // without push set up, and a notification missed or swiped away can still be found.
 db.exec(`create table if not exists notices (id integer primary key autoincrement, title text not null, body text not null,
@@ -24,9 +27,9 @@ type Account = { project_id: string; client_email: string; private_key: string; 
 const account = (): Account | null => (existsSync(KEY_FILE) ? JSON.parse(readFileSync(KEY_FILE, 'utf8')) : null);
 export const pushConfigured = () => existsSync(KEY_FILE);
 
-export function addToken(token: string) {
+export function addToken(token: string, channels = 0) {
   if (!/^[\w:-]{20,4096}$/.test(token)) throw new Error('not a push token');
-  db.prepare('insert into push_tokens (token, created_at) values (?, ?) on conflict(token) do nothing').run(token, now());
+  db.prepare('insert into push_tokens (token, created_at, channels) values (?, ?, ?) on conflict(token) do update set channels = excluded.channels').run(token, now(), channels);
 }
 
 let cached: { token: string; exp: number } | null = null;
@@ -45,10 +48,16 @@ async function accessToken(sa: Account): Promise<string> {
   return cached.token;
 }
 
-/** How it sounds on the phone (an Android channel each): 'quiet' (Updates), 'loud' (Reminders and approvals: pops up
- *  with the phone's sound), 'done' (Task finished: pops up with DevOS's own chime, even with the screen off). */
-type Sound = 'quiet' | 'loud' | 'done';
-const CHANNEL: Record<Sound, string> = { quiet: 'updates', loud: 'reminders', done: 'task_done' };
+/** How it sounds on the phone (an Android channel each): DevOS's chime, then a voice (asked 2026-12-26). 'quiet' (Updates:
+ *  "DevOS"), 'loud' (Needs you, pops up: "DevOS needs you"), 'done' (Task finished, pops up: "DevOS, task update"),
+ *  'silent' (At night: no sound). The app makes the channels (Sounds.kt): a new id there is a new number and id here. */
+export type Sound = 'quiet' | 'loud' | 'done' | 'silent';
+const CHANNELS: Record<Sound, string>[] = [
+  { quiet: 'updates', loud: 'reminders', done: 'task_done', silent: 'updates' },
+  { quiet: 'devos_updates_1', loud: 'devos_needs_you_1', done: 'devos_task_1', silent: 'devos_silent_1' },
+];
+export const channelFor = (sound: Sound, channels: number) => (CHANNELS[channels] ?? CHANNELS.at(-1)!)[sound];
+const pops = (sound: Sound) => sound === 'loud' || sound === 'done';
 
 /** Keep it for the bell, then send to every registered phone. `tag` collapses notifications for the same task into one.
  *  Returns sends that worked. `loud`: true for 'loud' (older callers), or the sound by name. */
@@ -61,17 +70,17 @@ export async function notify(title: string, body: string, data: Record<string, s
   // phone first, numbered higher).
   setImmediate(() => emit(null, 'notice', { id, title, body, data, sound, at }));
   const sa = account(); if (!sa) return 0;
-  const tokens = db.prepare('select token from push_tokens').all() as { token: string }[];
+  const tokens = db.prepare('select token, channels from push_tokens').all() as { token: string; channels: number }[];
   if (!tokens.length) return 0;
   const bearer = await accessToken(sa); let ok = 0;
-  for (const { token } of tokens) {
+  for (const { token, channels } of tokens) {
     const r = await fetch(`https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`, {
       method: 'POST', headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ message: { token, notification: { title, body }, data,
-        // The channel sets the sound and the pop-up (Android 8+); the rest is for older phones.
-        android: { priority: 'HIGH', notification: { tag: tag ?? 'devos', channel_id: CHANNEL[sound],
-          ...(sound === 'loud' ? { default_sound: true, default_vibrate_timings: true, notification_priority: 'PRIORITY_HIGH' } : {}),
-          ...(sound === 'done' ? { sound: 'devos_done', default_vibrate_timings: true, notification_priority: 'PRIORITY_HIGH' } : {}) } } } }) });
+      body: JSON.stringify({ message: { token, notification: { title, body },
+        data: { ...data, notice_id: String(id), sound },   // for the app when it's on screen: it plays the sound itself, once
+        // The channel sets the sound and the pop-up (Android 8+).
+        android: { priority: 'HIGH', notification: { tag: tag ?? 'devos', channel_id: channelFor(sound, channels),
+          ...(pops(sound) ? { default_vibrate_timings: true, notification_priority: 'PRIORITY_HIGH' } : {}) } } } }) });
     if (r.ok) { ok++; db.prepare('update push_tokens set last_ok = ? where token = ?').run(now(), token); continue; }
     const err = await r.text();
     // A phone that uninstalled the app or reset its token: forget it.
@@ -99,7 +108,7 @@ export function startPush() {
       return;
     }
     if (!text || !e.task_id) return;
-    // A finished or failed task rings with DevOS's own sound (asked 2026-12-16); questions use the loud channel.
+    // What needs you and what finished pop up, each with its own words.
     const sound: Sound = e.kind === 'approval' || d.status === 'needs_you' ? 'loud' : e.kind === 'task' && (d.status === 'done' || d.status === 'failed') ? 'done' : 'quiet';
     notify('DevOS', text, { task_id: e.task_id }, e.task_id, sound).catch(err => console.error(`push: ${(err as Error).message}`));
   });

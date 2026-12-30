@@ -15,6 +15,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'kept.dart';
 import 'offline_stt.dart';
+import 'sounds.dart';
 
 class Pairing {
   Pairing(this.host, this.port, this.token);
@@ -109,7 +110,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     final t = _pushToken;
     if (t == null || pairing == null || !live) return;
     try {
-      await _post('/api/push-token', {'token': t});
+      await _post('/api/push-token', {'token': t, 'channels': kSoundChannels});
     } catch (_) {}
   }
 
@@ -418,6 +419,12 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  /// Pick the model and effort for one chat or build only (`scope`: claude.ts); both '' goes back to the default.
+  Future<void> pickClaude(String scope, {required String model, required String effort}) async {
+    claude = await _post('/api/claude', {'scope': scope, 'model': model, 'effort': effort});
+    notifyListeners();
+  }
+
   /// Stop a build: kept on the phone until the Mac has it, so a dropped connection doesn't lose it.
   Future<void> stop(String taskId) async {
     stopState[taskId] = 'pending';
@@ -480,6 +487,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       if (m != null && m['status'] == 'writing') {
         m['text'] = d['text'];
         m['doing'] = d['doing'];   // "Reading src/fees.js" while it looks in the code
+        if (d['engine'] != null) m['engine'] = d['engine'];   // the model writing it, on the chat's button
       }
       return;
     }
@@ -549,6 +557,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
         _checksSoon();
       case 'projects':
         refreshProjects();
+      case 'claude':   // a model or effort picked, here or in the other app
+        claude = data as Json;
       case 'threads':
         refreshThreads().catchError((_) {});
         _dueSoon();
@@ -653,8 +663,9 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Start a task (the reply has it). `queue`: wait for "before you leave".
   /// `inFolder`: a Claude Code session in your own checkout, as at the Mac; otherwise a build in its own copy.
-  Sent startTask(String project, String prompt, {bool queue = false, bool inFolder = false}) =>
-      _keep('new-task', '/api/tasks', {'project': project, 'prompt': prompt, 'queue': queue, if (inFolder && !queue) 'where': 'folder'}, text: prompt, where: 'New task in $project');
+  /// `pick`: the model and effort for just this one.
+  Sent startTask(String project, String prompt, {bool queue = false, bool inFolder = false, Json? pick}) =>
+      _keep('new-task', '/api/tasks', {'project': project, 'prompt': prompt, 'queue': queue, if (inFolder && !queue) 'where': 'folder', 'pick': ?pick}, text: prompt, where: 'New task in $project');
 
   Future<Json> changes(String taskId) async {
     final r = await http.get(Uri.parse('${pairing!.base}/api/tasks/$taskId/changes'), headers: _headers).timeout(const Duration(seconds: 30));
@@ -1755,9 +1766,10 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  /// Send a message (a new chat when `id` is null; the reply has it); Claude's answer streams in.
-  Sent chatSay(String? id, String text, {String? project, String? audio}) =>
-      _keep(id == null ? 'new-chat' : 'chat:$id', id == null ? '/api/chats' : '/api/chats/$id/say', {'text': text, 'project': ?project}, text: text, audio: audio,
+  /// Send a message (a new chat when `id` is null; the reply has it); Claude's answer streams in. `pick`: the model and
+  /// effort for a new chat.
+  Sent chatSay(String? id, String text, {String? project, String? audio, Json? pick}) =>
+      _keep(id == null ? 'new-chat' : 'chat:$id', id == null ? '/api/chats' : '/api/chats/$id/say', {'text': text, 'project': ?project, 'pick': ?pick}, text: text, audio: audio,
           where: id == null && project != null ? whereOf('new-chat:$project') : null);
 
   /// A recording turned into words on the Mac (Whisper), for a spoken task to check before it starts.

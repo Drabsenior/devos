@@ -646,7 +646,7 @@ function end(b: Batch) {
   if (b.stopped) return;   // they were there
   const h = new Date().getHours(), night = QUIET_FROM > QUIET_TO ? h >= QUIET_FROM || h < QUIET_TO : h >= QUIET_FROM && h < QUIET_TO;
   // Only counts go through Google (push.ts). Without a sound in the quiet hours.
-  void notify('DevOS', `Your batch has ended: ${countsText(notesOf(b.id).map(stateOf))}`, { screen: 'batch' }, 'batch', night ? 'quiet' : 'done').catch(() => 0);
+  void notify('DevOS', `Your batch has ended: ${countsText(notesOf(b.id).map(stateOf))}`, { screen: 'batch' }, 'batch', night ? 'silent' : 'done').catch(() => 0);
 }
 export function countsText(states: string[]): string {
   const n = (...s: string[]) => states.filter(x => s.includes(x)).length;

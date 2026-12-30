@@ -35,7 +35,7 @@ import { eventsSince, lastEventId, subscribe, taskEvents, emit } from './events.
 import { phoneModel } from './phonemodel.ts';
 import { devServers, startable, startDev, stopDev, devLog, openPreview, PREVIEW_PORTS } from './preview.ts';
 import { listTunings, openTuning, tuningView, getTuning } from './tune.ts';
-import { claudeInfo, setClaudeChoice } from './claude.ts';
+import { claudeInfo, setClaudeChoice, setOwnPick } from './claude.ts';
 import { phoneLink, linkPhone, flutterProjects, phoneRun, runLog, startRun, reload, stopRun, setReloadOnSave, logForClaude } from './phonerun.ts';
 import { listIdeas, createIdea, updateIdea, ideaToTask, placeIdea, addIdeaProject, checkReminders, mergeIdea, addToIdea, deleteIdea, orderIdeas, GENERAL, REMINDER } from './ideas.ts';
 import { addToBatch, batchView, mergeBatch, noteAction, startBatch, stopBatch } from './batch.ts';
@@ -122,6 +122,7 @@ export function makeServer(token: string) {
       const pl = url.pathname.match(/^\/api\/previews\/([0-9a-f]{8})\/log$/);
       if (req.method === 'GET' && pl) return send(res, 200, { lines: devLog(pl[1]) });
       if (req.method === 'POST' && url.pathname === '/api/claude') { const b = await body(req);
+        if (b.scope !== undefined) return send(res, 200, setOwnPick(String(b.scope), b));   // for one chat or build
         return send(res, 200, setClaudeChoice(String(b.model ?? ''), String(b.effort ?? ''), b.kind === 'chat' ? 'chat' : 'agent')); }
       if (req.method === 'POST' && url.pathname === '/api/away') {
         const b = await body(req); setAway(b.on === true, b.on === true ? 'turned on from the phone' : 'turned off from the phone');
@@ -132,11 +133,11 @@ export function makeServer(token: string) {
         if (what !== 'sleep' && what !== 'shutdown') return send(res, 400, { error: 'what must be sleep or shutdown' });
         return send(res, 200, await powerAction(what));
       }
-      if (req.method === 'POST' && url.pathname === '/api/push-token') { addToken(String((await body(req)).token ?? '')); return send(res, 200, { ok: true, configured: pushConfigured() }); }
+      if (req.method === 'POST' && url.pathname === '/api/push-token') { const b = await body(req); addToken(String(b.token ?? ''), Number.isInteger(b.channels) && b.channels > 0 ? b.channels : 0); return send(res, 200, { ok: true, configured: pushConfigured() }); }
       if (req.method === 'POST' && url.pathname === '/api/push-test') {
         if (!pushConfigured()) return send(res, 400, { error: 'push is not set up on the Mac (no Firebase key)' });
         const b = await body(req); const tid = String(b.task_id ?? '');   // optional: a task the notification opens when tapped
-        const sound = (['quiet', 'loud', 'done'] as const).find(x => x === b.sound) ?? 'quiet';   // try each channel's sound
+        const sound = (['quiet', 'loud', 'done', 'silent'] as const).find(x => x === b.sound) ?? 'quiet';   // try each channel's sound
         return send(res, 200, { sent: await notify('DevOS', sound === 'done' ? 'Test: this is how a finished task sounds.' : 'Test notification: push works.',
           /^[0-9a-f]{8}$/.test(tid) ? { task_id: tid } : {}, 'test', sound) });
       }
@@ -220,7 +221,7 @@ export function makeServer(token: string) {
         if (req.method === 'GET' && !cid) return send(res, 200, { chats: listChats() });
         if (req.method === 'GET' && cid && !op) return send(res, 200, chatView(cid));
         if (req.method === 'POST' && (op === 'say' || (!cid && !op))) {
-          const b = await body(req); learnFromMessage(String(b.text ?? '')); return send(res, 200, say(cid ?? null, String(b.text ?? ''), b.project ? String(b.project) : null, null, false, null, { late: b.late === true }));
+          const b = await body(req); learnFromMessage(String(b.text ?? '')); return send(res, 200, say(cid ?? null, String(b.text ?? ''), b.project ? String(b.project) : null, null, false, null, { pick: b.pick, late: b.late === true }));
         }
         if (req.method === 'POST' && op === 'voice') {   // talk instead of typing: the words become your message
           const r = await speechToText(await raw(req, MAX_AUDIO), String(url.searchParams.get('ext') ?? 'wav'));
@@ -414,8 +415,8 @@ export function makeServer(token: string) {
         const b = await body(req);
         // "Your folder": a session in the developer's own checkout, like the Mac; otherwise a build in its own copy.
         learnFromMessage(String(b.prompt ?? ''));   // spoken, then corrected before it started
-        if (b.where === 'folder' && b.queue !== true) return send(res, 201, { task: startInFolder(String(b.project ?? ''), String(b.prompt ?? '')) });
-        return send(res, 201, { task: startTask(String(b.project ?? ''), String(b.prompt ?? ''), b.queue === true) });
+        if (b.where === 'folder' && b.queue !== true) return send(res, 201, { task: startInFolder(String(b.project ?? ''), String(b.prompt ?? ''), b.pick) });
+        return send(res, 201, { task: startTask(String(b.project ?? ''), String(b.prompt ?? ''), b.queue === true, [], b.pick) });
       }
       if (url.pathname === '/api/leave-check') {
         if (req.method === 'GET') return send(res, 200, await leaveCheck());

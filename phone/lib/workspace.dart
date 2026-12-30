@@ -454,6 +454,7 @@ class _NewChatState extends State<_NewChat> {
   late final _text = widget.store.draftText('new-chat:${widget.project ?? ''}');   // kept as you type
   late final _rec = MemoRecorder(widget.store);
   bool _busy = false, _recording = false, _hearing = false;
+  Json _pick = const {};   // the model and effort for this chat
 
   @override
   void dispose() {
@@ -502,7 +503,8 @@ class _NewChatState extends State<_NewChat> {
     final m = ScaffoldMessenger.of(context);
     try {
       // No Ask/Agent switch (asked 2026-12-23): Claude answers a question, and starts the build when told to build.
-      final Sent s = widget.store.chatSay(null, words, project: p);
+      final Sent s = widget.store.chatSay(null, words, project: p, pick: _pick);
+      _pick = const {};   // the next new chat starts from the default
       _text.done();
       setState(() => _busy = true);
       final reply = await tellSent(context, widget.store, s);
@@ -559,7 +561,7 @@ class _NewChatState extends State<_NewChat> {
             WaitingLines(store: widget.store, to: 'new-chat'),
             const SizedBox(height: 10),
             Row(children: [
-              ClaudeChip(store: widget.store, ask: true, project: p),
+              ClaudeChip(store: widget.store, chat: true, project: p, draft: _pick, onDraft: (x) => setState(() => _pick = x)),
               const SizedBox(width: 10),
               Text('⌘↵ to send · ⌘⇧D to talk', style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.outline)),
               const Spacer(),

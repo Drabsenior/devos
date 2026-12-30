@@ -6,6 +6,7 @@ import 'busy.dart';
 import 'ideas_screen.dart' show projectLabel;
 import 'kept.dart';
 import 'memo.dart' show kMaxMemo;
+import 'run_status.dart' show ClaudeChip;
 import 'screens.dart' show TaskScreen, WhereChoice;
 import 'note_screen.dart';
 import 'start_where.dart';
@@ -53,6 +54,7 @@ class _ComposeState extends State<_Compose> {
   LiveMemo? _live;
   /// The words just sent: saved on this phone (the box is empty again), on their way to the Mac.
   String? _sent;
+  Json _pick = const {};   // the model and effort for a task started from a held memo
   /// A voice memo sent "on hold": the sheet stays open with its words and what DevOS thinks it is, until you pick.
   String? _held;
   bool _chose = false;   // a button on the held memo was used
@@ -291,7 +293,7 @@ class _ComposeState extends State<_Compose> {
     try {
       // Your corrections are what it becomes, whichever button.
       if (_edited && choice['action'] != 'dismiss' && _words!.text.trim().isNotEmpty) await _correct(route: false);
-      await store.actOnThought(_held!, choice);
+      await store.actOnThought(_held!, const {'start', 'queue', 'new_project'}.contains(choice['action']) ? {...choice, 'pick': _pick} : choice);
       _words?.done();
       final item = store.inbox[_held!] ?? const {};
       if (!mounted || !(ModalRoute.of(context)?.isCurrent ?? false)) return;
@@ -426,6 +428,8 @@ class _ComposeState extends State<_Compose> {
         if (words.isNotEmpty && decision == 'new_task' && !chatFirst) ...[
           const SizedBox(height: 12),
           WhereChoice(onChanged: () => setState(() {})),
+          const SizedBox(height: 4),
+          ClaudeChip(store: widget.store, draft: _pick, onDraft: (p) => setState(() => _pick = p)),
         ],
       ],
       if (_error != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_error!, style: TextStyle(color: theme.colorScheme.error))),

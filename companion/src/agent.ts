@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import { existsSync, readdirSync, statSync, mkdirSync, readFileSync, copyFileSync, chmodSync, rmSync, appendFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { CLAUDE_BIN, PROJECTS_DIR, WORKTREES_DIR, STUCK_MS, agentEnv } from './config.ts';
-import { claudeChoice, learnModel, modelLabel, AUTO, type Effort } from './claude.ts';
+import { claudeChoice, checkPick, movePick, setOwnPick, learnModel, modelLabel, AUTO, type Effort } from './claude.ts';
 import { buildPick, deployPick, quickPick, LIGHT_RULE } from './auto.ts';
 import { replyRule } from './reply.ts';
 import { db, now, getTask, pendingApprovals, updateTask, alsoOf, copiesOf, type Task } from './db.ts';
@@ -49,16 +49,23 @@ export function listProjects(): string[] {
   return [...new Set([...sandbox, ...workingProjects()])].sort();
 }
 
+/** The model and effort picked for a new build: picked with it, or the scope they were picked under before it existed
+ *  (its note's or activity's, claude.ts). */
+type Picked = string | { model?: unknown; effort?: unknown } | null;
+function takePick(tid: string, pick: Picked) { if (typeof pick === 'string') movePick(pick, `build:${tid}`); else if (checkPick(pick)) setOwnPick(`build:${tid}`, pick); }
+
 /** Start a task now, or queue it for the "before you leave" check (its worktree is made when it starts). */
-export function startTask(project: string, prompt: string, queue = false, also: string[] = []): Task {
+export function startTask(project: string, prompt: string, queue = false, also: string[] = [], pick: Picked = null): Task {
   for (const p of [project, ...also]) if (!listProjects().includes(p)) throw new Error(`unknown project: ${p}`);
   if (!prompt.trim()) throw new Error('empty prompt');
+  if (typeof pick !== 'string') checkPick(pick);
   const tid = id(); const t = now();
   // Two names for one repository are one copy.
   const seen = new Set([repoDir(project)]);
   const more = also.filter(p => { const r = repoDir(p); return !seen.has(r) && !!seen.add(r); });
   db.prepare('insert into tasks (id, project, prompt, status, branch, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?)')
     .run(tid, project, prompt, 'queued', `devos/${tid}`, t, t);
+  takePick(tid, pick);
   if (more.length) updateTask(tid, { also: JSON.stringify(more.map(p => ({ project: p, worktree: null, base_branch: null, base_commit: null }))) });
   if (queue) { const task = getTask(tid)!; emit(tid, 'task', task); return task; }
   return startQueued(tid, []);
@@ -125,8 +132,9 @@ export function continuedFrom(sessionId: string): { id: string; status: string; 
 
 /** A new Claude Code session in the developer's own checkout, as when they type `claude` in it at the Mac (2026-12-22:
  *  their choice for sessions started from the phone; "Build it" keeps its own copy). */
-export function startInFolder(project: string, prompt: string): Task {
+export function startInFolder(project: string, prompt: string, pick: Picked = null): Task {
   if (!prompt.trim()) throw new Error('empty prompt');
+  if (typeof pick !== 'string') checkPick(pick);
   const folder = repoDir(project);
   if (!folder) throw new Error(`${project} has no folder on the Mac`);
   const why = whyNotContinue(folder);
@@ -136,6 +144,7 @@ export function startInFolder(project: string, prompt: string): Task {
   const tid = id(); const t = now();
   db.prepare('insert into tasks (id, project, prompt, status, folder, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?)')
     .run(tid, project, prompt, 'running', folder, t, t);
+  takePick(tid, pick);
   const task = getTask(tid)!;
   emit(tid, 'task', task);
   void run(task, prompt, undefined, true);
@@ -448,9 +457,9 @@ is saved for ${task.project} only: for another project, ask with kind "do".`,
 }
 
 /** Auto's pick for this run. A build that only resumes by itself keeps the model it had. */
-async function autoPick(taskId: string, prompt: string, resumed: boolean, byDeveloper: boolean): Promise<{ model: string; effort: Effort | null; why: string; simple?: boolean; kept?: boolean }> {
+async function autoPick(taskId: string, prompt: string, resumed: boolean, byDeveloper: boolean): Promise<{ model: string; effort: Effort | null; why: string | null; simple?: boolean; kept?: boolean }> {
   const before = getTask(taskId)!;
-  if (resumed && !byDeveloper && before.run_model) return { model: before.run_model, effort: (before.run_effort as Effort | null) ?? null, why: '', kept: true };
+  if (resumed && !byDeveloper && before.run_model) return { model: before.run_model, effort: (before.run_effort as Effort | null) ?? null, why: before.run_why ?? null, kept: true };
   const last = db.prepare("select data from events where task_id = ? and kind = 'result' order by id desc limit 1").get(taskId) as { data: string } | undefined;
   const lastOk = last ? JSON.parse(last.data)?.ok : null;
   return deployPick(prompt) ?? (resumed && lastOk === false ? null : quickPick(prompt)) ?? buildPick({ prompt, project: before.project,
@@ -466,7 +475,7 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   const others = alsoOf(task).filter((c): c is typeof c & { worktree: string } => !!c.worktree && existsSync(c.worktree));
   const real = !task.folder && [task.project, ...others.map(o => o.project)].some(isReal);
   // Auto reads the job while the build's copy is being prepared (3 to 18 s for a project with many dependencies), not after.
-  let choice = claudeChoice(), simple = choice.model !== AUTO && !!quickPick(prompt);
+  let choice = claudeChoice('agent', `build:${task.id}`), simple = choice.model !== AUTO && !!quickPick(prompt);
   const picking = choice.model === AUTO ? autoPick(task.id, prompt, !!resumeId, byDeveloper) : null;
   for (const { project, worktree } of task.worktree ? [{ project: task.project, worktree: task.worktree }, ...others] : []) {
     syncEnv(project, worktree);
@@ -495,14 +504,19 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
     real || task.folder ? `The developer's projects on this Mac:\n${projectFolders()}` : ''].filter(Boolean).join('\n\n');
   // The same Claude Code as at the Mac (2026-12-18): its system prompt, the developer's settings and CLAUDE.md files
   // (user, project, local: permission rules, hooks, auto-mode rules), and the model and effort the Mac uses unless the
-  // phone picked others. "Don't ask" is Claude Code's auto mode, as at the Mac: its classifier approves or refuses each
-  // action and asks the phone only when it can't decide. DevOS's own hooks still run first and win: pushing, deploying
-  // and publishing ask the phone (and are refused in unattended runs). Everything else is as at the Mac, secrets included.
-  const strict = unattended || going; const dontAskOn = [task.project, ...others.map(o => o.project)].every(bypassOn);
+  // phone picked others, for this build or for all of them. "Don't ask" is Claude Code's auto mode, as at the Mac: its
+  // classifier approves or refuses each action and asks the phone only when it can't decide. DevOS's own hooks still run
+  // first and win: pushing, deploying and publishing ask the phone (and are refused in unattended runs). Everything else
+  // is as at the Mac, secrets included.
+  let why: string | null = null; const strict = unattended || going; const dontAskOn = [task.project, ...others.map(o => o.project)].every(bypassOn);
   if (choice.model === AUTO) {
     const p = await picking!;
-    choice = { ...choice, model: p.model, effort: p.effort }; simple = !!p.simple;
-    if (!p.kept) emit(task.id, 'note', { text: `Auto picked ${modelLabel(p.model)}${p.effort ? ` · ${p.effort}` : ''}: ${p.why}${simple ? ' (a simple request: quick checks)' : ''}` });
+    const yours = choice.effort;   // an effort picked for this build stays: Auto picks only the model
+    choice = { ...choice, model: p.model, effort: yours ?? p.effort }; simple = !!p.simple; why = p.why;
+    if (!p.kept) {
+      emit(task.id, 'note', { text: `Auto picked ${modelLabel(p.model)}${choice.effort ? ` · ${choice.effort}${yours ? ' (your effort)' : ''}` : ''}: ${p.why}${simple ? ' (a simple request: quick checks)' : ''}` });
+      emit(task.id, 'task', updateTask(task.id, { run_model: p.model, run_effort: choice.effort, run_why: why }));   // on the build's button right away
+    }
   }
   const bashGuard = dontAskOn ? hardGuard(strict) : withEnv ? envGuard(guardFor(strict)) : guardFor(strict);
   const q = query({ prompt, options: {
@@ -535,7 +549,7 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
       if (l.stuck) { l.stuck = false; emit(task.id, 'stuck_cleared', {}); }
       if (m.type === 'system' && m.subtype === 'init') {
         learnModel(choice.model, m.model);
-        const ran = updateTask(task.id, { session_id: m.session_id, run_model: m.model, run_effort: choice.effort, run_mode: m.permissionMode });
+        const ran = updateTask(task.id, { session_id: m.session_id, run_model: m.model, run_effort: choice.effort, run_mode: m.permissionMode, run_why: why });
         emit(task.id, 'session', { model: m.model, model_from: choice.model_from, effort: choice.effort, effort_from: choice.effort_from,
           permission_mode: m.permissionMode, claude_code: m.claude_code_version });
         emit(task.id, 'task', ran);

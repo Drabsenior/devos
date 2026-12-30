@@ -232,7 +232,7 @@ class _BuildBlockState extends State<_BuildBlock> {
                   child: Text(
                       [
                         'Build',
-                        if (model != null) '${modelLabel(model)}${widget.task?['run_effort'] != null ? ' ${widget.task!['run_effort']}' : ''}',
+                        if (model != null) '${widget.task?['run_why'] != null ? 'Auto: ' : ''}${modelLabel(model)}${widget.task?['run_effort'] != null ? ' ${widget.task!['run_effort']}' : ''}',
                         '$steps step${steps == 1 ? '' : 's'}',
                         status,
                       ].join(' · '),

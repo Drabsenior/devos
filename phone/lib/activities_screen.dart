@@ -9,6 +9,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'busy.dart';
 import 'folded.dart';
 import 'kept.dart' show Sent;
+import 'run_status.dart' show ClaudeChips;
 import 'session.dart';
 import 'note_screen.dart' show replyStyle;
 import 'screens.dart' show ConnectionChip, HomeButton, ChangesScreen;
@@ -682,6 +683,13 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
                     ),
                   ...sessionTimeline(context, store, chatId: cid, taskId: taskId, onSay: (t) async => _ask(t)),
                 ]),
+              ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+                  child: ClaudeChips(store: store, owner: 'activity:${widget.id}', chatId: cid, taskId: taskId),
+                ),
               ),
               SessionComposer(
                 store: store,

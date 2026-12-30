@@ -17,11 +17,8 @@ import 'threads_screen.dart' show showThread;
 import 'phone_notes.dart' show tellSent;
 import 'project_picker.dart';
 import 'scroll_down.dart';
-<<<<<<< HEAD
-=======
 import 'start_where.dart' show askWhere;
 import 'checked.dart' show CheckCard;
->>>>>>> main
 import 'run_status.dart' show ClaudeChip, StopControl;
 
 /// Open a note: its words, its reminder, where it stands, and its conversation with Claude.

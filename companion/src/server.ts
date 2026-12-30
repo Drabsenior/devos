@@ -22,11 +22,7 @@ import { startQueued } from './agent.ts';
 import { autoStatus, setAutoSettings, setAutoRun } from './autorun.ts';
 import { recentPrompts, promptProjects, promptsOf } from './prompts.ts';
 import { chatPrefs, setChatPrefs, chatView, deleteChat, keepAsNote, listChats, say, setChatProject, noteSay, askNote, stopReply } from './chat.ts';
-<<<<<<< HEAD
-import { addVoiceMemo, transcribe, geminiKey, speechToText } from './voice.ts';
-=======
 import { addVoiceMemo, transcribe, geminiKey, speechToText, MAX_AUDIO } from './voice.ts';
->>>>>>> main
 import { forgetFix, learn, learnFromEdit, learnFromMessage, listFixes, spokenNames } from './heard.ts';
 import { startLive, addPcm, endLive } from './voicelive.ts';
 import { usageStatus, poll as pollUsage, setNotifySettings } from './usage.ts';

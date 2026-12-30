@@ -128,11 +128,7 @@ class _BriefScreenState extends State<BriefScreen> {
                       key: ValueKey('options-${msgs.last['id']}'),
                       options: replyOptions(msgs.last),
                       onSend: (t) async {
-<<<<<<< HEAD
-                        await store.chatSay(widget.chatId, t);
-=======
                         store.chatSay(widget.chatId, t);
->>>>>>> main
                         _toEnd();
                       },
                     ),

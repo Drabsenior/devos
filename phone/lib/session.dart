@@ -75,11 +75,7 @@ List<Widget> sessionTimeline(BuildContext context, Store store,
   if (newest?.$2 == 'msg' && onSay != null && replyOptions(newest!.$3).isNotEmpty) {
     out.add(OptionButtons(key: ValueKey('options-${newest.$3['id']}'), options: replyOptions(newest.$3), onSend: onSay));
   } else if (newest?.$2 == 'ev' && buildOptions(store, taskId).isNotEmpty) {
-<<<<<<< HEAD
-    out.add(OptionButtons(key: ValueKey('options-$taskId'), options: buildOptions(store, taskId), onSend: (s) => store.resume(taskId!, s)));
-=======
     out.add(OptionButtons(key: ValueKey('options-$taskId'), options: buildOptions(store, taskId), onSend: (s) async => store.taskSay(taskId!, s)));
->>>>>>> main
   }
   if (taskId != null) out.add(WaitingLines(store: store, to: 'task:$taskId'));
   return out;

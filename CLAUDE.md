@@ -21,14 +21,10 @@ The real DevOS code. Plan: `docs/BUILD_PLAN.md`. Decisions: `docs/adr/` (follow 
 - Inbox and router: `npx tsx scripts/inbox-test.ts <scratch dir>` (six Haiku router calls, no agent runs).
 - Full access (chats and builds as at the Mac): `npx tsx scripts/access-test.ts <scratch dir>` (about ten small Haiku turns, 40 s); on the phone, in a separate "DevOS test" app beside the real one, `scripts/access-phone-test.ts` (its header says how to build that app). The assessments' fence: `ONLY=fence npx tsx scripts/code-chat-test.ts <scratch dir>` (no Claude calls).
 - Buttons (the push/deploy card in chats and builds, answers to closing questions, ADR 0019): `npx tsx scripts/go-ahead-test.ts <scratch dir>` (small Haiku turns).
-<<<<<<< HEAD
-- Stop for a chat reply (ADR 0020): `npx tsx scripts/chat-stop-test.ts <scratch dir>` (small Haiku turns); pick-then-Send and Stop on the phone, in the "DevOS test" app: `scripts/choices-stop-phone-test.ts` (three Haiku turns).
-=======
 - Short replies and quick simple requests (`src/reply.ts`, `src/auto.ts`, ADR 0026): `npx tsx scripts/reply-test.ts <scratch dir>` (no Claude calls: a stand-in agent); `--claude` instead times three questions and two small builds for real (about 30 s).
-- Stop for a chat reply (ADR 0020): `npx tsx scripts/chat-stop-test.ts <scratch dir>` (small Haiku turns).
+- Stop for a chat reply (ADR 0020): `npx tsx scripts/chat-stop-test.ts <scratch dir>` (small Haiku turns); pick-then-Send and Stop on the phone, in the "DevOS test" app: `scripts/choices-stop-phone-test.ts` (three Haiku turns).
 - What every chat and build knows (`src/knowledge.ts`: notes, reminders, activities, builds, threads, and where each stands, ADR 0021): `npx tsx scripts/knowledge-test.ts <scratch dir>` (no Claude calls; `--claude` adds five small Haiku turns).
 - Is it already done? (`src/checker.ts` looks in code and git by itself, `src/checks.ts` keeps what it found, ADR 0027): `npx tsx scripts/checks-test.ts <scratch dir>` (a stand-in for the models, no Claude calls, about 10 s; `--claude` instead: four made-up items with one or two Haiku calls and one Sonnet call, under a minute); `GET /api/checks`; `DEVOS_CHECKS=0` turns it off. On the phone: `phone/test/checked_test.dart` (`SHOTS=1` writes pictures to `phone/build/shots`).
->>>>>>> main
 - Permission memory and guard: `npx tsx scripts/memory-test.ts <scratch dir>` (no Claude calls); end to end `npx tsx scripts/leave-test.ts <scratch dir>` (two tiny Haiku tasks).
 - Phone: `cd phone && flutter analyze && flutter test`.
 - Windows of their own in the Mac app (`phone/lib/windows.dart`, `MainFlutterWindow.swift`, ADR 0028): `phone/test/windows_test.dart`; the real windows with `npx tsx scripts/windows-serve.ts <scratch dir>` (made-up running tasks, no Claude calls) and a separate "DevOS test" Mac app (its header says how to build that app). After a Flutter upgrade, check that the "Open in its own window" buttons still show.

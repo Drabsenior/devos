@@ -201,14 +201,9 @@ const movable = (note: ReturnType<typeof getIdea>, act: ReturnType<typeof getAct
 const MOVE_TOOL = 'mcp__devos__move_note';
 /** No Ask/Build switch (asked 2026-12-23: "if I tell it to build it should build, if I ask a question it should answer"):
  *  Claude tells which from their words and starts the build itself, the way the box's Build did (session.ts). */
-<<<<<<< HEAD
-function chatTools(owner: { kind: 'note' | 'activity'; id: string } | null, save: Parameters<typeof optionsTool>[0], undecided: () => boolean, stopped: () => boolean) {
-  if (!owner) return createSdkMcpServer({ name: 'devos', version: '1.0.0', tools: [optionsTool(save)] });
-=======
 function chatTools(owner: { kind: 'note' | 'activity'; id: string } | null, save: Parameters<typeof optionsTool>[0], undecided: () => boolean, stopped: () => boolean, builds = true) {
   const look = recordTools(owner && `${owner.kind}:${owner.id}`);
   if (!owner || !builds) return createSdkMcpServer({ name: 'devos', version: '1.0.0', tools: [optionsTool(save), ...look] });
->>>>>>> main
   const { kind, id } = owner;
   return createSdkMcpServer({ name: 'devos', version: '1.0.0', tools: [
     optionsTool(save), ...look,
@@ -234,15 +229,12 @@ function chatTools(owner: { kind: 'note' | 'activity'; id: string } | null, save
         try {
           const { sessionBuild } = await import('./session.ts');
           if (stopped()) return { content: [{ type: 'text' as const, text: 'Not started: they pressed Stop.' }], isError: true };
-<<<<<<< HEAD
-=======
           const note = kind === 'note' ? getIdea(id) : undefined, hint = note?.start_hint, w = a as { new_project?: string; based_on?: string; here?: boolean };
           // DevOS only guessed where this belongs (2026-12-25): the developer says before anything starts.
           if (note && !note.task_id && hint?.unsure && !w.new_project && !w.here) return { content: [{ type: 'text' as const, text: `Not started: DevOS only guessed the project (${note.project}) and isn't sure. `
             + `If they already said where it goes, call start_build again with new_project (and based_on), or here: true. Otherwise ask them now, with offer_options: ${hint.new_name ? `a new project "${hint.new_name}"${hint.based_on ? ` based on ${hint.based_on}` : ''}` : 'a new project of its own (suggest a name)'}, or inside ${note.project}.` }], isError: true };
           if (note && !note.task_id && w.new_project) placeIdea(id, { new_project: w.new_project, based_on: w.based_on });
           else if (note && w.here) placeIdea(id, { project: note.project });
->>>>>>> main
           const r = sessionBuild(kind, id, a.instructions);
           const said = r.how === 'started' ? 'Build started; it shows in this conversation.' : r.how === 'sent' ? 'Sent to the build: it goes on from where it stopped.'
             : 'The build is still working: it gets this the moment it finishes.';
@@ -337,11 +329,7 @@ export function say(cid: string | null, text: string, project: string | null = n
     update(reply.id, { text: STOPPED, status: 'done' });
     emit(null, 'chat', { chat: getChat(cid), message: db.prepare('select * from chat_messages where id = ?').get(reply.id) });
   } });
-<<<<<<< HEAD
-  void withGit(c.project, messages(cid).filter(m => m.role === 'you').slice(-4).map(m => m.text), () => answer(c, reply, code));
-=======
   void withGit(c.project, messages(cid).filter(m => m.role === 'you').slice(-4).map(m => m.text), () => answer(c, reply, code, !!how.investigate));
->>>>>>> main
   return { chat: getChat(cid)!, messages: [you, reply] };
 }
 
@@ -435,17 +423,10 @@ const hostOf = (url: unknown) => { try { return new URL(String(url)).host; } cat
 
 /** The cards a chat waits on (asks.ts), and how to end the wait. */
 type Held = { ask: string; end: () => void };
-<<<<<<< HEAD
-const holding = new Map<string, Set<Held>>();
-/** The replies being written now, by message id, and how to stop each. */
-const writing = new Map<string, { chat: string; stop: () => void }>();
-const STOPPED = '> Stopped.';
-=======
 export const holding = new Map<string, Set<Held>>();
 /** The replies being written now, by message id, and how to stop each. */
 const writing = new Map<string, { chat: string; stop: () => void }>();
 export const STOPPED = '> Stopped.';
->>>>>>> main
 
 /** The phone's Stop (ADR 0020): the reply ends here with what it has written, its process and any card it waits on go
  *  with it, and nothing it did is undone. It counts as said, so the next message can redirect it. `mid` names the reply,
@@ -460,9 +441,6 @@ export function stopReply(cid: string, mid: string | null = null) {
 const JUST_YES = /^\W*(yes|yeah|yep|yup|ok|okay|sure|go ahead|go for it|do it|please do|approved?|confirm(ed)?|(run|push|deploy|publish|ship) it|deploy|push)([\s,.!]+(yes|please|go ahead|go for it|do it|(run|push|deploy|publish|ship)( it)?( now)?|now|thanks|thank you))*\W*$/i;
 export const isJustYes = (text: string) => JUST_YES.test(text);
 
-<<<<<<< HEAD
-async function answer(c: Chat, reply: Msg, code = false) {
-=======
 /** What an investigation is told beside the developer's tap (ingest.ts): look only, then the finding, the fix, and
  *  their next step as buttons. Nobody is watching while it runs, so nothing waits for a tap and nothing changes. */
 const INVESTIGATE = `(DevOS: an investigation from the developer's queue. Look only: read, search, the git history and read-only
@@ -480,7 +458,6 @@ End with buttons (offer_options): your first question's answers when there is on
 the fix" (send: "Build the fix you found") and "Not now" (send: "Not now: I'll come back to this").)`;
 
 async function answer(c: Chat, reply: Msg, code = false, investigate = false) {
->>>>>>> main
   const turn = writing.get(reply.id); if (!turn) return;   // stopped before it began
   // The sandbox copy, or the real folder the developer linked to this project; with neither, no folder of its own.
   // An activity with a build not merged yet: the chat reads the build's own copy (its branch), so "is it built? tested?"
@@ -515,11 +492,8 @@ async function answer(c: Chat, reply: Msg, code = false, investigate = false) {
     const ideaOf = getChat(c.id)?.idea_id; const idea = ideaOf ? getIdea(ideaOf) : undefined;
     if (idea) emit(null, 'idea', idea);   // its reply count changed
   };
-<<<<<<< HEAD
-=======
   // An investigation that runs past this stops: the queue goes on (asked 2026-12-24: no stress on the Mac).
   let late = false; const limit = investigate ? setTimeout(() => { late = true; q?.close(); }, INVESTIGATE_MINUTES * 60_000) : null;
->>>>>>> main
   const end = (note = '') => {
     if (over) return;
     over = true;
@@ -527,10 +501,7 @@ async function answer(c: Chat, reply: Msg, code = false, investigate = false) {
     for (const h of holding.get(c.id) ?? []) if (asks.has(h.ask)) holding.get(c.id)!.delete(h);
     if (!holding.get(c.id)?.size) holding.delete(c.id);
     for (const ask of asks.keys()) dropAsk(ask);
-<<<<<<< HEAD
-=======
     if (limit) clearTimeout(limit);
->>>>>>> main
     cut.abort(); q?.close();
     update(reply.id, { text: [...taps, text.trim(), ...notRun, note].filter(Boolean).join('\n\n'), status: 'done', looked: looked.size ? JSON.stringify([...looked].slice(0, 30)) : null });
     finish();
@@ -575,19 +546,11 @@ async function answer(c: Chat, reply: Msg, code = false, investigate = false) {
     let by = 'claude';
     // The morning brief's chat (threads.ts): Claude with the developer's list, and tools to act on it; never Gemini.
     const brief = !root && isBriefChat(c.id);
-<<<<<<< HEAD
-    const owner = c.activity_id ? { kind: 'activity' as const, id: c.activity_id } : c.idea_id && getIdea(c.idea_id)?.has_code ? { kind: 'note' as const, id: c.idea_id } : null;
-    const mcpServers = { devos: chatTools(brief ? null : owner, o => { options = JSON.stringify(o); }, words.askedWhileBuilding, () => over) };
-    if (!root && !brief && !owner && engine() === 'gemini') {
-      try {
-        const g = await geminiAnswer(system(c.project, c.idea_id, null, true), past, last,
-=======
     const owner = c.activity_id ? { kind: 'activity' as const, id: c.activity_id } : c.idea_id && getIdea(c.idea_id) ? { kind: 'note' as const, id: c.idea_id } : null;
     const mcpServers = { devos: chatTools(brief ? null : owner, o => { options = JSON.stringify(o); }, words.askedWhileBuilding, () => over) };
     if (!root && !brief && !owner && engine() === 'gemini') {
       try {
         const g = await geminiAnswer(system(c.project, c.idea_id, null, true, null, last.text), past, last,
->>>>>>> main
           t => { if (!over) text = t; push(); }, d => { doing = d; push(true); }, cut.signal);
         if (over) return;
         text = g.text;

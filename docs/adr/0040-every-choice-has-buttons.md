@@ -1,4 +1,4 @@
-# ADR 0038: Every choice a build asks has buttons, also when Claude forgets them
+# ADR 0040: Every choice a build asks has buttons, also when Claude forgets them
 
 ## Status
 Proposed (2026-12-26). Extends point 3 of ADR 0019 (buttons under a closing question) and point 1 of ADR 0020 (pick, then Send); both stay.

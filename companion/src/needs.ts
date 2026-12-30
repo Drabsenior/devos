@@ -6,7 +6,7 @@
 // A run that ends with requests still open waits ('waiting_you') and carries on by itself when the last is answered.
 // An environment variable's value goes straight into the project's .env file: Claude is told it's set, never what it is,
 // and the value is stored nowhere else (not in the database, the events or the logs).
-// A piece of information that can be answered by choosing has buttons (ADR 0038): Claude's own, or found by findOptions.
+// A piece of information that can be answered by choosing has buttons (ADR 0040): Claude's own, or found by findOptions.
 // Questions about what to build still go through AskUserQuestion, as always.
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';

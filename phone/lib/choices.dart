@@ -1,7 +1,7 @@
 // Buttons instead of typing an answer (asked 2026-12-23: "a button like deploy … instead of typing out everything … not
 // just here, across the platform"): the card of a push or deploy, with the whole command and its own button, and the
 // answers to the question a reply or a finished build ends with. Companion side: asks.ts and options.ts, ADR 0019;
-// buttons for each of several questions, ADR 0038.
+// buttons for each of several questions, ADR 0040.
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -144,7 +144,7 @@ List<(String, List<int>)> optionQuestions(List<Json> options) {
 }
 
 /// What the picked answers say, in the order shown, whatever the order they were tapped in. With several questions, each
-/// answer stands under its question, and a question left open says so (ADR 0038).
+/// answer stands under its question, and a question left open says so (ADR 0040).
 String pickedAnswers(List<Json> options, Set<int> picked) {
   final questions = optionQuestions(options);
   String of(List<int> at) => [for (final i in at) if (picked.contains(i)) '${options[i]['send'] ?? options[i]['label']}'].join('\n');

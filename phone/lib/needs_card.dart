@@ -1,6 +1,6 @@
 // What Claude asked you for while it works (companion/src/needs.ts): something only you can do, a value for the
 // project's .env, or a short answer. Do it while the code is being written; your answer reaches Claude at its next step.
-// An answer that can be chosen has buttons, with the box for your own words under them (ADR 0038).
+// An answer that can be chosen has buttons, with the box for your own words under them (ADR 0040).
 import 'dart:convert';
 
 import 'package:flutter/material.dart';

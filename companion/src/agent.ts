@@ -559,7 +559,7 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   }
 }
 
-/** The build's last words ask a choice and it offered no buttons: DevOS adds them (ADR 0038), unless the build has gone on or
+/** The build's last words ask a choice and it offered no buttons: DevOS adds them (ADR 0040), unless the build has gone on or
  *  was merged meanwhile. The phone shows the buttons offered since the build last started (choices.dart, buildOptions). */
 async function addButtons(taskId: string, text: string, apart: string[] = []) {
   const latest = () => db.prepare("select id, kind from events where task_id = ? and kind in ('options', 'resumed') order by id desc limit 1").get(taskId) as { id: number; kind: string } | undefined;

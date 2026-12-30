@@ -1,4 +1,4 @@
-// A choice always has buttons (ADR 0038): several questions each with their own, requests for information with answers to
+// A choice always has buttons (ADR 0040): several questions each with their own, requests for information with answers to
 // pick, and DevOS adding the buttons when Claude asks a choice and forgets them. No Claude calls: the agent, and the small
 // model that finds the answers, are a stand-in program. Usage: npx tsx scripts/buttons-test.ts <scratch dir>
 // `--claude` instead: what the real Haiku finds in seven texts (seven short calls).

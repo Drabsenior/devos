@@ -280,8 +280,9 @@ void main() {
     await _tap(tester, 'Send');
     expect(s.sent, ['n1 answer: Use the customer account\nthe one with orders']);
     await tester.pump(const Duration(seconds: 1));
-    await tester.enterText(find.byType(TextField), '');
-    await _tap(tester, 'Customer');
+    // Saved on the phone to go to the Mac: the box and the picks are empty again, so nothing goes twice.
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, isEmpty);
+    expect(_picked(tester, 'Customer'), isFalse);
     await _tap(tester, 'Shop owner');
     await _tap(tester, 'Send');
     expect(s.sent.last, 'n1 answer: Use the shop owner account');

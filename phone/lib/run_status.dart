@@ -163,22 +163,19 @@ class ClaudePicker extends StatelessWidget {
     final theme = Theme.of(context);
     if (c == null) return const ListTile(title: Text('Claude'), subtitle: Text('Loading…'));
     final macLabel = '${c['mac_model_label']}${c['mac_effort'] != null ? ' · ${c['mac_effort']}' : ''}';
-    final model = '${c['phone_model'] ?? ''}', effort = '${c['phone_effort'] ?? ''}';
-    Future<void> set({String? m, String? e}) => store.setClaude(model: m ?? model, effort: e ?? effort);
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
-      Text('Claude for builds and chats', style: theme.textTheme.titleSmall),
-      const SizedBox(height: 2),
-      Text('Now: ${c['model_label']}${c['effort'] != null ? ' · effort ${c['effort']}' : ''}. Your Mac: $macLabel.',
-          style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.outline)),
-      const SizedBox(height: 8),
-      Row(children: [
+    final chat = c['chat'] as Json?;
+    final def = onMac ? 'Claude Code default' : 'Same as Mac';
+    Widget row(String kind, String model, String effort, String modelDefault, String effortDefault) {
+      Future<void> set({String? m, String? e}) => store.setClaude(model: m ?? model, effort: e ?? effort, kind: kind);
+      return Row(children: [
         Expanded(
           child: DropdownButtonFormField<String>(
+            key: ValueKey('$kind-model-$model'),
             isExpanded: true,   // the label shortens instead of running under the arrow
             initialValue: model,
             decoration: const InputDecoration(labelText: 'Model', isDense: true, border: OutlineInputBorder()),
             items: [
-              DropdownMenuItem(value: '', child: Text('Same as Mac (${c['mac_model_label']})', overflow: TextOverflow.ellipsis)),
+              DropdownMenuItem(value: '', child: Text(modelDefault, overflow: TextOverflow.ellipsis)),
               for (final m in (c['models'] as List).cast<String>()) DropdownMenuItem(value: m, child: Text(modelLabel(m))),
             ],
             onChanged: (v) => set(m: v ?? ''),
@@ -187,19 +184,42 @@ class ClaudePicker extends StatelessWidget {
         const SizedBox(width: 8),
         Expanded(
           child: DropdownButtonFormField<String>(
+            key: ValueKey('$kind-effort-$effort-$model'),
             isExpanded: true,
-            initialValue: effort,
+            initialValue: model == 'auto' ? '' : effort,
             decoration: const InputDecoration(labelText: 'Effort', isDense: true, border: OutlineInputBorder()),
             items: [
-              DropdownMenuItem(value: '', child: Text('Same as Mac${c['mac_effort'] != null ? ' (${c['mac_effort']})' : ''}', overflow: TextOverflow.ellipsis)),
-              for (final e in (c['efforts'] as List).cast<String>()) DropdownMenuItem(value: e, child: Text(e)),
+              DropdownMenuItem(value: '', child: Text(model == 'auto' ? 'Auto' : effortDefault, overflow: TextOverflow.ellipsis)),
+              if (model != 'auto')
+                for (final e in (c['efforts'] as List).cast<String>()) DropdownMenuItem(value: e, child: Text(e)),
             ],
-            onChanged: (v) => set(e: v ?? ''),
+            onChanged: model == 'auto' ? null : (v) => set(e: v ?? ''),
           ),
         ),
-      ]),
+      ]);
+    }
+
+    final small = theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.outline);
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+      Text('Agent: builds and Claude Code sessions', style: theme.textTheme.titleSmall),
+      const SizedBox(height: 2),
+      Text('Now: ${c['model_label']}${c['effort'] != null ? ' · effort ${c['effort']}' : ''}. Your Mac: $macLabel.', style: small),
+      const SizedBox(height: 8),
+      row('agent', '${c['phone_model'] ?? ''}', '${c['phone_effort'] ?? ''}', '$def (${c['mac_model_label']})',
+          '$def${c['mac_effort'] != null ? ' (${c['mac_effort']})' : ''}'),
+      if (chat != null) ...[
+        const SizedBox(height: 16),
+        Text('Chat: Ask conversations', style: theme.textTheme.titleSmall),
+        const SizedBox(height: 2),
+        Text('Now: ${chat['model_label']}${chat['effort'] != null ? ' · effort ${chat['effort']}' : ''}. When Gemini answers a chat, this is used for "Look in the code" and when Gemini is busy.',
+            style: small),
+        const SizedBox(height: 8),
+        row('chat', '${chat['pick_model'] ?? ''}', '${chat['pick_effort'] ?? ''}', 'Same as Agent (${c['model_label']})',
+            'Same as Agent${c['effort'] != null ? ' (${c['effort']})' : ''}'),
+      ],
       const SizedBox(height: 4),
-      Text('Applies to the next message or build. Higher effort uses more of your plan.',
+      Text('Applies to the next message or build. Higher effort uses more of your plan. Auto picks both for each job: Haiku reads '
+          'each build first (a few seconds); chat messages are judged instantly from what you ask.',
           style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.outline)),
     ]);
   }
@@ -216,4 +236,107 @@ void showClaudePicker(BuildContext context, Store store) {
       builder: (ctx, _) => SafeArea(child: Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 16), child: ClaudePicker(store: store))),
     ),
   );
+}
+
+/// What the next message or build runs on, always in sight beside the box you type in, and changed right there
+/// (asked 2026-12-23: "on agent or ask … always see what model and effort is being used and an option to configure
+/// it"). Two choices, each from now on: Agent (builds and sessions; a running build keeps what it started with) and
+/// Chat (Ask conversations, "a separate configuration"). `ask`: an Ask chat, which Gemini may answer instead (its
+/// engine is picked here too). `code`: Ask with "Look in the code", which is always Claude.
+class ClaudeChip extends StatefulWidget {
+  const ClaudeChip({super.key, required this.store, this.ask = false, this.code = false, this.project});
+  final Store store;
+  final bool ask, code;
+  final String? project;
+
+  @override
+  State<ClaudeChip> createState() => _ClaudeChipState();
+}
+
+class _ClaudeChipState extends State<ClaudeChip> {
+  @override
+  void initState() {
+    super.initState();
+    final s = widget.store;
+    if (s.claude == null) s.refreshClaude().catchError((_) {});
+    if (widget.ask && s.chatPrefs[widget.project ?? ''] == null) s.loadChatPrefs(widget.project).catchError((_) => <String, dynamic>{});
+  }
+
+  Future<void> _try(BuildContext context, Future<void> Function() f) async {
+    try {
+      await f();
+    } catch (e) {
+      if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Not changed: ${e.toString().replaceFirst('Exception: ', '')}')));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: widget.store,
+        builder: (context, _) {
+          final s = widget.store, c = s.claude, theme = Theme.of(context);
+          final p = s.chatPrefs[widget.project ?? ''];
+          final gemini = widget.ask && !widget.code && p?['engine'] == 'gemini';
+          final Json? chat = widget.ask ? (c?['chat'] as Json?) : null;   // an older Mac has one choice for both
+          final kind = chat != null ? 'chat' : 'agent';
+          final now = chat ?? c;   // what answers here
+          final def = chat != null ? 'Same as Agent' : onMac ? 'Claude Code default' : 'Same as Mac';
+          final effort = now?['effort'] as String?;
+          final label = c == null
+              ? 'Claude'
+              : gemini
+                  ? 'Gemini · ${'${p?['gemini_model'] ?? ''}'.replaceFirst('gemini-', '')}'
+                  : now?['model'] == 'auto'
+                      ? '${chat != null ? 'Chat' : 'Agent'} · Auto'
+                      : '${chat != null ? 'Chat' : 'Agent'} · ${now?['model_label']} · ${effort ?? 'default effort'}';
+          Widget head(String t) => Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 2),
+                child: Text(t, style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.outline)),
+              );
+          Widget item(String text, bool on, VoidCallback? go) => MenuItemButton(
+                leadingIcon: Icon(on ? Icons.check : null, size: 18),
+                onPressed: go,
+                child: Text(text),
+              );
+          final Object? pickModel = chat != null ? chat['pick_model'] : (c?['phone_model']);
+          final Object? pickEffort = chat != null ? chat['pick_effort'] : (c?['phone_effort']);
+          final model = '${pickModel ?? ''}', eff = '${pickEffort ?? ''}';
+          final Object? defModel = chat != null ? (c?['model_label']) : (c?['mac_model_label']);
+          final Object? defEffort = chat != null ? (c?['effort']) : (c?['mac_effort']);
+          Future<void> set({String? m, String? e}) => _try(context, () => s.setClaude(model: m ?? model, effort: e ?? eff, kind: kind));
+          return MenuAnchor(
+            menuChildren: c == null
+                ? [head('Loading…')]
+                : [
+                    if (widget.ask && !widget.code) ...[
+                      head('Answered by'),
+                      item('Claude', !gemini, () => _try(context, () async => s.saveChatPrefs(widget.project, {'engine': 'claude'}))),
+                      item('Gemini (${p?['gemini_model'] ?? 'Gemini'})', gemini,
+                          p?['gemini_ready'] == true ? () => _try(context, () async => s.saveChatPrefs(widget.project, {'engine': 'gemini'})) : null),
+                      const Divider(height: 8),
+                    ],
+                    head(gemini ? 'Chat model (code questions, or when Gemini is busy)' : chat != null ? 'Chat model' : 'Agent model'),
+                    item('$def ($defModel)', model.isEmpty, () => set(m: '')),
+                    for (final m in (c['models'] as List).cast<String>()) item(modelLabel(m), model == m, () => set(m: m)),
+                    const Divider(height: 8),
+                    head(model == 'auto' ? 'Effort: Auto picks it with the model' : 'Effort (higher uses more of your plan)'),
+                    if (model != 'auto') ...[
+                      item('$def${defEffort != null ? ' ($defEffort)' : ''}', eff.isEmpty, () => set(e: '')),
+                      for (final e in (c['efforts'] as List).cast<String>()) item(e, eff == e, () => set(e: e)),
+                    ],
+                    head(chat != null ? 'For every Ask chat from now on (Agent is set apart)' : 'For every build and session from now on (Ask chats are set apart)'),
+                  ],
+            builder: (context, menu, _) => Tooltip(
+              message: 'What answers here. Click to change the model and effort.',
+              child: ActionChip(
+                avatar: Icon(gemini ? Icons.auto_awesome_outlined : Icons.memory, size: 16),
+                label: Text(label),
+                labelStyle: theme.textTheme.labelMedium,
+                visualDensity: VisualDensity.compact,
+                onPressed: () => menu.isOpen ? menu.close() : menu.open(),
+              ),
+            ),
+          );
+        },
+      );
 }

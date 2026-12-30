@@ -11,6 +11,9 @@ import 'live_screen.dart' show LiveSessionScreen;
 import 'prompts_screen.dart' show ago;
 import 'screens.dart' show HomeButton, TaskScreen;
 import 'due_screen.dart' show DueEditor, dueDay, daysUntil;
+import 'phone_notes.dart' show WaitingLines, closeSheet, tellSent;
+import 'project_picker.dart';
+import 'checked.dart' show CheckCard, CheckLine, StepCard, checkLine, checkOf;
 import 'store.dart';
 
 const _status = {
@@ -55,7 +58,7 @@ class ThreadRow extends StatelessWidget {
             ? CircleAvatar(radius: 14, child: Text('$number', style: const TextStyle(fontSize: 13)))
             : Icon(building ? Icons.build_circle_outlined : threadIcon(t), color: done ? Colors.green : theme.colorScheme.primary),
         title: Text('${t['title']}', maxLines: 2, overflow: TextOverflow.ellipsis),
-        subtitle: Text(
+        subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(
           [
             [
               if (showProject) projectLabel(t['project']),
@@ -63,12 +66,13 @@ class ThreadRow extends StatelessWidget {
               if (!done && t['due_at'] != null) '${daysUntil(t['due_at'] as String) < 0 ? 'late, ' : ''}due ${dueDay(t['due_at'] as String?)}${t['due_sure'] == true ? '' : '?'}',
               ago((done ? t['done_at'] : t['last_at']) as String?),
             ].join(' · '),
-            if (what.isNotEmpty) what,
+            // What the check found left replaces what the session said was left.
+            if (what.isNotEmpty && checkOf(t)?['state'] != 'partly') what,
           ].join('\n'),
           maxLines: 3,
           overflow: TextOverflow.ellipsis,
-        ),
-        isThreeLine: what.isNotEmpty,
+        ), CheckLine(t)]),
+        isThreeLine: what.isNotEmpty || checkLine(t) != null,
         onTap: () => showThread(context, store, t),
       ),
     );
@@ -76,12 +80,22 @@ class ThreadRow extends StatelessWidget {
 }
 
 /// Where it stands, what's left, the git state, and what to do with it.
-Future<void> showThread(BuildContext context, Store store, Json t) => showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (c) => _ThreadSheet(store: store, thread: t, outer: context),
-    );
+Future<void> showThread(BuildContext context, Store store, Json t) => onMac
+    ? Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => Scaffold(
+            appBar: AppBar(title: const Text('Thread')),
+            body: Builder(builder: (page) => Padding(padding: const EdgeInsets.only(top: 8), child: _ThreadSheet(store: store, thread: t, outer: page))),
+          ),
+        ),
+      )
+    : showModalBottomSheet(
+        context: context,
+        isScrollControlled: true,
+        showDragHandle: true,
+        builder: (c) => _ThreadSheet(store: store, thread: t, outer: context),
+      );
 
 class _ThreadSheet extends StatefulWidget {
   const _ThreadSheet({required this.store, required this.thread, required this.outer});
@@ -95,6 +109,28 @@ class _ThreadSheet extends StatefulWidget {
 class _ThreadSheetState extends State<_ThreadSheet> {
   Json? _detail;
   String? _gitError;
+  String? _project;   // after you moved it
+
+  Future<void> _move(String current) async {
+    final m = ScaffoldMessenger.of(widget.outer);
+    final to = await pickProject(context, widget.store, current: current, more: widget.store.threads.map((x) => x['project'] as String));
+    if (to == null) return;
+    try {
+      await widget.store.moveThread(widget.thread['id'] as String, to);
+      if (mounted) setState(() => _project = to);
+      m.showSnackBar(SnackBar(content: Text('Moved to ${projectLabel(to)}. Builds and Continue start there now.')));
+    } catch (e) {
+      if (!mounted) return;   // said here: a snackbar would be hidden behind this sheet
+      await showDialog<void>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text("Couldn't move it"),
+          content: Text(e.toString().replaceFirst('Exception: ', '')),
+          actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('OK'))],
+        ),
+      );
+    }
+  }
 
   @override
   void initState() {
@@ -119,7 +155,7 @@ class _ThreadSheetState extends State<_ThreadSheet> {
 
   Future<void> _build() async {
     final nav = Navigator.of(widget.outer), m = ScaffoldMessenger.of(widget.outer);
-    final words = TextEditingController();
+    final id = widget.thread['id'] as String, words = widget.store.draftText('thread:$id/build');
     final go = await showDialog<bool>(
       context: context,
       builder: (d) => AlertDialog(
@@ -135,20 +171,25 @@ class _ThreadSheetState extends State<_ThreadSheet> {
         ],
       ),
     );
-    if (go != true || !mounted) return;
+    if (go == false) words.done();   // Cancel; closed any other way, the words stay for next time
+    if (go != true || !mounted || !widget.outer.mounted) return words.dispose();
     try {
-      final task = await widget.store.buildThread(widget.thread['id'] as String, instructions: words.text);
-      if (mounted) Navigator.pop(context);
-      nav.push(MaterialPageRoute(builder: (_) => TaskScreen(store: widget.store, taskId: task['id'] as String)));
+      final s = widget.store.buildThread(id, instructions: words.text);
+      words.done();
+      final reply = await tellSent(widget.outer, widget.store, s);
+      if (mounted) closeSheet(context);
+      if (reply != null) nav.push(MaterialPageRoute(builder: (_) => TaskScreen(store: widget.store, taskId: (reply['task'] as Json)['id'] as String)));
     } catch (e) {
       m.showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))));
+    } finally {
+      words.dispose();
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final t = {...widget.thread, ...?_detail};
+    final t = {...widget.thread, ...?_detail, if (_project != null) 'project': _project};
     final status = t['status'] as String;
     final git = gitLine(t['git'] as Json?);
     Widget section(String head, Object? body) => (body is String && body.isNotEmpty)
@@ -167,9 +208,16 @@ class _ThreadSheetState extends State<_ThreadSheet> {
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Text('${t['title']}', style: theme.textTheme.titleLarge),
           const SizedBox(height: 4),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: ProjectButton(
+              label: projectLabel(t['project']),
+              style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.primary),
+              onTap: () => _move(t['project'] as String),
+            ),
+          ),
           Text(
             [
-              projectLabel(t['project']),
               threadStatus(t),
               if (t['set_by'] == 'you') 'set by you',
               'started ${ago(t['first_at'] as String?)}',
@@ -178,7 +226,18 @@ class _ThreadSheetState extends State<_ThreadSheet> {
             style: theme.textTheme.bodySmall,
           ),
           if (status != 'done' && status != 'dropped') DueEditor(store: widget.store, source: 'thread', id: t['id'] as String, fallback: t),
-          if (t['ask'] != null) ...[
+          ListenableBuilder(
+            listenable: widget.store,
+            builder: (_, _) => CheckCard(
+              store: widget.store,
+              kind: 'thread',
+              item: widget.store.threads.where((x) => x['id'] == t['id']).firstOrNull ?? t,
+              onDone: () {
+                if (mounted) Navigator.pop(context);
+              },
+            ),
+          ),
+          if (t['ask'] != null && checkOf(t)?['ask'] == null) ...[
             const SizedBox(height: 12),
             QuestionCard(store: widget.store, thread: t, showThread: false, onAnswered: () {
               if (mounted) Navigator.pop(context);
@@ -198,7 +257,7 @@ class _ThreadSheetState extends State<_ThreadSheet> {
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.forum_outlined),
-              title: const Text('Continue the session from the phone'),
+              title: Text(onMac ? 'Continue the session in DevOS' : 'Continue the session from the phone'),
               subtitle: Text((t['sessions'] as num? ?? 1) > 1 ? 'The latest of ${t['sessions']} sessions on it' : 'See it, then type or talk to carry on'),
               onTap: () {
                 Navigator.pop(context);
@@ -498,7 +557,7 @@ class QuestionCard extends StatefulWidget {
 
 class _QuestionCardState extends State<QuestionCard> {
   bool _other = false, _busy = false;
-  final _words = TextEditingController();
+  late final _words = widget.store.draftText('thread:${widget.thread['id']}');
 
   @override
   void dispose() {
@@ -510,9 +569,10 @@ class _QuestionCardState extends State<QuestionCard> {
     final m = ScaffoldMessenger.of(context);
     setState(() => _busy = true);
     try {
-      await widget.store.answerThread(widget.thread['id'] as String, a, text: _words.text.trim());
+      final s = widget.store.answerThread(widget.thread['id'] as String, a, text: a == 'other' ? _words.text.trim() : '');
+      if (a == 'other') _words.done();
       if (mounted) setState(() => _other = false);
-      widget.onAnswered?.call();
+      if ((await s.went).reply != null) widget.onAnswered?.call();   // otherwise it says so under the question
     } catch (e) {
       m.showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))));
     } finally {
@@ -543,6 +603,12 @@ class _QuestionCardState extends State<QuestionCard> {
         ),
       );
     }
+    if (t['ask'] == null) return const SizedBox.shrink();   // settled meanwhile
+    // The code is done and a step is left for them: that step, with the ways to test it.
+    if (checkOf(t)?['ask'] != null) {
+      return StepCard(store: widget.store, kind: 'thread', id: t['id'] as String, check: checkOf(t)!, about: widget.showThread ? about.data : null,
+          onOpen: widget.showThread ? () => showThread(context, widget.store, t) : null, onDone: widget.onAnswered);
+    }
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
       child: Padding(
@@ -566,7 +632,9 @@ class _QuestionCardState extends State<QuestionCard> {
                   onSubmitted: (_) => _answer('other'),
                 ),
               ),
-              IconButton(icon: const Icon(Icons.send), onPressed: () => _answer('other')),
+              IconButton(icon: const Icon(Icons.send), tooltip: 'Send', onPressed: () => _answer('other')),
+              // Changed your mind: back to Yes / Not yet.
+              IconButton(icon: const Icon(Icons.close), tooltip: 'Back to yes or no', onPressed: () => setState(() => _other = false)),
             ])
           else
             Wrap(spacing: 8, children: [
@@ -574,6 +642,7 @@ class _QuestionCardState extends State<QuestionCard> {
               OutlinedButton(onPressed: () => _answer('no'), child: const Text('Not yet')),
               TextButton(onPressed: () => setState(() => _other = true), child: const Text('Something else')),
             ]),
+          WaitingLines(store: widget.store, to: 'thread:${t['id']}'),
         ]),
       ),
     );

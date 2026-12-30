@@ -2,8 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'ideas_screen.dart' show NotesScreen, projectLabel;
+import 'phone_notes.dart' show tellSent;
 import 'screens.dart';
-import 'live_screen.dart' show LiveSessionScreen, liveStatus, liveStatusIcon;
+import 'live_screen.dart' show LiveSessionScreen, liveActive, liveStatus, liveStatusIcon;
 import 'store.dart';
 
 /// Claude sessions (asked 2026-12-19: "recent Claude sessions, not prompts"): your Claude Code sessions on the Mac,
@@ -92,18 +93,18 @@ class _PromptsScreenState extends State<PromptsScreen> {
 
   Widget _sessionTile(BuildContext context, Store store, Json s, Json? live) {
     final theme = Theme.of(context);
-    final active = live != null && live['status'] != 'idle';
+    final active = liveActive(live);
     return ListTile(
       leading: Icon(s['where'] == 'Editor' ? Icons.code : Icons.terminal, color: live != null ? theme.colorScheme.primary : theme.colorScheme.outline),
       title: Text('${s['title'] ?? 'Claude Code session'}', maxLines: 2, overflow: TextOverflow.ellipsis),
       subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text([projectLabel(s['project']), s['where'], active ? liveStatus(live['status']) : ago(s['last_at'] as String?)].join(' · '),
+        Text([projectLabel(s['project']), s['where'], active ? liveStatus(live!['status']) : ago(s['last_at'] as String?)].join(' · '),
             maxLines: 1, overflow: TextOverflow.ellipsis),
         if (s['last'] != null)
           Text('${s['last']}', maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.outline)),
       ]),
       isThreeLine: s['last'] != null,
-      trailing: active ? liveStatusIcon(context, live['status']) : const Icon(Icons.chevron_right),
+      trailing: active ? liveStatusIcon(context, live!['status']) : const Icon(Icons.chevron_right),
       onTap: () => Navigator.push(context,
               MaterialPageRoute(builder: (_) => LiveSessionScreen(store: store, id: s['id'] as String, title: s['title'] as String?)))
           .then((_) => _sessions()),
@@ -265,7 +266,7 @@ void showPrompt(BuildContext context, Store store, String project, Json p) => sh
                   onPressed: () async {
                     Navigator.pop(ctx);
                     final nav = Navigator.of(context);
-                    await store.addThought('$project: ${p['text']}');
+                    await tellSent(context, store, store.addThought('$project: ${p['text']}'));
                     nav.push(MaterialPageRoute(builder: (_) => NotesScreen(store: store)));
                   },
                 ),

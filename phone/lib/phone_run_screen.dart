@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 
 import 'busy.dart';
 import 'inbox_screen.dart' show showError;
+import 'phone_notes.dart' show tellSent;
 import 'store.dart';
 
 class RunOnPhoneScreen extends StatefulWidget {
@@ -148,24 +149,28 @@ class _RunOnPhoneScreenState extends State<RunOnPhoneScreen> {
   }
 
   Future<void> _ask() async {
-    final c = TextEditingController();
-    final text = await showDialog<String>(
+    final c = store.draftText('run');
+    final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Send the log to Claude'),
         content: TextField(controller: c, maxLines: 4, minLines: 2, decoration: const InputDecoration(hintText: 'What to do (optional): "fix the overflow on the login screen"')),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, c.text), child: const Text('Send')),
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Send')),
         ],
       ),
     );
-    if (text == null) return;
+    if (ok == false) c.done();   // Cancel; closed any other way, the words stay for next time
+    if (ok != true || !mounted) return c.dispose();
     try {
-      await store.askAboutRun(text);
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Sent to the task's Claude. Its edits reload here when saved.")));
+      final s = store.askAboutRun(c.text.trim());
+      c.done();
+      if (await tellSent(context, store, s) != null && mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Sent to the task's Claude. Its edits reload here when saved.")));
     } catch (e) {
       if (mounted) showError(context, e);
+    } finally {
+      c.dispose();
     }
   }
 

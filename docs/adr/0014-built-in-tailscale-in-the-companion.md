@@ -23,6 +23,7 @@ Tailscale's `tsnet` library (Go, `tailscale.com/tsnet` v1.106.5, docs checked 20
 - Building needs Go (installed with Homebrew, 2026-12-14); running doesn't. The helper is about 31 MB.
 - Tailscale node keys expire (180 days by default, per Tailscale's settings). Then the helper asks for a new sign-in and the companion opens the page and pushes the phone. Disabling key expiry for `devos` in the Tailscale admin console avoids that.
 - All phone connections now arrive from `127.0.0.1` at the companion; who connected is known to the helper (tailnet identity), not to the server.
+- The desktop app on the Mac doesn't use the tailnet address (2026-12-29): the Mac only reaches `devos` while its own Tailscale app is connected, so the app stayed empty. It keeps the pairing link as saved, but always connects to `127.0.0.1` with its port and token, and doesn't follow point 5. In the fallback of point 6 (bound to the Tailscale app's address only), the desktop app can't connect.
 
 ## Alternatives considered
 - **Keep the Tailscale app on the Mac (ADR 0010 as is):** simplest, but it stopped by itself twice.

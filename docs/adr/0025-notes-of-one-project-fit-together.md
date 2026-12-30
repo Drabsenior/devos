@@ -1,7 +1,7 @@
 # ADR 0025: Notes of one project are built to fit together, and merged with one tap
 
 ## Status
-Proposed (2026-12-26). Builds on ADR 0005 and 0023. (0024 is taken on branch `devos/a9e57f92`.)
+Proposed (2026-12-26). Builds on ADR 0005 and 0023.
 
 ## Context
 Asked by voice on 2026-12-26: ideas keep coming for one project, and are run one by one. "Is there a way to run it simultaneously without affecting each other's code and complementing each other's code?"

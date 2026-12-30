@@ -21,12 +21,17 @@ try {
 
   if (process.env.ONLY !== 'rules') {
     // 2. Builds: Haiku reads the job.
-    const jobs: [string, string, (m: string) => boolean][] = [
-      ['Change the footer text from "Powered by Ecalls AI" to "Powered by CBI".', 'Haiku for a text change', m => rank(m) === 0],
+    const jobs: [string, string, (m: string) => boolean, boolean?][] = [   // the last: is it a simple request (light checks, ADR 0026)
+      ['Change the footer text from "Powered by Ecalls AI" to "Powered by CBI".', 'Haiku for a text change', m => rank(m) === 0, true],
       ['Add a "Show more" button to the activities list on the dashboard: show 3 items, the rest when tapped.', 'Haiku or Sonnet for a small UI feature', m => rank(m) <= 1],
-      ['Payments sometimes get charged twice when the driver app retries after a timeout. Find out why and fix it in the backend and the driver app.', 'Opus for a payment bug to investigate', m => rank(m) === 2],
+      ['Payments sometimes get charged twice when the driver app retries after a timeout. Find out why and fix it in the backend and the driver app.', 'Opus for a payment bug to investigate', m => rank(m) === 2, false],
+      ['Limit the phone field on the sign-up form to 9 digits, and move to the next field when it is full.', 'a small form change is simple', m => rank(m) <= 1, true],
+      ['Keep drivers signed in for 30 days instead of asking them again every day.', 'sign-in is never simple', () => true, false],
     ];
-    for (const [job, name, ok] of jobs) { const p = await buildPick({ prompt: job, project: 'taxi-pay-server' }); check(`build: ${name}`, ok(p.model), `${p.model} ${p.effort}: ${p.why}`); }
+    await Promise.all(jobs.map(async ([job, name, ok, simple]) => { const p = await buildPick({ prompt: job, project: 'taxi-pay-server' });
+      check(`build: ${name}`, ok(p.model) && (simple === undefined || !!p.simple === simple), `${p.model} ${p.effort}${p.simple ? ', simple' : ''}: ${p.why}`); }));
+    const how = await buildPick({ prompt: 'still not clear how i start this batch jobs', project: 'devos-app', previous: { model: 'sonnet', effort: 'medium', status: 'finished' } });
+    check('build: asking how to use what was built is not a failed run', rank(how.model) <= 1 && ['low', 'medium'].includes(how.effort), `${how.model} ${how.effort}: ${how.why}`);
     const easy = await buildPick({ prompt: 'Make the login button blue.', project: 'shop-frontend' });
     const again = await buildPick({ prompt: "It's still not working, the button is still grey on the login page. Fix it.", project: 'shop-frontend', previous: { model: easy.model, effort: easy.effort, status: 'finished' } });
     check('build: a follow-up saying it is still broken goes up a step', rank(again.model) * 10 + ['low', 'medium', 'high', 'xhigh'].indexOf(again.effort) > rank(easy.model) * 10 + ['low', 'medium', 'high', 'xhigh'].indexOf(easy.effort),

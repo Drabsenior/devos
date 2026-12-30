@@ -22,7 +22,7 @@ import { endIdleRun, resume, runStates, startQueued, stop } from './agent.ts';
 import { CONTINUE, hitLimit, setAutoRun, usedUp } from './autorun.ts';
 import { codeGuard } from './chat.ts';
 import { projectKnowledge } from './context.ts';
-import { bypassOn, linkedFolder, projectFolders, repoDir } from './folders.ts';
+import { bypassOn, linkedFolder, projectFolders, repoDir, whyNoTasks } from './folders.ts';
 import { GENERAL, REMINDER, getIdea, hasCode, ideaToTask, notePrompt } from './ideas.ts';
 import { danger, proposeRules } from './memory.ts';
 import { answeredMessage, openNeeds } from './needs.ts';
@@ -91,7 +91,7 @@ function whyNot(i: NonNullable<ReturnType<typeof getIdea>>): string | null {
   if (i.merged_into) return 'It was merged into a plan: pick the plan instead.';
   if (i.status !== 'idea') return i.status === 'building' ? 'It already has a build.' : i.status === 'dropped' ? 'It was dropped.' : 'It is built already.';
   if (i.project === GENERAL) return 'It belongs to no project yet: move it to one.';
-  if (!hasCode(i.project)) return linkedFolder(i.project) ? `Tasks can't work in ${i.project} yet: turn on "Tasks can work here" on its page.`
+  if (!hasCode(i.project)) return linkedFolder(i.project) ? whyNoTasks(i.project)
     : `${i.project} has no code folder on this Mac: link one on its page, or move the note to another project.`;
   try { currentBranch(repoDir(i.project)!); } catch { return `${i.project}'s folder has no branch checked out, or no commit yet: fix that at the Mac first.`; }
   return null;

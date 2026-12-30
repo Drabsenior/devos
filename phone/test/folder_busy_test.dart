@@ -19,7 +19,7 @@ class _Mac extends Store {
   @override
   Future<void> refreshProjects() async {}
   @override
-  Sent startTask(String project, String prompt, {bool queue = false, bool inFolder = false}) {
+  Sent startTask(String project, String prompt, {bool queue = false, bool inFolder = false, Map<String, dynamic>? pick}) {
     final k = Kept(cid: 'busy0001', at: DateTime.now(), to: 'new-task', where: 'New task in $project', path: '/api/tasks', text: prompt)
       ..refused = true
       ..folderBusy = true

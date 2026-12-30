@@ -1,7 +1,8 @@
 // The desktop app on the Mac: the same screens as the phone, laid out for a big window, like an editor. An icon bar
 // on the far left; first the projects' managers, then the workspace (projects, the chat, side panels, a terminal:
 // workspace.dart), then lists with what you open in them beside the list, and an Overview in columns. What only the phone
-// needs (the Mac's power and internet, Run on phone, Preview in the phone's browser, offline voice notes, pairing) isn't here.
+// needs (the Mac's power and internet, Run on phone, offline voice notes, pairing) isn't here.
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -11,6 +12,7 @@ import 'activities_screen.dart';
 import 'autorun_screen.dart';
 import 'busy.dart';
 import 'compose.dart';
+import 'checked.dart' show ChecksScreen;
 import 'due_screen.dart' show DueScreen;
 import 'reminders_screen.dart';
 import 'home.dart';
@@ -52,6 +54,7 @@ final _sections = <_Section>[
   _Section(Icons.account_tree_outlined, 'Threads', (s) => ThreadsScreen(store: s), empty: 'Pick a thread to see where it stands'),
   _Section(Icons.checklist, 'Reminders', (s) => RemindersScreen(store: s), split: false),
   _Section(Icons.alarm, 'Due', (s) => DueScreen(store: s), empty: 'Pick something due'),
+  _Section(Icons.verified_outlined, 'Checked', (s) => ChecksScreen(store: s), empty: 'Pick an item'),
   _Section(Icons.inbox_outlined, 'Activities', (s) => ActivitiesScreen(store: s), empty: 'Pick an activity'),
   _Section(Icons.history, 'Claude sessions', (s) => PromptsScreen(store: s), empty: 'Pick a session or a project'),
   _Section(Icons.notifications_none, 'Notifications', (s) => NoticesScreen(store: s), empty: 'Pick a notification'),

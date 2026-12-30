@@ -5,16 +5,23 @@ Widget headLink(String words, VoidCallback onTap) => Expanded(
       child: Align(alignment: Alignment.centerRight, child: TextButton(onPressed: onTap, child: Text(words, maxLines: 1, overflow: TextOverflow.ellipsis))),
     );
 
-/// A long list on Home (asked 2026-12-22): only its first few items, so it doesn't push the rest of the page down.
-/// "Show more" opens all of it, "Show less" folds it again. Folded each time the app opens.
+/// A long list (asked 2026-12-22 for Home, 2026-12-26 for due items and activities): only its first few items, so it
+/// doesn't push the rest of the page down. "Show more" opens all of it, "Show less" folds it again. Folded each time
+/// the app opens.
 class FoldedSection extends StatefulWidget {
-  const FoldedSection({super.key, required this.total, required this.builder, this.first = few});
-  /// How many items the whole list has; the button shows when that's more than [first].
-  final int total, first;
-  /// The section's widgets, header included: everything when open, else the first [first] items.
+  const FoldedSection({super.key, required this.total, required this.builder, this.limit = first, this.all = false});
+  /// How many items the whole list has; the button shows when that's more than [limit].
+  final int total;
+  /// The section's widgets, header included: everything when open, else the first [limit] items.
   final List<Widget> Function(bool open) builder;
+  final int limit;
+  /// Everything, with no button, for as long as it's set (while selecting: nothing selected may be out of sight).
+  final bool all;
 
-  static const few = 3;
+  /// Home's sections (Needs you, Active, Recent).
+  static const first = 3;
+  /// Due items and activities.
+  static const firstDue = 4;
 
   @override
   State<FoldedSection> createState() => _FoldedSectionState();
@@ -43,10 +50,10 @@ class _FoldedSectionState extends State<FoldedSection> with AutomaticKeepAliveCl
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    final hidden = widget.total - widget.first;
+    final hidden = widget.total - widget.limit;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      ...widget.builder(_open),
-      if (hidden > 0)
+      ...widget.builder(widget.all || _open),
+      if (hidden > 0 && !widget.all)
         Center(
           child: TextButton.icon(
             onPressed: _toggle,

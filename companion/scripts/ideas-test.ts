@@ -2,15 +2,23 @@
 // with its urgency, a repeat added to the existing idea, status changes, ideas-only projects, and an idea's merged
 // task marking it built. Then the sorter on eight thoughts (eight tiny Haiku calls; ROUTER=0 skips them).
 // Usage: npx tsx scripts/ideas-test.ts <scratch dir>
-import { rmSync, mkdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { rmSync, mkdirSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 
 const scratch = process.argv[2]; if (!scratch) throw new Error('scratch dir required');
 rmSync(scratch, { recursive: true, force: true }); mkdirSync(scratch, { recursive: true });
 process.env.DEVOS_DATA = `${scratch}/data/`;
+// Its own project-a: a small git repository in the sandbox, removed at the end.
+const home = `${homedir()}/devos-spike-sandbox/ideas-test-${process.pid}`, repo = `${home}/project-a`; process.on('exit', () => rmSync(home, { recursive: true, force: true }));
+process.env.DEVOS_PROJECTS = home; mkdirSync(repo, { recursive: true });
+writeFileSync(`${repo}/math.js`, 'export const add = (a, b) => a + b;\nexport const multiply = (a, b) => a * b;\n');
+for (const a of [['init', '-q', '-b', 'main'], ['add', 'math.js'], ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qm', 'Math helpers']]) execFileSync('git', ['-C', repo, ...a], { stdio: 'pipe' });
 const { db, now } = await import('../src/db.ts');
 const { emit } = await import('../src/events.ts');
 const ideas = await import('../src/ideas.ts');
 const inbox = await import('../src/inbox.ts');
+await import('../src/threads.ts');   // its table, which the sorter reads, as in the running companion
 ideas.startIdeas();
 
 const checks: string[] = []; const check = (n: string, ok: boolean, d = '') => { checks.push(`${ok ? 'PASS' : 'FAIL'}  ${n}${d ? ` (${d})` : ''}`); console.log(checks.at(-1)); };

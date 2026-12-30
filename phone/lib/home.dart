@@ -27,6 +27,7 @@ import 'threads_screen.dart';
 import 'activities_screen.dart';
 import 'due_screen.dart' show DueCard, DueScreen, daysUntil, dueWhen;
 import 'folded.dart';
+import 'checked.dart' show ChecksCard, ChecksScreen;
 import 'jobs_screen.dart';
 import 'look.dart';
 import 'manager_screen.dart';
@@ -287,7 +288,7 @@ class HomeScreen extends StatelessWidget {
                         ),
                       )),
                     ),
-                ].take(open ? back : FoldedSection.few),
+                ].take(open ? back : FoldedSection.first),
               ],
             );
       // Finished work to merge or install: one line, the rest is the Waiting page.
@@ -320,7 +321,7 @@ class HomeScreen extends StatelessWidget {
             ];
       final today = <Widget>[
             // Today: your own list for today (notes you marked), this morning's brief and its picks, then every thread.
-            if (store.threads.isNotEmpty || store.brief != null || todayNotes.isNotEmpty || (store.due?['items'] as List? ?? const []).isNotEmpty) ...[
+            if (store.threads.isNotEmpty || store.brief != null || todayNotes.isNotEmpty || (store.due?['items'] as List? ?? const []).isNotEmpty || (store.checks?['steps'] as List? ?? const []).isNotEmpty) ...[
               SizedBox(height: 24 * gaps),
               Row(children: [
                 Text('Today', style: theme.textTheme.titleLarge),
@@ -329,6 +330,7 @@ class HomeScreen extends StatelessWidget {
               ]),
               const SizedBox(height: 4),
               DueCard(store: store),
+              ChecksCard(store: store),
               if (todayNotes.isNotEmpty)
                 Card(
                   child: Padding(
@@ -338,7 +340,7 @@ class HomeScreen extends StatelessWidget {
                         Icon(priorityIcons['today'], size: 18, color: theme.colorScheme.primary),
                         const SizedBox(width: 8),
                         Expanded(child: Text('Your list for today', style: theme.textTheme.titleSmall)),
-                        TextButton(onPressed: () => onTab != null ? onTab!(1) : go(NotesScreen(store: store)), child: const Text('Priorities')),
+                        TextButton(onPressed: () => onTab != null ? onTab!(1) : go(NotesScreen(store: store, when: 'any', tab: 'lists')), child: const Text('Priorities')),
                       ]),
                       for (final (n, i) in todayNotes.take(5).indexed)
                         NoteTile(store: store, idea: i, showProject: true, number: n + 1, swipe: false, trailing: const SizedBox.shrink()),
@@ -620,6 +622,13 @@ class AppMenu extends StatelessWidget {
           badge: store.activities.values.where((a) => a['status'] == 'built').length,
         ),
         item(
+          Icons.verified_outlined,
+          'Checked by DevOS',
+          'What it closed as done, and your steps',
+          () => go(ChecksScreen(store: store)),
+          badge: (store.checks?['steps'] as List?)?.length ?? 0,
+        ),
+        item(
           Icons.account_tree_outlined,
           'Threads',
           "What you started, what's left, what you finished",
@@ -646,7 +655,7 @@ class AppMenu extends StatelessWidget {
         item(
           Icons.web,
           'Preview',
-          "Your Mac's web apps in the phone's browser",
+          "Your Mac's web apps, inside DevOS",
           () => go(PreviewScreen(store: store)),
         ),
         if (!onMac)

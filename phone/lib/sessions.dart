@@ -160,12 +160,27 @@ class SessionsSection extends StatelessWidget {
     ];
 
     // Newest first, whatever became of it.
-    final folders = store.liveSessions.map((l) => '${l['folder']}'.split('/').last).toSet();
+    final open = {for (final l in store.liveSessions) l['id']};
+    final closed = (store.recentSessions ?? const <Json>[]).where((s) => !open.contains(s['id'])).toList();
+    final folders = {for (final l in store.liveSessions) '${l['folder']}'.split('/').last, for (final s in closed) '${s['project']}'};
     final ended = <(String, Widget Function())>[
       for (final t in store.tasks.values)
         if (!jobOrder.contains(t['status']) && t['status'] != 'discarded') ('${t['updated_at'] ?? t['created_at']}', () => task(t)),
       for (final l in store.liveSessions)
         if (!liveActive(l)) ('${l['last_at']}', () => LiveRow(store: store, session: l)),
+      // Closed on the Mac: it stays here (asked 2026-12-24: "even finished, the session should be shown").
+      for (final s in closed)
+        (
+          '${s['last_at']}',
+          () => SessionRow(
+                leading: Icon(s['where'] == 'Editor' ? Icons.code : Icons.terminal, color: scheme.primary),
+                title: '${s['title'] ?? 'Claude Code session'}',
+                word: 'Closed',
+                color: scheme.onSurfaceVariant,
+                about: [ago(s['last_at'] as String?), projectLabel(s['project'])],
+                onTap: () => go(LiveSessionScreen(store: store, id: s['id'] as String, title: s['title'] as String?)),
+              )
+        ),
       for (final a in store.activities.values)
         if (a['chat_id'] != null && a['investigate'] != 'running' && a['investigate'] != 'queued')
           (
@@ -215,7 +230,7 @@ class SessionsSection extends StatelessWidget {
         );
     return FoldedSection(
       total: rows.length,
-      first: first,
+      limit: first,
       builder: (open) => [
         SizedBox(height: 16 * LookSizes.of(context).spacing),
         Semantics(

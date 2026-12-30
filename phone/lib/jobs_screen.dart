@@ -257,7 +257,7 @@ class JobsScreen extends StatelessWidget {
                   total: stopped.length,
                   builder: (open) => [
                     head('Stopped', count: stopped.length),
-                    for (final t in open ? stopped : stopped.take(FoldedSection.few))
+                    for (final t in open ? stopped : stopped.take(FoldedSection.first))
                       _Row(
                         icon: Icons.play_circle_outline,
                         title: '${t['prompt']}',

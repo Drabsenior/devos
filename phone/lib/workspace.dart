@@ -18,9 +18,11 @@ import 'live_screen.dart' show liveActive, liveStatus;
 import 'needs_card.dart';
 import 'next_step.dart' show nextStepLine, nextStepOf;
 import 'choices.dart' show askerTitle;
+import 'folded.dart';
 import 'look.dart';
 import 'note_screen.dart' show NoteScreen;
 import 'notices.dart' show openAsker;
+import 'preview_screen.dart';
 import 'prompts_screen.dart' show ago;
 import 'screens.dart' as screens show statusLabel;
 import 'screens.dart' show ApprovalCard, ChangesScreen, taskStatusIcon;
@@ -353,6 +355,11 @@ class WorkspaceState extends State<Workspace> {
         const Spacer(),
         IconButton(tooltip: 'New chat (⌘L)', icon: const Icon(Icons.add_comment_outlined, size: 20), onPressed: _project == null ? null : newChat),
         IconButton(
+          tooltip: _hasCode ? "Preview: this project's web app" : 'No folder for this project on the Mac',
+          icon: const Icon(Icons.web, size: 20),
+          onPressed: _hasCode ? () => _push(PreviewScreen(store: store, project: _project)) : null,
+        ),
+        IconButton(
           tooltip: _hasCode ? 'Terminal in this folder (⌃`)' : 'No folder for this project on the Mac',
           isSelected: _terminal,
           icon: const Icon(Icons.terminal, size: 20),
@@ -522,9 +529,17 @@ class WorkspaceState extends State<Workspace> {
                 final c = _centerContext;
                 if (c != null) showThread(c, store, t);
               }),
-            const _Sub('Due'),
-            if (due.isEmpty) const _Quiet('Nothing due.'),
-            for (final d in due.take(10)) _Line(Icons.alarm, d['title'] as String, _dueWord((d['days'] as num).toInt()), null, late: (d['days'] as num) < 0),
+            FoldedSection(
+              key: ValueKey('ws-due-$p'),
+              total: due.length,
+              limit: FoldedSection.firstDue,
+              builder: (open) => [
+                const _Sub('Due'),
+                if (due.isEmpty) const _Quiet('Nothing due.'),
+                for (final d in open ? due : due.take(FoldedSection.firstDue))
+                  _Line(Icons.alarm, d['title'] as String, _dueWord((d['days'] as num).toInt()), null, late: (d['days'] as num) < 0),
+              ],
+            ),
           ],
         ),
       if (p != null)
@@ -604,6 +619,7 @@ class _NewChatState extends State<_NewChat> {
   late final _text = widget.store.draftText('new-chat:${widget.project}');   // kept as you type
   late final _rec = MemoRecorder(widget.store);
   bool _busy = false, _recording = false, _hearing = false;
+  Json _pick = const {};   // the model and effort for this chat
 
   @override
   void dispose() {
@@ -652,8 +668,9 @@ class _NewChatState extends State<_NewChat> {
     final m = ScaffoldMessenger.of(context);
     try {
       // No Ask/Agent switch (asked 2026-12-23): Claude answers a question, and starts the build when told to build.
-      final Sent s = widget.store.chatSay(null, words, project: p);
-      _text.done(s);
+      final Sent s = widget.store.chatSay(null, words, project: p, pick: _pick);
+      _pick = const {};   // the next new chat starts from the default
+      _text.done();
       setState(() => _busy = true);
       final reply = await tellSent(context, widget.store, s);
       final note = (reply?['chat'] as Json?)?['idea_id'] as String?;
@@ -709,7 +726,7 @@ class _NewChatState extends State<_NewChat> {
             WaitingLines(store: widget.store, to: 'new-chat'),
             const SizedBox(height: 10),
             Row(children: [
-              ClaudeChip(store: widget.store, ask: true, project: p),
+              ClaudeChip(store: widget.store, chat: true, project: p, draft: _pick, onDraft: (x) => setState(() => _pick = x)),
               const SizedBox(width: 10),
               Text('⌘↵ to send · ⌘⇧D to talk', style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.outline)),
               const Spacer(),

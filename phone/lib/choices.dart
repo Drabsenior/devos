@@ -1,7 +1,8 @@
 // Buttons instead of typing an answer (asked 2026-12-23: "a button like deploy … instead of typing out everything … not
 // just here, across the platform"): the card of a push or deploy, with the whole command and its own button, and the
-// answers to the question a reply or a finished build ends with. Companion side: asks.ts and options.ts, ADR 0019. The
-// manager's Build and Merge (manager.ts, ADR 0034) use the same card, with what it builds or merges in plain words.
+// answers to the question a reply or a finished build ends with. Companion side: asks.ts and options.ts, ADR 0019;
+// buttons for each of several questions, ADR 0040. The manager's Build and Merge (manager.ts, ADR 0034) use the same
+// card, with what it builds or merges in plain words.
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -194,6 +195,54 @@ bool workDone(Store store, List<Json> msgs, Json reply) {
   return false;
 }
 
+/// The answers' questions, in order, each with the places of its answers in the list. One without a name when they came
+/// without their question (an older companion, a request with its question above).
+List<(String, List<int>)> optionQuestions(List<Json> options) {
+  final out = <(String, List<int>)>[];
+  for (final (i, o) in options.indexed) {
+    final q = '${o['question'] ?? ''}';
+    final at = out.indexWhere((x) => x.$1 == q);
+    at < 0 ? out.add((q, [i])) : out[at].$2.add(i);
+  }
+  return out;
+}
+
+/// What the picked answers say, in the order shown, whatever the order they were tapped in. With several questions, each
+/// answer stands under its question, and a question left open says so (ADR 0040).
+String pickedAnswers(List<Json> options, Set<int> picked) {
+  final questions = optionQuestions(options);
+  String of(List<int> at) => [for (final i in at) if (picked.contains(i)) '${options[i]['send'] ?? options[i]['label']}'].join('\n');
+  if (questions.length < 2) return of([for (final (_, at) in questions) ...at]);
+  return [for (final (q, at) in questions) '$q\n${at.any(picked.contains) ? of(at) : '(not answered yet)'}'].join('\n\n');
+}
+
+/// Answers to pick from: a tap picks or unpicks. With several questions, each has its own buttons under it.
+class AnswerChips extends StatelessWidget {
+  const AnswerChips({super.key, required this.options, required this.picked, required this.onPick});
+  final List<Json> options;
+  final Set<int> picked;
+  final void Function(int i, bool on)? onPick;   // null: locked
+
+  @override
+  Widget build(BuildContext context) {
+    final questions = optionQuestions(options);
+    return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+      for (final (n, (q, at)) in questions.indexed) ...[
+        if (questions.length > 1)
+          Padding(padding: EdgeInsets.only(top: n == 0 ? 0 : 10, bottom: 2), child: Text(q, style: Theme.of(context).textTheme.titleSmall)),
+        Wrap(spacing: 8, runSpacing: 4, children: [
+          for (final i in at)
+            FilterChip(   // all alike until picked: none is suggested by its looks
+              label: Text('${options[i]['label']}', softWrap: true),
+              selected: picked.contains(i),
+              onSelected: onPick == null ? null : (on) => onPick!(i, on),
+            ),
+        ]),
+      ],
+    ]);
+  }
+}
+
 String _sends(Json o) => '${o['send'] ?? o['label']}';
 
 /// What goes when you pick: one answer as it is; several, in the order shown, as one job to do in that order.
@@ -262,7 +311,7 @@ class _OptionButtonsState extends State<OptionButtons> with AutomaticKeepAliveCl
 
   Future<void> _send(Set<int> picked) async {
     if (_busy || picked.isEmpty || (picked.length == _sent.length && _sent.containsAll(picked))) return;
-    final text = pickedText(widget.options, picked), before = _sent;
+    final text = _many ? pickedAnswers(widget.options, picked) : pickedText(widget.options, picked), before = _sent;
     _busy = true;
     try {
       if (before.isNotEmpty && widget.workDone && !await confirmTakeBack(context, text)) return;
@@ -282,9 +331,12 @@ class _OptionButtonsState extends State<OptionButtons> with AutomaticKeepAliveCl
     }
   }
 
+  /// Several questions, each with its own answers (ADR 0040).
+  bool get _many => optionQuestions(widget.options).length > 1;
+
   void _toggle(int i) {
     setState(() {
-      final set = _several ??= {};
+      final set = _several ??= _many ? {..._sent} : {};
       set.contains(i) ? set.remove(i) : set.add(i);
       if (set.isEmpty) _several = null;
     });
@@ -299,6 +351,9 @@ class _OptionButtonsState extends State<OptionButtons> with AutomaticKeepAliveCl
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        if (_many)   // several questions: one tap can't answer them all, so they're picked and then sent
+          AnswerChips(options: widget.options, picked: shown, onPick: (i, _) => _toggle(i))
+        else
         Wrap(spacing: 8, runSpacing: 4, children: [
           for (final (i, o) in widget.options.indexed)
             GestureDetector(
@@ -312,8 +367,8 @@ class _OptionButtonsState extends State<OptionButtons> with AutomaticKeepAliveCl
             ),
         ]),
         const SizedBox(height: 4),
-        if (_several != null)
-          BusyButton(onPressed: () => _send(_several!), icon: Icons.send, label: const Text('Send'))
+        if (_several != null || _many)
+          BusyButton(onPressed: _several == null ? null : () => _send(_several!), icon: Icons.send, label: const Text('Send'))
         else
           Text(_sent.isEmpty ? 'Tap to send · hold to pick several' : 'Changed your mind? Tap another: the first one stops.',
               style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.outline)),

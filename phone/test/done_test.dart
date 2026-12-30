@@ -52,7 +52,7 @@ void main() {
   testWidgets('a built note is off the Notes page and in Done; bringing it back returns it, still built', (t) async {
     _phone(t);
     final s = _store();
-    await t.pumpWidget(MaterialApp(home: NotesScreen(store: s)));
+    await t.pumpWidget(MaterialApp(home: NotesScreen(store: s, when: 'any')));
     await t.pumpAndSettle();
     expect(find.text('Still to do'), findsOneWidget);
     expect(find.text('Already built'), findsNothing);
@@ -80,7 +80,7 @@ void main() {
     _phone(t);
     final s = _store();
     s.ideas['c'] = {..._note('c', 'Waiting for a merge', 'building', done: true), 'build': 'review'};
-    await t.pumpWidget(MaterialApp(home: NotesScreen(store: s)));
+    await t.pumpWidget(MaterialApp(home: NotesScreen(store: s, when: 'any')));
     await t.pumpAndSettle();
     expect(find.text('Waiting for a merge'), findsNothing);
     await t.tap(find.byTooltip('Done'));
@@ -99,7 +99,7 @@ void main() {
   testWidgets('a search still finds a note in Done, under its own heading', (t) async {
     _phone(t);
     final s = _store();
-    await t.pumpWidget(MaterialApp(home: NotesScreen(store: s)));
+    await t.pumpWidget(MaterialApp(home: NotesScreen(store: s, when: 'any')));
     await t.pumpAndSettle();
     await t.tap(find.byTooltip('View and filter'));
     await t.pumpAndSettle();

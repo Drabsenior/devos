@@ -174,6 +174,12 @@ export function endLongIdle(ms = 15 * 60_000) {
     if (Date.now() - since - asleepMsSince(since) >= ms) endIdleRun(id, 'what you put up next');
   }
 }
+/** The same, for a message that came by another way than the box (their picks from a tuning, tune.ts). */
+export function tellBuild(taskId: string, text: string) {
+  const t = getTask(taskId); if (!t) throw new Error('the build is gone');
+  if (t.status === 'discarded') throw new Error('this build was discarded');
+  return moreFor(t, chatOf(taskId), text);
+}
 
 /** A build that finishes with a message waiting gets it straight away; then what's up next, one by one. */
 export function startSessions() {

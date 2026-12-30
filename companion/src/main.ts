@@ -26,8 +26,10 @@ import { startPlans } from './plans.ts';
 import { startDue } from './due.ts';
 import { startDoneCheck } from './donecheck.ts';
 import { startWaiting } from './waiting.ts';
+import { startChecker } from './checker.ts';
 import { startLive } from './live.ts';
 import { startPreview, stopAllDev } from './preview.ts';
+import { startTune } from './tune.ts';
 import { killRun, restoreRun } from './phonerun.ts';
 
 markInterrupted();
@@ -53,10 +55,12 @@ startDoneCheck(); // before something is shown as due, looks for it in the main 
 startWaiting();   // finished work that still needs a step from you: builds to keep, DevOS's own apps to install (ADR 0029)
 startRefs();      // what each note refers to: files, memory notes, threads (refs.ts)
 startIngest();
+startChecker();   // looks in the code whether open items are already done (ADR 0027)
 startSessions();
 startManager();   // says in a project's manager chat when a build it started ends
 startLive();
 startPreview();
+startTune();      // the tuning pages, on the preview ports (ADR 0039)
 restoreRun();
 void canReachApi().then(ok => { setOnline(ok); publish(); });
 const tok = token();

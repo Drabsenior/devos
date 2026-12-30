@@ -5,11 +5,11 @@ import 'package:flutter_test/flutter_test.dart';
 
 Widget _row(String t) => Card(margin: const EdgeInsets.only(bottom: 8), child: ListTile(title: Text(t), subtitle: const Text('x')));
 
-Future<void> _show(WidgetTester tester, int rows, {int first = FoldedSection.few, double below = 600}) => tester.pumpWidget(MaterialApp(
+Future<void> _show(WidgetTester tester, int rows, {int first = FoldedSection.first, double below = 600}) => tester.pumpWidget(MaterialApp(
       home: Scaffold(
         body: ListView(children: [
           const SizedBox(height: 200, child: Text('tiles')),
-          FoldedSection(total: rows, first: first, builder: (open) => [const Text('Head'), for (var i = 1; i <= (open || rows < first ? rows : first); i++) _row('row $i')]),
+          FoldedSection(total: rows, limit: first, builder: (open) => [const Text('Head'), for (var i = 1; i <= (open || rows < first ? rows : first); i++) _row('row $i')]),
           SizedBox(height: below, child: const Text('Today')),
         ]),
       ),

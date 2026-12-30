@@ -333,6 +333,10 @@ type Choice = { /** Another pick for a thought that already went somewhere: the 
   based_on?: string;
   /** 'folder': Start runs Claude Code in the project's own checkout, as at the Mac (what the phone's "Your folder" picks). */
   where?: string;
+  /** The model and effort picked for the build it starts (claude.ts). */
+  pick?: { model?: string; effort?: string };
+  /** …and for the chat it starts. */
+  chat_pick?: { model?: string; effort?: string };
   urgency?: string; merge_into?: string };
 
 /** What the agent receives: the thought, and for a memo whose words were cleaned up, the exact words too. */
@@ -362,7 +366,7 @@ export function act(id: string, c: Choice, after = ''): InboxItem {
       ? appendToIdea(c.merge_into, item.text, c.urgency ?? guess)
       : createIdea({ project, text: item.text, title: s?.title, transcript, urgency: c.urgency ?? guess, inbox_id: id,
           by: { project: c.project ? 'you' : 'ai', urgency: c.urgency ? 'you' : 'ai' }, similar_to: s?.duplicate_of || null, kind: s?.kind ?? null });
-    if (c.action === 'chat') void import('./chat.ts').then(m => m.askNote(idea.id)).catch(e => console.error(`[inbox] chat: ${(e as Error).message}`));
+    if (c.action === 'chat') void import('./chat.ts').then(m => m.askNote(idea.id, false, c.chat_pick)).catch(e => console.error(`[inbox] chat: ${(e as Error).message}`));
     return update(id, { status: 'filed', idea_id: idea.id, ...record });
   }
   if (c.action === 'note') return update(id, { status: 'note', ...record });
@@ -375,12 +379,12 @@ export function act(id: string, c: Choice, after = ''): InboxItem {
   }
   if (c.action === 'new_project') {
     createProject(String(c.project ?? ''), s?.title ?? item.text.slice(0, 80), c.based_on);
-    const t = startTask(String(c.project), promptOf(item) + after + basedOnText(c.based_on), !!c.queue);
+    const t = startTask(String(c.project), promptOf(item) + after + basedOnText(c.based_on), !!c.queue, [], c.pick);
     return update(id, { status: 'sent', task_id: t.id, ...record });
   }
   const t = c.action === 'start' && c.where === 'folder'
-    ? startInFolder(String(c.project ?? ''), promptOf(item) + after)
-    : startTask(String(c.project ?? ''), promptOf(item) + after, c.action === 'queue');
+    ? startInFolder(String(c.project ?? ''), promptOf(item) + after, c.pick)
+    : startTask(String(c.project ?? ''), promptOf(item) + after, c.action === 'queue', [], c.pick);
   return update(id, { status: 'sent', task_id: t.id, ...record });
 }
 

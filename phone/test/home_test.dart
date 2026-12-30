@@ -150,7 +150,7 @@ void main() {
     for (final n in [_note('new', const Duration(seconds: 5)), _note('flagged', const Duration(days: 10), priority: 'today'), _note('guess', const Duration(days: 10, minutes: 1), urgency: 'today')]) {
       s.ideas[n['id'] as String] = n;
     }
-    await _open(t, NotesScreen(store: s), width: 360);
+    await _open(t, NotesScreen(store: s, when: 'any'), width: 360);
     expect(find.text('Today'), findsNWidgets(2));   // the day, and the flagged one's list
     expect(find.textContaining('Just now · '), findsOneWidget);
     expect(find.byIcon(Icons.flag), findsNWidgets(2));   // only the one put on a list; "urgent" was a guess

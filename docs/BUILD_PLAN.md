@@ -442,6 +442,16 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   folder without git can now be linked for reading; tasks still need git. The project's page has a git card
   (`GET /api/projects/<name>/git`). Also fixed: a branch name with a dot was cut short in the threads' git state.
   Tested: `git-test.ts` 28/28; 31/31 with `--claude`; `phone/test/git_card_test.dart`. Not run on the real phone yet.
+- **DevOS checks by itself whether something is done** (asked 2026-12-27: "it keeps showing tasks I already finished … just
+  check the code", ADR 0027). Open threads, notes, reminders and client activities are looked up in the code and git, in
+  the background, before they are listed as due, pushed or put in the brief. Done: closed, with the commit or file as
+  evidence and Undo. On a branch only: "Built, waiting for your review", apart from what's due. Partly: says what's left.
+  Code done but a step by hand left: only that is asked, and for a test, how they want to test it. A small model looks,
+  DevOS verifies the evidence, a stronger model must agree before anything closes; again only when the item or the
+  project changed; at most 60 looks and $2 (API prices) a day. New page "Checked by DevOS" (menu, and a card on Home). Chats, builds and the
+  brief no longer ask whether code is done. Tested: `checks-test.ts` 49/49, `ideas-test.ts` 28/28 (it makes its own `project-a` now), 4/4 with `--claude`; two of DevOS's own notes with the real
+  models, on a copy of the records;
+  `phone/test/checked_test.dart`. Not run on the real phone yet.
 - **Buttons instead of typed answers** (asked 2026-12-23, ADR 0019). A push, deploy or publish in a chat shows a card, as in
   builds: what it does, the whole command, Not now / Deploy. The same reply goes on after the tap. Questions Claude ends a
   chat reply or a build with come with 2 to 4 answer buttons. In Auto, "deploy it" uses the Mac's usual model. The guard
@@ -452,6 +462,26 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   notification. Under them, threads and notes due in the next two weeks. A reminder is stored as a note of kind
   `reminder` with no project, and is left out of the Notes page and of what chats, the sorter, plans and the brief read
   as notes (dates still show as due). Tested: `phone/test/reminders_test.dart`. Not run on the real phone yet.
+- **Embedded preview and tuning** (asked 2026-12-25: "configuring and picking things to see what I like and what I don't
+  like", "embedded"; ADR 0039). Web apps from Preview open inside DevOS, on the phone and in the Mac app (a new button in
+  its toolbar); "In browser" stays. Say "let me tune the driver page" in a chat or a build: a card appears, and opens the
+  real page with controls beside it (color knob, sliders, samples to like or skip, sections to drag). "Original" compares;
+  "Keep this" sends the exact values to Claude, which writes them into the code. Web apps only.
+  Also fixed: a dev server you started yourself now reaches its backend from the phone; a dev server just started could be
+  missing from the next scan.
+  Tested: `tune-test.ts` 34/34, and 4/4 with `--claude`; `preview-test.ts` 28/28; `phone/test/tune_test.dart`;
+  `tune-phone-test.ts` 12/12 on the real phone (Galaxy A16). In the Mac app: opening, live changes, "Keep this" and
+  Preview were checked by script. Not seen yet: the Mac app on screen or with a mouse (macOS lets the test take neither
+  screenshots of it nor send it clicks).
+- **DevOS's own sound for every notification** (asked 2026-12-26: "chime then voice", for everything, also with the app
+  open). Until now only a finished task had the chime, nothing had a voice, everything else used the phone's own sound,
+  and with the app open there was only a silent pop-up. Now each channel has the chime and then its words: "DevOS needs
+  you", "DevOS, task update", "DevOS" (`phone/tool/make_sounds.sh`: `say` and ffmpeg). With the app on screen Android
+  shows and plays nothing, so the app plays the channel's sound itself (`Sounds.kt`, `sounds.dart`), once per
+  notification, and not while a memo is recorded. Android never changes a channel's sound, so the channels are new ones;
+  the app tells the Mac which set it has, and an older app keeps getting the old ones. A batch that ends in the quiet
+  hours is now really silent (ADR 0023): it used "Updates", which has a sound.
+  Tested: `push-sound-test.ts` 9/9; `phone/test/sounds_test.dart`. Not heard on the real phone yet.
 - **"Needs you" says what it needs** (asked 2026-12-28: "it's already built, and I'm not seeing what it needs me for"). A
   note whose reminder went off was listed as a plain row, also when its build had ended. Now its card says which it is
   (a question, review and merge, a clash with newer work, nothing to merge, is it live, stopped), shows what Claude asked

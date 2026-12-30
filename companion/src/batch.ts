@@ -24,7 +24,7 @@ import { projectKnowledge } from './context.ts';
 import { estimate } from './estimate.ts';
 import { installing } from './apps.ts';
 import { bypassOn, linkedFolder, projectFolders, repoDir, whyNoTasks } from './folders.ts';
-import { GENERAL, REMINDER, getIdea, hasCode, ideaToTask, notePrompt } from './ideas.ts';
+import { GENERAL, REMINDER, alsoProjects, getIdea, hasCode, ideaToTask, notePrompt } from './ideas.ts';
 import { danger, proposeRules } from './memory.ts';
 import { answeredMessage, openNeeds } from './needs.ts';
 import type { Report } from './batchrules.ts';
@@ -93,7 +93,11 @@ function whyNot(i: NonNullable<ReturnType<typeof getIdea>>): string | null {
   if (i.project === GENERAL) return 'It belongs to no project yet: move it to one.';
   if (!hasCode(i.project)) return linkedFolder(i.project) ? whyNoTasks(i.project)
     : `${i.project} has no code folder on this Mac: link one on its page, or move the note to another project.`;
-  try { currentBranch(repoDir(i.project)!); } catch { return `${i.project}'s folder has no branch checked out, or no commit yet: fix that at the Mac first.`; }
+  // Merged across projects, it works in each of them.
+  for (const p of [i.project, ...alsoProjects(i)]) {
+    if (!hasCode(p)) return whyNoTasks(p);
+    try { currentBranch(repoDir(p)!); } catch { return `${p}'s folder has no branch checked out, or no commit yet: fix that at the Mac first.`; }
+  }
   return null;
 }
 
@@ -516,7 +520,7 @@ function end(b: Batch) {
   if (b.stopped) return;   // they were there, so the Mac stays on too
   const off = b.shutdown ? shutdownNext(false) : null;
   // Only counts go through Google (push.ts). Without a sound in the quiet hours.
-  void notify('DevOS', `Your batch has ended: ${countsText(notesOf(b.id).map(stateOf))}${off ? `. ${off}` : ''}`, { screen: 'batch' }, 'batch', night() ? 'quiet' : 'done').catch(() => 0);
+  void notify('DevOS', `Your batch has ended: ${countsText(notesOf(b.id).map(stateOf))}${off ? `. ${off}` : ''}`, { screen: 'batch' }, 'batch', night() ? 'silent' : 'done').catch(() => 0);
 }
 function night() {
   const h = new Date().getHours();

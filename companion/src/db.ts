@@ -64,8 +64,9 @@ for (const f of readdirSync(DATA)) if (f.startsWith('devos.sqlite')) chmodSync(`
 
 if (!new Set((db.prepare('pragma table_info(tasks)').all() as { name: string }[]).map(c => c.name)).has('env_noted')) db.exec('alter table tasks add column env_noted integer');   // the build has been told whether it has the .env
 { const c = new Set((db.prepare('pragma table_info(tasks)').all() as { name: string }[]).map(c => c.name));
-  // What the latest run used (asked 2026-12-18: show which Claude a build runs on): model id, effort, permission mode.
-  for (const k of ['run_model', 'run_effort', 'run_mode']) if (!c.has(k)) db.exec(`alter table tasks add column ${k} text`); }
+  // What the latest run used (asked 2026-12-18: show which Claude a build runs on): model id, effort, permission mode, and
+  // run_why: Auto's reason when Auto picked, null when it didn't.
+  for (const k of ['run_model', 'run_effort', 'run_mode', 'run_why']) if (!c.has(k)) db.exec(`alter table tasks add column ${k} text`); }
 // Waiting for room on the Mac (ADR 0020): status 'queued' plus what to start when there is room, why it waits, and since when.
 { const c = new Set((db.prepare('pragma table_info(tasks)').all() as { name: string }[]).map(c => c.name));
   for (const k of ['run_request', 'wait_reason', 'wait_since', 'next_message', 'up_next'])   // next_message, up_next: session.ts
@@ -74,8 +75,14 @@ export type Task = { id: string; project: string; prompt: string; status: string
   session_id: string | null; result: string | null; cost_usd: number | null; created_at: string; updated_at: string;
   base_branch: string | null; base_commit: string | null; merged_commit: string | null; resume_failures: number; allowed_rules: string | null;
   auto_run: number; auto_started_at: string | null; auto_when: 'leftover' | 'reset'; auto_added_at: string | null; folder: string | null; moved_to?: string | null; next_message?: string | null; up_next?: string | null; took_back?: string | null;
-  run_model?: string | null; run_effort?: string | null; run_mode?: string | null;
-  run_request?: string | null; wait_reason?: string | null; wait_since?: string | null };
+  run_model?: string | null; run_effort?: string | null; run_mode?: string | null; run_why?: string | null;
+  run_request?: string | null; wait_reason?: string | null; wait_since?: string | null; also?: string | null };
+// A build that spans several projects (notes merged across them): its own copy of each other project, on the same branch.
+if (!new Set((db.prepare('pragma table_info(tasks)').all() as { name: string }[]).map(c => c.name)).has('also')) db.exec('alter table tasks add column also text');
+export type Copy = { project: string; worktree: string | null; base_branch: string | null; base_commit: string | null };
+export const alsoOf = (t: { also?: string | null }): Copy[] => t.also ? JSON.parse(t.also) : [];
+/** Every copy a task works in, its own project's first. */
+export const copiesOf = (t: Task): Copy[] => [{ project: t.project, worktree: t.worktree, base_branch: t.base_branch, base_commit: t.base_commit }, ...alsoOf(t)];
 export type Approval = { id: string; task_id: string; tool: string; input: string; title: string; status: string;
   message: string | null; created_at: string; answered_at: string | null; suggested: string | null; reason: string | null;
   chat_id: string | null; action: string | null; note_id: string | null; point?: string | null };

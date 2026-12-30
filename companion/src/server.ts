@@ -37,15 +37,17 @@ import { clientId, once, receipt } from './receipts.ts';
 import { eventsSince, lastEventId, subscribe, taskEvents, emit } from './events.ts';
 import { phoneModel } from './phonemodel.ts';
 import { devServers, startable, startDev, stopDev, devLog, openPreview, PREVIEW_PORTS } from './preview.ts';
-import { claudeInfo, setClaudeChoice } from './claude.ts';
+import { listTunings, openTuning, tuningView, getTuning } from './tune.ts';
+import { claudeInfo, setClaudeChoice, setOwnPick } from './claude.ts';
 import { phoneLink, linkPhone, flutterProjects, phoneRun, runLog, startRun, reload, stopRun, setReloadOnSave, logForClaude } from './phonerun.ts';
 import { listIdeas, createIdea, updateIdea, ideaToTask, placeIdea, addIdeaProject, checkReminders, mergeIdea, addToIdea, deleteIdea, orderIdeas, GENERAL, REMINDER } from './ideas.ts';
 import { addToBatch, batchView, noteAction, setShutdown, startBatch, stopBatch } from './batch.ts';
-import { listPlans, scanPlans, mergePlan, dismissPlan, unmergePlan } from './plans.ts';
+import { listPlans, scanPlans, mergePlan, mergeNotes, dismissPlan, unmergePlan } from './plans.ts';
 import { dueView, answerDue } from './due.ts';
 import { checkSoon, notDone } from './donecheck.ts';
 import { keep, putOff, waitingView, refresh as lookAgain } from './waiting.ts';
 import { apk, have, install, reopenMac, report } from './apps.ts';
+import { answerCheck, checksView } from './checker.ts';
 import { openTerminal, listTerminals, closeTerminal, screenText, attachViewer } from './terminal.ts';
 import { readFileSync, createReadStream } from 'node:fs';
 
@@ -115,9 +117,18 @@ export function makeServer(token: string) {
       if (req.method === 'POST' && url.pathname === '/api/previews/stop') {
         try { return send(res, 200, stopDev(String((await body(req)).id ?? ''))); } catch (e) { return send(res, 422, { error: (e as Error).message }); }
       }
+      // Tuning (ADR 0039): what Claude offered them to pick by seeing or hearing it, and opening it on a preview port.
+      if (req.method === 'GET' && url.pathname === '/api/tunings') return send(res, 200, { tunings: listTunings() });
+      const tn = url.pathname.match(/^\/api\/tunings\/([0-9a-f]{8})(\/open)?$/);
+      if (tn && req.method === 'GET' && !tn[2]) { const t = getTuning(tn[1]); return t ? send(res, 200, { tuning: tuningView(t) }) : send(res, 404, { error: 'this tuning is gone' }); }
+      if (tn && req.method === 'POST' && tn[2]) {
+        const b = await body(req);
+        try { return send(res, 200, await openTuning(tn[1], { host: String(b.host ?? ''), dark: b.dark === true })); } catch (e) { return send(res, 422, { error: (e as Error).message }); }
+      }
       const pl = url.pathname.match(/^\/api\/previews\/([0-9a-f]{8})\/log$/);
       if (req.method === 'GET' && pl) return send(res, 200, { lines: devLog(pl[1]) });
       if (req.method === 'POST' && url.pathname === '/api/claude') { const b = await body(req);
+        if (b.scope !== undefined) return send(res, 200, setOwnPick(String(b.scope), b));   // for one chat or build
         return send(res, 200, setClaudeChoice(String(b.model ?? ''), String(b.effort ?? ''), b.kind === 'chat' ? 'chat' : 'agent')); }
       if (req.method === 'POST' && url.pathname === '/api/away') {
         const b = await body(req); setAway(b.on === true, b.on === true ? 'turned on from the phone' : 'turned off from the phone');
@@ -128,11 +139,11 @@ export function makeServer(token: string) {
         if (what !== 'sleep' && what !== 'shutdown') return send(res, 400, { error: 'what must be sleep or shutdown' });
         return send(res, 200, await powerAction(what));
       }
-      if (req.method === 'POST' && url.pathname === '/api/push-token') { addToken(String((await body(req)).token ?? '')); return send(res, 200, { ok: true, configured: pushConfigured() }); }
+      if (req.method === 'POST' && url.pathname === '/api/push-token') { const b = await body(req); addToken(String(b.token ?? ''), Number.isInteger(b.channels) && b.channels > 0 ? b.channels : 0); return send(res, 200, { ok: true, configured: pushConfigured() }); }
       if (req.method === 'POST' && url.pathname === '/api/push-test') {
         if (!pushConfigured()) return send(res, 400, { error: 'push is not set up on the Mac (no Firebase key)' });
         const b = await body(req); const tid = String(b.task_id ?? '');   // optional: a task the notification opens when tapped
-        const sound = (['quiet', 'loud', 'done'] as const).find(x => x === b.sound) ?? 'quiet';   // try each channel's sound
+        const sound = (['quiet', 'loud', 'done', 'silent'] as const).find(x => x === b.sound) ?? 'quiet';   // try each channel's sound
         return send(res, 200, { sent: await notify('DevOS', sound === 'done' ? 'Test: this is how a finished task sounds.' : 'Test notification: push works.',
           /^[0-9a-f]{8}$/.test(tid) ? { task_id: tid } : {}, 'test', sound) });
       }
@@ -198,7 +209,14 @@ export function makeServer(token: string) {
           return send(res, 404, { error: 'not found' });
         } catch (e) { return send(res, 422, { error: (e as Error).message }); }
       }
+      // What DevOS found out itself: closed because the code shows it done (undo), and the steps only they can do.
+      if (req.method === 'GET' && url.pathname === '/api/checks') return send(res, 200, checksView());
+      const ck = url.pathname.match(/^\/api\/checks\/(thread|note|activity)\/([^/]{4,90})$/);
+      if (ck && req.method === 'POST') { const b = await body(req); return send(res, 200, answerCheck(ck[1], decodeURIComponent(ck[2]), String(b.answer ?? ''), b.way)); }
       if (req.method === 'POST' && url.pathname === '/api/plans/scan') { await scanPlans(true); return send(res, 200, listPlans()); }
+      if (req.method === 'POST' && url.pathname === '/api/plans/merge') {   // notes they picked themselves
+        try { return send(res, 200, await mergeNotes((await body(req)).ids)); } catch (e) { return send(res, 422, { error: (e as Error).message }); }
+      }
       const plm = url.pathname.match(/^\/api\/plans\/([0-9a-f]{8})\/(merge|dismiss)$/);
       if (plm && req.method === 'POST') return send(res, 200, plm[2] === 'merge' ? await mergePlan(plm[1], (await body(req)).ids) : dismissPlan(plm[1]));
       // A note's conversation: talk (typed or spoken), or have Claude answer the note itself.
@@ -243,7 +261,7 @@ export function makeServer(token: string) {
         if (req.method === 'GET' && !cid) return send(res, 200, { chats: listChats() });
         if (req.method === 'GET' && cid && !op) return send(res, 200, chatView(cid));
         if (req.method === 'POST' && (op === 'say' || (!cid && !op))) {
-          const b = await body(req); learnFromMessage(String(b.text ?? '')); return send(res, 200, say(cid ?? null, String(b.text ?? ''), b.project ? String(b.project) : null, null, false, null, { late: b.late === true, of: b.of ? String(b.of) : undefined }));
+          const b = await body(req); learnFromMessage(String(b.text ?? '')); return send(res, 200, say(cid ?? null, String(b.text ?? ''), b.project ? String(b.project) : null, null, false, null, { pick: b.pick, late: b.late === true, of: b.of ? String(b.of) : undefined }));
         }
         if (req.method === 'POST' && op === 'voice') {   // talk instead of typing: the words become your message
           const r = await speechToText(await raw(req, MAX_AUDIO), String(url.searchParams.get('ext') ?? 'wav'));
@@ -438,8 +456,8 @@ export function makeServer(token: string) {
         const b = await body(req);
         // "Your folder": a session in the developer's own checkout, like the Mac; otherwise a build in its own copy.
         learnFromMessage(String(b.prompt ?? ''));   // spoken, then corrected before it started
-        if (b.where === 'folder' && b.queue !== true) return send(res, 201, { task: startInFolder(String(b.project ?? ''), String(b.prompt ?? '')) });
-        return send(res, 201, { task: startTask(String(b.project ?? ''), String(b.prompt ?? ''), b.queue === true) });
+        if (b.where === 'folder' && b.queue !== true) return send(res, 201, { task: startInFolder(String(b.project ?? ''), String(b.prompt ?? ''), b.pick) });
+        return send(res, 201, { task: startTask(String(b.project ?? ''), String(b.prompt ?? ''), b.queue === true, [], b.pick) });
       }
       if (url.pathname === '/api/leave-check') {
         if (req.method === 'GET') return send(res, 200, await leaveCheck());

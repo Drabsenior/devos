@@ -2,8 +2,8 @@
 // stand. Finished and dropped things are folded away.
 import 'package:flutter/material.dart';
 
-import 'ideas_screen.dart' show NoteTile, noteRank, projectLabel, statusLabels, general, swipeNote, inDone, onList, bringBackButton;
-import 'screens.dart' as s show TaskScreen, statusLabel, taskStatusIcon, newTask, ConnectionChip, DontAskSwitch, EnvSwitch;
+import 'ideas_screen.dart' show NoteTile, noteRank, projectLabel, projectsOf, statusLabels, general, swipeNote, inDone, onList, bringBackButton;
+import 'screens.dart' as s show TaskScreen, statusLabel, taskStatusIcon, taskWorksIn, newTask, ConnectionChip, DontAskSwitch, EnvSwitch;
 import 'activities_screen.dart';
 import 'git_card.dart';
 import 'look.dart';
@@ -30,8 +30,8 @@ class ProjectScreen extends StatelessWidget {
         listenable: store,
         builder: (context, _) {
           final theme = Theme.of(context);
-          final tasks = store.sortedTasks.where((t) => t['project'] == project).toList();
-          final notes = store.ideas.values.where((i) => i['project'] == project).toList()
+          final tasks = store.sortedTasks.where((t) => s.taskWorksIn(t, project)).toList();
+          final notes = store.ideas.values.where((i) => projectsOf(i).contains(project)).toList()
             ..sort((a, b) => noteRank(a).compareTo(noteRank(b)));
           final finished = tasks.where((t) => const {'merged', 'discarded'}.contains(t['status'])).toList();
           final hasCode = store.projects.contains(project);

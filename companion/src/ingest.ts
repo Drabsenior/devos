@@ -16,6 +16,7 @@ import { startTask, resume } from './agent.ts';
 import { setAutoRun } from './autorun.ts';
 import { notify } from './push.ts';
 import { cutcrm } from './sources/cutcrm.ts';
+import { standing } from './checks.ts';
 
 /** One piece of work as the other system has it. */
 export type Item = { externalId: string; title: string; description: string; type: string | null; contact: string | null;
@@ -65,7 +66,7 @@ const getRow = (id: string) => db.prepare('select * from activities where id = ?
 /** For the phone: the assessment parsed, the task's status alongside. */
 export function view(a: Activity) {
   const t = a.task_id ? getTask(a.task_id) : undefined;
-  return { ...a, assessment: a.assessment ? JSON.parse(a.assessment) : null, task_status: t?.status ?? null, source_name: getSource(a.source)?.name ?? a.source };
+  return { ...a, assessment: a.assessment ? JSON.parse(a.assessment) : null, task_status: t?.status ?? null, source_name: getSource(a.source)?.name ?? a.source, check: standing('activity', a) };
 }
 export const getActivity = (id: string) => { const a = getRow(id); return a ? view(a) : undefined; };
 export const listActivities = (project?: string) => (db.prepare(`select * from activities ${project ? 'where project = ?' : ''}
@@ -240,7 +241,7 @@ ${conversation(a) ? `The developer talked it through on their phone. The convers
 assessment above, including anything they added beyond the original request (they decide the scope; the latest word wins):\n\n${conversation(a)}\n\n` : ''}${extra ? `The developer's instruction for this build: ${extra}\n\n` : ''}Do this work in the codebase. Check the assessment against the code yourself before relying on it. Keep the change focused on this
 request. If something is unclear or a decision is the developer's (behaviour a client will see, data changes, anything risky), ask
 before doing it. Run the relevant checks or tests before you finish, and end with what you changed and how to verify it.`;
-  let t = startTask(a.project, prompt, background);
+  let t = startTask(a.project, prompt, background, [], `build:activity:${id}`);
   if (background) t = setAutoRun(t.id, true, 'leftover');
   return save(id, { task_id: t.id, status: 'building', background: background ? 1 : a.background });
 }

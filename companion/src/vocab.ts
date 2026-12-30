@@ -64,7 +64,7 @@ export function vocabulary(max = 250): string[] {
       order by last_at desc limit 400`).all() as { title: string; left_text: string; next_step: string }[]) { add(t.title, 2); add(t.left_text); add(t.next_step); }
   } catch {}
   try {
-    for (const i of db.prepare(`select title, text from ideas where status not in ('deployed', 'dropped') and ${TYPED} order by created_at desc limit 300`).all() as { title: string; text: string }[]) { add(i.title, 2); add(i.text); }
+    for (const i of db.prepare(`select title, text from ideas where status not in ('deployed', 'done', 'dropped') and ${TYPED} order by created_at desc limit 300`).all() as { title: string; text: string }[]) { add(i.title, 2); add(i.text); }
   } catch {}
   // Merge case variants (CloudWatch / cloudwatch): keep the spelling used most.
   const best = new Map<string, [string, number]>();

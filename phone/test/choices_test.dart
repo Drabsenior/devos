@@ -9,6 +9,7 @@ import 'package:devos_phone/choices.dart';
 import 'package:devos_phone/compose.dart' show MemoButton, MemoButtons;
 import 'package:devos_phone/inbox_screen.dart' show pickedThought;
 import 'package:devos_phone/kept.dart';
+import 'package:devos_phone/needs_card.dart';
 import 'package:devos_phone/note_screen.dart';
 import 'package:devos_phone/screens.dart';
 import 'package:devos_phone/session.dart';
@@ -50,6 +51,8 @@ class _Store extends Store {
     sent.add('$to: $text');
     return Sent(Kept(cid: newCid(), at: DateTime.now(), to: to, where: to, path: '/', text: text), Future.value(const Went(reply: {})));
   }
+  @override
+  Sent sayNeed(String id, String action, String note) => _say('$id $action', note);
 }
 
 bool _picked(WidgetTester tester, String label) => tester.widget<FilterChip>(find.widgetWithText(FilterChip, label)).selected;
@@ -328,6 +331,69 @@ void main() {
     await tester.tap(find.widgetWithText(BusyButton, 'Answer'));
     await tester.pump();
     expect(said, ['Build it, then Fix it (in this order, as one task)']);
+  });
+
+  const two = [
+    {'label': 'Top', 'send': 'Put it at the top', 'question': 'Where does the date go?'},
+    {'label': 'Bottom', 'send': 'Put it at the bottom', 'question': 'Where does the date go?'},
+    {'label': 'Yes', 'send': 'Yes, on old receipts too', 'question': 'Old receipts too?'},
+    {'label': 'No', 'send': 'Only on new ones', 'question': 'Old receipts too?'},
+  ];
+
+  testWidgets('a build that ends with two questions: buttons under each, one Send, each answer under its question', (tester) async {
+    final s = _Store()..tasks['t1'] = {'id': 't1', 'project': 'widget', 'status': 'done', 'prompt': 'Date on the receipt', 'created_at': '2026-12-26T19:00:00Z', 'branch': 'devos/t1'};
+    s.log['t1'] = [
+      {'id': 1, 'task_id': 't1', 'kind': 'result', 'at': '2026-12-26T19:01:00Z', 'data': {'ok': true, 'status': 'done', 'text': 'Done, with two things to decide.'}},
+    ];
+    await _open(tester, TaskScreen(store: s, taskId: 't1'));
+    expect(find.byType(OptionButtons), findsNothing);
+    // DevOS adds forgotten buttons a moment after the build ended.
+    s.log['t1']!.add({'id': 2, 'task_id': 't1', 'kind': 'options', 'at': '2026-12-26T19:01:04Z', 'data': {'options': two}});
+    s.notifyListeners();
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(tester.getTopLeft(find.text('Where does the date go?')).dy, lessThan(tester.getTopLeft(find.text('Top')).dy));
+    expect(tester.getTopLeft(find.text('Top')).dy, lessThan(tester.getTopLeft(find.text('Old receipts too?')).dy));
+    expect(find.text('Send'), findsOneWidget);
+    await _tap(tester, 'No');
+    await _tap(tester, 'Top');
+    await _tap(tester, 'Send');
+    expect(s.sent, ['build pick: Where does the date go?\nPut it at the top\n\nOld receipts too?\nOnly on new ones']);
+  });
+
+  test('a question left open is said to be open; a single question is not repeated', () {
+    expect(pickedAnswers(two, {1}), 'Where does the date go?\nPut it at the bottom\n\nOld receipts too?\n(not answered yet)');
+    expect(pickedAnswers(two.sublist(0, 2), {0}), 'Put it at the top');
+  });
+
+  testWidgets('a request for information with answers: pick and send; own words still work, together or alone', (tester) async {
+    Json need(List<Json> options) => {'id': 'n1', 'task_id': 't1', 'kind': 'info', 'status': 'open', 'title': 'Which test account?', 'steps': '', 'created_at': '2026-12-26T19:00:00Z', 'options': options};
+    final s = _Store();
+    await _open(tester, NeedCard(store: s, need: need(const [])));
+    expect(find.byType(FilterChip), findsNothing);
+    await tester.enterText(find.byType(TextField), 'the one with orders');
+    await _open(tester, NeedCard(store: s, need: need([{'label': 'Shop owner', 'send': 'Use the shop owner account'}, {'label': 'Customer', 'send': 'Use the customer account'}])));
+    expect(find.text('the one with orders'), findsOneWidget, reason: 'buttons that come a moment later keep what was typed');
+    await _tap(tester, 'Customer');
+    await _tap(tester, 'Send');
+    expect(s.sent, ['n1 answer: Use the customer account\nthe one with orders']);
+    await tester.pump(const Duration(seconds: 1));
+    // Saved on the phone to go to the Mac: the box and the picks are empty again, so nothing goes twice.
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, isEmpty);
+    expect(_picked(tester, 'Customer'), isFalse);
+    await _tap(tester, 'Shop owner');
+    await _tap(tester, 'Send');
+    expect(s.sent.last, 'n1 answer: Use the shop owner account');
+  });
+
+  testWidgets("what a build asked for shows in its conversation too", (tester) async {
+    final s = _chat()..tasks['t1'] = {'id': 't1', 'project': 'widget', 'status': 'waiting_you', 'prompt': 'x', 'created_at': '2026-12-26T19:00:00Z'};
+    s.log['t1'] = [];
+    s.needs['n1'] = {'id': 'n1', 'task_id': 't1', 'kind': 'info', 'status': 'open', 'title': 'Which test account?', 'steps': '', 'created_at': '2026-12-26T19:00:00Z', 'options': [{'label': 'Shop owner', 'send': 'Shop owner'}, {'label': 'Customer', 'send': 'Customer'}]};
+    s.needs['n2'] = {...s.needs['n1']!, 'id': 'n2', 'status': 'done', 'title': 'Answered before'};
+    await _open(tester, _timeline(s));
+    expect(find.widgetWithText(FilterChip, 'Customer'), findsOneWidget);
+    expect(find.text('Answered before'), findsNothing);
   });
 
   testWidgets("the note's page with a held deploy: the card shows and nothing overflows", (tester) async {

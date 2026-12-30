@@ -9,13 +9,13 @@ import 'ideas_screen.dart' show general, projectLabel;
 import 'inbox_screen.dart' show changePick;
 import 'kept.dart';
 import 'memo.dart' show dictate, kCutShort;
+import 'run_status.dart' show ClaudeChip;
 import 'screens.dart' show TaskScreen, WhereChoice;
 import 'note_screen.dart';
 import 'start_where.dart';
 import 'look.dart';
 import 'talking.dart';
 import 'phone_notes.dart' show closeSheet, sayKept, tellSent;
-import 'run_status.dart' show ClaudeChip;
 import 'store.dart';
 
 /// Where something you sent is now, in words (2026-12-29: "I click send, it disappears. Where did it go?").
@@ -128,6 +128,8 @@ class _ComposeState extends State<_Compose> {
   bool _shows = false;   // this box is on top, showing the mic or what it records
   /// The words just sent: saved on this phone (the box is empty again), on their way to the Mac.
   String? _sent;
+  Json _pick = const {};   // the model and effort for a task started from a held memo
+  Json _chatPick = const {};   // …and for a chat started from it
   /// Sent "on hold", typed (2026-12-29) or spoken: its words stay on screen with what DevOS thinks it is, until you pick.
   String? _held;
   bool _chose = false;   // a button on the held memo was used
@@ -407,11 +409,14 @@ class _ComposeState extends State<_Compose> {
     try {
       // Your corrections are what it becomes, whichever button.
       if (_edited && choice['action'] != 'dismiss' && _words!.text.trim().isNotEmpty) await _correct(route: false);
+      final send = const {'start', 'queue', 'new_project'}.contains(choice['action'])
+          ? {...choice, 'pick': _pick}
+          : choice['action'] == 'chat' ? {...choice, 'chat_pick': _chatPick} : choice;
       if (!mounted) {
-        await store.actOnThought(_held!, choice);   // closed meanwhile: what you picked still happens
+        await store.actOnThought(_held!, send);   // closed meanwhile: what you picked still happens
         return;
       }
-      if (!await actOrCopy(context, store, _held!, choice)) {
+      if (!await actOrCopy(context, store, _held!, send)) {
         _chose = false;   // still held here, to pick something else
         return;
       }
@@ -618,6 +623,8 @@ class _ComposeState extends State<_Compose> {
         if (words.isNotEmpty && decision == 'new_task' && !chatFirst) ...[
           const SizedBox(height: 12),
           WhereChoice(onChanged: () => setState(() {})),
+          const SizedBox(height: 4),
+          ClaudeChip(store: widget.store, draft: _pick, onDraft: (p) => setState(() => _pick = p)),
         ],
       ],
       if (_error != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_error!, style: TextStyle(color: theme.colorScheme.error))),
@@ -685,7 +692,10 @@ class _ComposeState extends State<_Compose> {
                       TextButton(onPressed: () => _stop(cancel: true), child: const Text('Cancel')),
                     ])
                   // A note can become a build or a chat, and each has its own pick.
-                  : Wrap(spacing: 8, runSpacing: 6, children: [ClaudeChip(store: widget.store), ClaudeChip(store: widget.store, ask: true)]),
+                  : Wrap(spacing: 8, runSpacing: 6, children: [
+                      ClaudeChip(store: widget.store, draft: _pick, onDraft: (p) => setState(() => _pick = p)),
+                      ClaudeChip(store: widget.store, chat: true, draft: _chatPick, onDraft: (p) => setState(() => _chatPick = p)),
+                    ]),
             ),
             IconButton(
               tooltip: rec ? 'Stop' : 'Record',

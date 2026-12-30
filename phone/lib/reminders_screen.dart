@@ -4,6 +4,7 @@
 import 'package:flutter/material.dart';
 
 import 'busy.dart';
+import 'checked.dart' show CheckCard, CheckLine, closedByCheck;
 import 'due_screen.dart';
 import 'ideas_screen.dart' show addedLabel, addedText;
 import 'inbox_screen.dart' show showError;
@@ -84,18 +85,23 @@ class _RemindersScreenState extends State<RemindersScreen> {
       leading: Checkbox(value: done, onChanged: (v) => _tick(r, v == true)),
       title: Text('${r['title']}', maxLines: 3, overflow: TextOverflow.ellipsis,
           style: done ? const TextStyle(decoration: TextDecoration.lineThrough) : null),
-      subtitle: Text(
-        [
-          // A done one no longer says when it's due or how often it comes back.
-          [
-            if (!done && due != null) '${dueDay(due)} · ${dueWhen(days!).toLowerCase()}',
-            if (!done) _often[r['urgency']] ?? '',
-            addedText(r['created_at'] as String?),
-          ].where((s) => s.isNotEmpty).join(' · '),
-          if (done && r['done_why'] != null) 'Found done in the code: ${r['done_why']}',
-        ].where((s) => s.isNotEmpty).join('\n'),
-        style: theme.textTheme.bodySmall?.copyWith(color: done || days == null ? null : dueColor(days)),
-      ),
+      subtitle: done && r['done_why'] == null && closedByCheck(r)
+          ? CheckLine(r)
+          : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(
+                [
+                  // A done one no longer says when it's due or how often it comes back.
+                  [
+                    if (!done && due != null) '${dueDay(due)} · ${dueWhen(days!).toLowerCase()}',
+                    if (!done) _often[r['urgency']] ?? '',
+                    addedText(r['created_at'] as String?),
+                  ].where((s) => s.isNotEmpty).join(' · '),
+                  if (done && r['done_why'] != null) 'Found done in the code: ${r['done_why']}',
+                ].where((s) => s.isNotEmpty).join('\n'),
+                style: theme.textTheme.bodySmall?.copyWith(color: done || days == null ? null : dueColor(days)),
+              ),
+              if (!done) CheckLine(r),
+            ]),
       onTap: () => _open(r),
     );
   }
@@ -106,7 +112,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
         builder: (context, _) {
           final store = widget.store, theme = Theme.of(context);
           final all = store.reminders.values.toList();
-          final open = all.where((r) => !const {'deployed', 'dropped'}.contains(r['status'])).toList()
+          final open = all.where((r) => !const {'deployed', 'done', 'dropped'}.contains(r['status'])).toList()
             // Dated first, soonest on top; then the rest, newest first.
             ..sort((a, b) {
               final x = a['due_at'] as String?, y = b['due_at'] as String?;
@@ -114,7 +120,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
               if (x != null || y != null) return x != null ? -1 : 1;
               return '${b['created_at']}'.compareTo('${a['created_at']}');
             });
-          final done = all.where((r) => r['status'] == 'deployed').toList();
+          final done = all.where((r) => const {'deployed', 'done'}.contains(r['status'])).toList();
           final found = done.where((r) => r['done_why'] != null).length;
           final foundInWork = (store.due?['checked'] as List? ?? const []).cast<Json>().where((i) => i['kind'] != 'reminder').length;
           final work = (store.due?['items'] as List? ?? const [])
@@ -226,6 +232,7 @@ class _ReminderSheetState extends State<_ReminderSheet> {
                   padding: const EdgeInsets.only(top: 6),
                   child: Text('Added ${addedLabel(r['created_at'] as String?)}', style: Theme.of(context).textTheme.bodySmall),
                 ),
+              CheckCard(store: store, kind: 'note', item: r),
               const SizedBox(height: 12),
               Wrap(spacing: 6, children: [
                 for (final e in _often.entries)

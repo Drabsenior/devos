@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'choices.dart';
 import 'inbox_screen.dart' show CaptureBar;
 import 'kept.dart' show Sent;
+import 'needs_card.dart';
 import 'look.dart';
 import 'note_screen.dart' show ChatBubble;
 import 'phone_notes.dart' show WaitingLines;
@@ -14,6 +15,7 @@ import 'run_status.dart';
 import 'screens.dart' show AnsweredLine, answeredAsk, TaskEntry, ApprovalCard, workingLine, withoutRepeat, DontAskSwitch, EnvSwitch, ChangesScreen, TaskScreen;
 import 'store.dart';
 import 'up_next.dart';
+import 'tune.dart';
 
 const _working = ['running', 'waiting_approval', 'queued', 'paused_offline'];
 
@@ -33,6 +35,7 @@ List<Widget> sessionTimeline(BuildContext context, Store store,
     for (final m in msgs) ('${m['at']}', 'msg', m),
     if (t != null) ('${t['created_at']}', 'start', t),
     for (final e in log) ('${e['at']}', 'ev', e),
+    for (final x in store.tuningsFor(chatId: chatId, taskId: taskId)) ('${x['created_at']}', 'tune', x),
   ]..sort((a, b) => a.$1.compareTo(b.$1));
 
   // Buttons under a reply: the newest reply's, and the ones you picked from while you can still pick another (ADR 0031).
@@ -43,7 +46,7 @@ List<Widget> sessionTimeline(BuildContext context, Store store,
         workDone: workDone(store, msgs, m),
         onSend: (t) => onSay!(t, of: m['id'] as String),
       );
-  final last = items.where((x) => x.$2 != 'start').lastOrNull;
+  final last = items.where((x) => x.$2 != 'start' && x.$2 != 'tune').lastOrNull;
   final fresh = onSay != null && last?.$2 == 'msg' && replyOptions(last!.$3).isNotEmpty ? last.$3 : null;
   final earlier = onSay == null ? null : pickedReply(msgs);
 
@@ -62,13 +65,16 @@ List<Widget> sessionTimeline(BuildContext context, Store store,
       out.add(ChatBubble(m: x, store: store, onKeep: onKeep));
       // With newer buttons at the end, the earlier ones stay under their own reply.
       if (fresh != null && x['id'] == earlier?['id'] && x['id'] != fresh['id']) out.add(buttons(x));
+    } else if (kind == 'tune') {
+      flush();
+      out.add(TuneCard(key: ValueKey('tune-${x['id']}'), store: store, tuning: x));
     } else if (kind == 'start') {
       flush();
       out.add(_YouToBuild(text: 'Build started', small: true));
     } else if (x['kind'] == 'resumed') {
       flush();
       final d = x['data'] as Json;
-      out.add(_YouToBuild(text: d['auto'] == true ? 'Resumed automatically' : '${d['message']}'.split('\n\n(What the developer discussed').first));
+      out.add(_YouToBuild(text: d['auto'] == true ? 'Resumed automatically' : yourWords('${d['message']}')));
     } else {
       block.add(x);
     }
@@ -77,11 +83,15 @@ List<Widget> sessionTimeline(BuildContext context, Store store,
   flush(last: true);
 
   // Waiting to be sent when the build finishes; and its questions, at the end where you're looking.
-  if (t?['next_message'] != null) out.add(_YouToBuild(text: '${t!['next_message']}', waiting: true));
+  if (t?['next_message'] != null) out.add(_YouToBuild(text: yourWords('${t!['next_message']}'), waiting: true));
   if (t != null) out.add(UpNext(store: store, task: t));
   if (taskId != null) {
     for (final ap in store.pending(taskId)) {
       out.add(Padding(padding: const EdgeInsets.only(top: 6), child: ApprovalCard(key: ValueKey('s-approval-${ap['id']}'), store: store, approval: ap)));
+    }
+    // What the build asked you for: answered here too, not only on its own page and Home.
+    for (final n in store.needsFor(taskId).where((n) => n['status'] == 'open')) {
+      out.add(NeedCard(key: ValueKey('s-need-${n['id']}'), store: store, need: n));
     }
   }
   for (final ap in store.pendingChat(chatId)) {
@@ -250,7 +260,7 @@ class _BuildBlockState extends State<_BuildBlock> {
                   child: Text(
                       [
                         'Build',
-                        if (model != null) '${modelLabel(model)}${widget.task?['run_effort'] != null ? ' ${widget.task!['run_effort']}' : ''}',
+                        if (model != null) '${widget.task?['run_why'] != null ? 'Auto: ' : ''}${modelLabel(model)}${widget.task?['run_effort'] != null ? ' ${widget.task!['run_effort']}' : ''}',
                         '$steps step${steps == 1 ? '' : 's'}',
                         status,
                       ].join(' · '),

@@ -21,6 +21,7 @@ import 'app_update.dart';
 import 'kept.dart';
 import 'talking.dart';
 import 'offline_stt.dart';
+import 'sounds.dart';
 
 class Pairing {
   Pairing(this.host, this.port, this.token);
@@ -70,6 +71,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   final Map<String, Json> approvals = {};
   /// What Claude asked you for while it works (needs.ts): open ones, and ones answered in the last day.
   final Map<String, Json> needs = {};
+  /// What Claude made ready for you to tune (tune.ts): a page of a web app and its controls, by id.
+  final Map<String, Json> tunings = {};
   final Map<String, List<Json>> log = {};
   List<String> projects = [];
   /// Projects with the one-line descriptions the router uses (ADR 0012 decision 4).
@@ -98,6 +101,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Json? threadsReading;                  // how many sessions the Mac has read for threads
   Json? waits;                           // finished work that needs a step from you: builds to keep, DevOS's apps to install (waiting.dart)
   Json? due;                             // due and overdue across threads, notes and CRM activities (items, counts)
+  Json? checks;                          // what DevOS found out itself: closed as done, your steps, waiting for review (checked.dart)
   Timer? _dueTimer;
   List<Json> planMerges = const [];      // notes DevOS thinks are one plan, waiting for you to merge them or keep them apart
   bool plansScanning = false;
@@ -121,7 +125,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     final t = _pushToken;
     if (t == null || pairing == null || !live) return;
     try {
-      await _post('/api/push-token', {'token': t});
+      await _post('/api/push-token', {'token': t, 'channels': kSoundChannels});
     } catch (_) {}
   }
 
@@ -398,6 +402,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     // Which Claude Code sessions are open is only sent when it changes: a change while the app slept may be missed.
     if (state == AppLifecycleState.resumed && _open && pairing != null) {
       refreshLive().catchError((_) {});
+      refreshSessions().catchError((_) {});
       refreshTasks().catchError((_) {});
     }
   }
@@ -433,7 +438,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _hydrate() async {
     await Future.wait([
       refreshNotices(), refreshUsage(), _surely(refreshIdeas), _surely(refreshInbox), refreshAutorun(), refreshPrompts(), refreshChats(),
-      refreshThreads(), refreshPlans(), refreshDue(), refreshLive(), refreshTasks(), refreshActivities(), refreshMac(), refreshClaude(), refreshFlutterProjects(), refreshBatch(),
+      refreshThreads(), refreshPlans(), refreshDue(), refreshChecks(), refreshLive(), refreshSessions(), refreshTasks(), refreshActivities(), refreshMac(), refreshClaude(), refreshFlutterProjects(), refreshBatch(),
       _reportBuild().then((_) => refreshWaits()),
     ].map((f) => f.catchError((_) {})));
     synced = true;
@@ -474,6 +479,12 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   /// as builds).
   Future<void> setClaude({required String model, required String effort, String kind = 'agent'}) async {
     claude = await _post('/api/claude', {'model': model, 'effort': effort, 'kind': kind});
+    notifyListeners();
+  }
+
+  /// Pick the model and effort for one chat or build only (`scope`: claude.ts); both '' goes back to the default.
+  Future<void> pickClaude(String scope, {required String model, required String effort}) async {
+    claude = await _post('/api/claude', {'scope': scope, 'model': model, 'effort': effort});
     notifyListeners();
   }
 
@@ -539,6 +550,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       if (m != null && m['status'] == 'writing') {
         m['text'] = d['text'];
         m['doing'] = d['doing'];   // "Reading src/fees.js" while it looks in the code
+        if (d['engine'] != null) m['engine'] = d['engine'];   // the model writing it, on the chat's button
       }
       return;
     }
@@ -605,8 +617,12 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
         _dueSoon();
       case 'due':
         _dueSoon();
+      case 'checks':
+        _checksSoon();
       case 'projects':
         refreshProjects();
+      case 'claude':   // a model or effort picked, here or in the other app
+        claude = data as Json;
       case 'threads':
         refreshThreads().catchError((_) {});
         _dueSoon();
@@ -630,7 +646,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       case 'notices_cleared':
         notices = [];
       case 'live':
-        liveSessions = List<Json>.from(((data as Json)['sessions'] ?? const []) as List);
+        _setLive(List<Json>.from(((data as Json)['sessions'] ?? const []) as List));
       case 'inbox':
         final item = data as Json;
         if (item['status'] == 'dismissed') {
@@ -643,6 +659,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
         if (taskId != null) log.putIfAbsent(taskId, () => []).add(e);
       case 'need':
         needs[(data as Json)['id'] as String] = data;
+      case 'tuning':
+        tunings[(data as Json)['id'] as String] = data;
       default:
         if (taskId != null) log.putIfAbsent(taskId, () => []).add(e);
     }
@@ -723,8 +741,9 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Start a task (the reply has it). `queue`: wait for "before you leave".
   /// `inFolder`: a Claude Code session in your own checkout, as at the Mac; otherwise a build in its own copy.
-  Sent startTask(String project, String prompt, {bool queue = false, bool inFolder = false}) =>
-      _keep('new-task', '/api/tasks', {'project': project, 'prompt': prompt, 'queue': queue, if (inFolder && !queue) 'where': 'folder'}, text: prompt, where: 'New task in $project');
+  /// `pick`: the model and effort for just this one.
+  Sent startTask(String project, String prompt, {bool queue = false, bool inFolder = false, Json? pick}) =>
+      _keep('new-task', '/api/tasks', {'project': project, 'prompt': prompt, 'queue': queue, if (inFolder && !queue) 'where': 'folder', 'pick': ?pick}, text: prompt, where: 'New task in $project');
 
   Future<Json> changes(String taskId) async {
     final r = await http.get(Uri.parse('${pairing!.base}/api/tasks/$taskId/changes'), headers: _headers).timeout(const Duration(seconds: 30));
@@ -926,7 +945,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> runReloadOnSave(bool on) async => _post('/api/phone-run/settings', {'reload_on_save': on});
   Sent askAboutRun(String text) => _keep('run', '/api/phone-run/ask', {'text': text}, text: text.isEmpty ? 'Look at the log' : text);
 
-  // ---- Preview (2026-12-18): web apps running on the Mac, opened in the phone's browser as on localhost. ----
+  // ---- Preview (2026-12-18): web apps running on the Mac, opened inside DevOS (or the browser) as on localhost. ----
   Future<Json> previews({bool projects = false}) async {
     final r = await http.get(Uri.parse('${pairing!.base}/api/previews${projects ? '?projects=1' : ''}'), headers: _headers).timeout(const Duration(seconds: 20));
     final j = jsonDecode(r.body) as Json;
@@ -944,7 +963,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     return List<String>.from((jsonDecode(r.body) as Json)['lines'] as List);
   }
 
-  /// The address to open in the browser: a preview port on the Mac and a one-time link that logs the browser in.
+  /// The address to open: a preview port on the Mac and a one-time link that logs this view, or the browser, in.
   Future<Uri> previewUrl(int port) async {
     final j = await _post('/api/previews/open', {'port': port});
     return Uri.parse('http://${pairing!.host}:${j['slot']}${j['path']}');
@@ -1253,15 +1272,18 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   // ---- Several notes built as one batch (ADR 0023) ----
   Json? batch;                          // the one being prepared or running, else the last one
   List<Json> batchEarlier = const [];   // earlier ones: {id, started_at, ended_at, counts}
-  /// Notes being picked for a batch on the Notes page; null: not picking.
+  /// Notes being picked on the Notes page, for a batch or ([pickingToMerge]) to merge into one; null: not picking.
   Set<String>? picking;
+  bool pickingToMerge = false;
   /// What was picked or written for a batch's questions and not sent yet ({picked, text}, by note and question): kept on this
   /// phone, also when the app is closed.
   final Map<String, Json> batchDrafts = {};
   String _draftKey(String noteId, String question) => '${batch?['id']}/$noteId/$question';
 
-  void setPicking(Set<String>? ids) {
+  /// [merge] left out: the picking stays what it was.
+  void setPicking(Set<String>? ids, {bool? merge}) {
     picking = ids;
+    pickingToMerge = ids != null && (merge ?? pickingToMerge);
     notifyListeners();
   }
 
@@ -1448,6 +1470,27 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  Timer? _checksTimer;
+  void _checksSoon() {
+    _checksTimer?.cancel();
+    _checksTimer = Timer(const Duration(milliseconds: 800), () => refreshChecks().catchError((_) {}));
+  }
+
+  Future<void> refreshChecks() async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/checks'), headers: _headers).timeout(const Duration(seconds: 15));
+    if (r.statusCode != 200) return;
+    checks = jsonDecode(r.body) as Json;
+    notifyListeners();
+  }
+
+  /// 'undo' (put back what DevOS closed), 'yes' / 'no' (a step only you can do), 'way' with [way] (how to test it), or
+  /// 'again' (look again). [kind]: thread, note or activity.
+  Future<void> checkAct(String kind, String id, String answer, {int? way}) async {
+    checks = await _post('/api/checks/$kind/${Uri.encodeComponent(id)}', {'answer': answer, 'way': ?way});
+    notifyListeners();
+    await (kind == 'thread' ? refreshThreads() : kind == 'note' ? refreshIdeas() : refreshActivities()).catchError((_) {});
+  }
+
   Future<void> refreshDue() async {
     final r = await http.get(Uri.parse('${pairing!.base}/api/due'), headers: _headers).timeout(const Duration(seconds: 15));
     if (r.statusCode != 200) return;
@@ -1516,6 +1559,15 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     return _upsertIdea(j);
   }
 
+  /// Merge notes you picked yourself, from any projects, into one (Claude writes it). Returns the new note.
+  Future<Json> mergeNotes(List<String> ids) async {
+    final j = await _postLong('/api/plans/merge', {'ids': ids}, 150);
+    for (final n in ids) {
+      ideas.remove(n);
+    }
+    return _upsertIdea(j);
+  }
+
   Future<void> dismissPlan(String id) async {
     planMerges = [for (final m in planMerges) if (m['id'] != id) m];
     notifyListeners();
@@ -1551,6 +1603,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       approvals[a['id'] as String] = a;
     }
     refreshNeeds().catchError((_) {});
+    refreshTunings().catchError((_) {});
     stuck.removeWhere((id, _) => tasks[id]?['status'] != 'running' && tasks[id]?['status'] != 'waiting_approval');
     // The live runs as the Mac has them: possibly stuck, stopping, or waiting on background commands.
     final runs = (j['runs'] as Json?) ?? const {};
@@ -1648,8 +1701,16 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> refreshLive() async {
     final r = await http.get(Uri.parse('${pairing!.base}/api/live'), headers: _headers).timeout(const Duration(seconds: 15));
     if (r.statusCode != 200) throw Exception('live: HTTP ${r.statusCode}');
-    liveSessions = List<Json>.from((jsonDecode(r.body) as Json)['sessions'] as List);
+    _setLive(List<Json>.from((jsonDecode(r.body) as Json)['sessions'] as List));
     notifyListeners();
+  }
+
+  /// The sessions open on the Mac. When one opens or closes, the list of all sessions is read again: a closed one stays
+  /// on Home, under Recent.
+  void _setLive(List<Json> open) {
+    final before = {for (final s in liveSessions) s['id']}, after = {for (final s in open) s['id']};
+    liveSessions = open;
+    if (synced && (before.length != after.length || !before.containsAll(after))) refreshSessions().catchError((_) {});
   }
 
   /// Continue one of your Claude Code sessions from the phone: it runs as a task in that session's folder (the reply has it).
@@ -1699,6 +1760,32 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       ..clear()
       ..addEntries(((jsonDecode(r.body) as Json)['needs'] as List).cast<Json>().map((n) => MapEntry(n['id'] as String, n)));
     notifyListeners();
+  }
+
+  Future<void> refreshTunings() async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/tunings'), headers: _headers).timeout(const Duration(seconds: 15));
+    if (r.statusCode != 200) return;
+    tunings
+      ..clear()
+      ..addEntries(((jsonDecode(r.body) as Json)['tunings'] as List).cast<Json>().map((t) => MapEntry(t['id'] as String, t)));
+    notifyListeners();
+  }
+
+  /// The ones offered in this chat, or by this build.
+  List<Json> tuningsFor({String? chatId, String? taskId}) => tunings.values
+      .where((t) => (chatId != null && t['chat_id'] == chatId) || (taskId != null && t['task_id'] == taskId)).toList()
+    ..sort((a, b) => (a['created_at'] as String).compareTo(b['created_at'] as String));
+
+  /// Where to open one: a preview port on the Mac and a one-time link. Its web app is started first when it isn't
+  /// running; [waiting] hears what's being started.
+  Future<Uri> tuningUrl(String id, {required bool dark, void Function(String command)? waiting}) async {
+    for (final until = DateTime.now().add(const Duration(minutes: 2)); DateTime.now().isBefore(until);) {
+      final j = await _post('/api/tunings/$id/open', {'host': pairing!.host, 'dark': dark});
+      if (j['path'] != null) return Uri.parse('http://${pairing!.host}:${j['slot']}${j['path']}');
+      waiting?.call('${j['starting'] ?? ''}');
+      await Future<void>.delayed(const Duration(milliseconds: 1500));
+    }
+    throw Exception('the web app is still starting on your Mac. Try again in a moment.');
   }
 
   List<Json> needsFor(String taskId) =>
@@ -1858,10 +1945,11 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  /// Send a message (a new chat when `id` is null; the reply has it); Claude's answer streams in.
-  Sent chatSay(String? id, String text, {String? project, String? audio, String? of}) {
+  /// Send a message (a new chat when `id` is null; the reply has it); Claude's answer streams in. `pick`: the model and
+  /// effort for a new chat. `of`: it was picked from the buttons under that reply.
+  Sent chatSay(String? id, String text, {String? project, String? audio, String? of, Json? pick}) {
     _dropPick('chat:$id', 'of', of);
-    return _keep(id == null ? 'new-chat' : 'chat:$id', id == null ? '/api/chats' : '/api/chats/$id/say', {'text': text, 'project': ?project, 'of': ?of}, text: text, audio: audio,
+    return _keep(id == null ? 'new-chat' : 'chat:$id', id == null ? '/api/chats' : '/api/chats/$id/say', {'text': text, 'project': ?project, 'of': ?of, 'pick': ?pick}, text: text, audio: audio,
         where: id == null && project != null ? whereOf('new-chat:$project') : null);
   }
 

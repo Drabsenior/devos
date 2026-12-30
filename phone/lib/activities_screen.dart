@@ -8,14 +8,17 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import 'clock.dart';
 import 'busy.dart';
+import 'folded.dart';
 import 'due_screen.dart' show DoneWhy;
 import 'kept.dart' show Sent;
 import 'look.dart';
+import 'run_status.dart' show ClaudeChips;
 import 'session.dart';
 import 'note_screen.dart' show replyStyle;
 import 'screens.dart' show ConnectionChip, HomeButton, ChangesScreen;
 import 'notices.dart' show ShowsTask, askingTask, askingChat;
 import 'store.dart';
+import 'checked.dart' show CheckCard, CheckLine;
 import 'windows.dart' show OwnWindowButton;
 import 'scroll_down.dart';
 
@@ -282,17 +285,27 @@ class _ActivitiesScreenState extends State<ActivitiesScreen> {
                         child: Text(Theme.of(context).platform == TargetPlatform.macOS ? 'Right-click to select several.' : 'Long-press to select several.',
                             style: theme.textTheme.bodySmall),
                       ),
-                    for (final a in list)
-                      _ActivityTile(
-                        store: store,
-                        a: a,
-                        showProject: widget.project == null,
-                        picked: _picked.contains(a['id']),
-                        onTap: selecting
-                            ? () => setState(() => _picked.contains(a['id']) ? _picked.remove(a['id']) : _picked.add(a['id'] as String))
-                            : () => Navigator.push(context, MaterialPageRoute(builder: (_) => ActivityScreen(store: store, id: a['id'] as String))),
-                        onLongPress: () => setState(() => _picked.add(a['id'] as String)),
-                      ),
+                    // The first few; the rest behind Show more. All of them while selecting, so "Select all" hides nothing.
+                    FoldedSection(
+                      key: ValueKey('activities-$_show'),
+                      total: list.length,
+                      limit: FoldedSection.firstDue,
+                      all: selecting,
+                      builder: (open) => [
+                        for (final a in open ? list : list.take(FoldedSection.firstDue))
+                          _ActivityTile(
+                            key: ValueKey(a['id']),
+                            store: store,
+                            a: a,
+                            showProject: widget.project == null,
+                            picked: _picked.contains(a['id']),
+                            onTap: selecting
+                                ? () => setState(() => _picked.contains(a['id']) ? _picked.remove(a['id']) : _picked.add(a['id'] as String))
+                                : () => Navigator.push(context, MaterialPageRoute(builder: (_) => ActivityScreen(store: store, id: a['id'] as String))),
+                            onLongPress: () => setState(() => _picked.add(a['id'] as String)),
+                          ),
+                      ],
+                    ),
                   ]),
                 ),
               ),
@@ -353,7 +366,7 @@ class _SourceLine extends StatelessWidget {
 }
 
 class _ActivityTile extends StatelessWidget {
-  const _ActivityTile({required this.store, required this.a, required this.picked, required this.onTap, required this.onLongPress, this.showProject = false});
+  const _ActivityTile({super.key, required this.store, required this.a, required this.picked, required this.onTap, required this.onLongPress, this.showProject = false});
   final Store store;
   final Json a;
   final bool showProject;
@@ -395,6 +408,7 @@ class _ActivityTile extends StatelessWidget {
                         style: theme.textTheme.bodySmall?.copyWith(color: a['investigate'] == 'failed' ? theme.colorScheme.error : null),
                         maxLines: 2, overflow: TextOverflow.ellipsis),
                   ),
+                CheckLine(a),
                 const SizedBox(height: 4),
                 Wrap(spacing: 6, runSpacing: 2, crossAxisAlignment: WrapCrossAlignment.center, children: [
                   if (a['status'] == 'assessing' || a['investigate'] == 'running' || (a['status'] == 'building' && a['task_status'] == 'running'))
@@ -602,6 +616,7 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
                   ]),
                   if (a['status'] == 'done' && a['done_why'] != null)
                     DoneWhy(store: widget.store, source: 'activity', id: a['id'] as String, why: a['done_why'] as String),
+                  if (ts != 'done') CheckCard(store: store, kind: 'activity', item: a),
                   if (ts == 'done' || ts == 'merged')
                     Card(
                       margin: spaced(context, const EdgeInsets.only(top: 8)),
@@ -664,6 +679,13 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
                     ),
                   ...sessionTimeline(context, store, chatId: cid, taskId: taskId, onSay: (t, {of}) async => _ask(t, of: of)),
                 ]),
+              ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+                  child: ClaudeChips(store: store, owner: 'activity:${widget.id}', chatId: cid, taskId: taskId),
+                ),
               ),
               SessionComposer(
                 store: store,

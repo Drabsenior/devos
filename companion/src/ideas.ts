@@ -9,11 +9,13 @@ import { randomBytes } from 'node:crypto';
 import { db, now, getTask } from './db.ts';
 import { emit, subscribe } from './events.ts';
 import { listProjects, startTask } from './agent.ts';
+import { dropPicks } from './claude.ts';
 import { setAutoRun } from './autorun.ts';
 import { notify } from './push.ts';
-import { linkedFolder } from './folders.ts';
+import { linkedFolder, repoDir, whyNoTasks } from './folders.ts';
 import { SURE, basedOnText, createProject } from './newproject.ts';
 import { nextStep, startNextSteps } from './nextstep.ts';
+import { keyOf, settle, standing } from './checks.ts';
 
 db.exec(`
   create table if not exists projects (name text primary key, description text not null, updated_at text not null);
@@ -36,6 +38,8 @@ if (!icols.has('based_on')) db.exec('alter table ideas add column based_on text'
 if (!icols.has('priority_rank')) db.exec('alter table ideas add column priority_rank real');
 // Due dates, as on threads (due.ts): found in the note (due_by 'ai', unconfirmed until due_ok = 'yes') or set by the
 // developer ('you'). due_seen: looked for one; cleared when the note's words change, so it's looked at again.
+// done_from: where a note stood when it was marked done, for Undo.
+if (!icols.has('done_from')) db.exec('alter table ideas add column done_from text');
 for (const c of ['due_at', 'due_text', 'due_by', 'due_ok', 'due_set_at', 'due_seen']) if (!icols.has(c)) db.exec(`alter table ideas add column ${c} text`);
 // Why DevOS marked it done, when it found it in the code (donecheck.ts); cleared when its status changes.
 if (!icols.has('done_why')) db.exec('alter table ideas add column done_why text');
@@ -76,7 +80,8 @@ export function addIdeaProject(name: string, description = ''): string {
 // ---- Ideas ----
 
 export const URGENCY = ['today', 'week', 'month', 'someday'] as const;
-export const STATUS = ['idea', 'building', 'built', 'deployed', 'dropped'] as const;
+/** done: finished with, by the Done button (cleanup.ts), whatever it was: a build tested and merged, or a thing that's over. */
+export const STATUS = ['idea', 'building', 'built', 'deployed', 'done', 'dropped'] as const;
 type Urgency = typeof URGENCY[number]; type Status = typeof STATUS[number];
 const OPEN: string[] = ['idea', 'building', 'built'];
 /** The Done list (asked 2026-12-29: built notes "gone" from the list, but still there to see or bring back). A note goes
@@ -84,7 +89,7 @@ const OPEN: string[] = ['idea', 'building', 'built'];
  *  "Not merged"), or is marked deployed; it stays off the notes lists and stops reminding. back_at: the developer brought
  *  it back (it keeps its mark), until its status next changes or its build runs again. */
 type Stands = { status: string; task_id?: string | null };
-const isBuilt = (i: Stands) => i.status === 'built' || i.status === 'deployed' || buildState({ status: i.status as Status, task_id: i.task_id ?? null }) === 'review';
+const isBuilt = (i: Stands) => i.status === 'built' || i.status === 'deployed' || i.status === 'done' || buildState({ status: i.status as Status, task_id: i.task_id ?? null }) === 'review';
 export const inDone = (i: Stands & { kind?: string | null; back_at?: string | null }) => i.kind !== REMINDER && !i.back_at && isBuilt(i);
 /** For queries that already take only open statuses: leaves out the notes in Done. */
 export const NOT_IN_DONE = `not (back_at is null and (status = 'built' or (status = 'building'
@@ -98,7 +103,7 @@ export type Idea = { id: string; project: string; title: string; text: string; t
   remind_by: 'you' | null;      // 'you': the next reminder is a date and time the developer picked
   priority: Priority | null; priority_rank: number | null; priority_at: string | null; merged_into: string | null;
   due_at: string | null; due_text: string | null; due_by: string | null; due_ok: string | null; due_set_at: string | null; due_seen: string | null;
-  refs?: string | null; refs_at?: string | null; done_why?: string | null; back_at?: string | null };
+  refs?: string | null; refs_at?: string | null; done_why?: string | null; back_at?: string | null; done_from?: string | null };
 
 // How soon an idea comes back, by urgency: the first reminder, then every so often until it's deployed or dropped.
 const H = 3_600_000, D = 24 * H;
@@ -130,15 +135,24 @@ export function buildState(i: Pick<Idea, 'status' | 'task_id'>): 'running' | 're
   return null;
 }
 
+/** The notes a merged note was written from, however deep (a merged note can be merged again). */
+export function partsOf(id: string): Idea[] {
+  return (db.prepare('select * from ideas where merged_into = ? order by created_at').all(id) as Idea[]).flatMap(p => [p, ...partsOf(p.id)]);
+}
+/** The other projects with code whose notes were merged into this one: its build works in each of them too. */
+export const alsoProjects = (i: Pick<Idea, 'id' | 'project'>) => [...new Set(partsOf(i.id).map(p => p.project))]
+  .filter(p => p !== i.project && p !== GENERAL && (hasCode(p) || !!linkedFolder(p)));
+
 export function view(i: Idea) {
   const replies = i.chat_id ? (db.prepare("select count(*) n from chat_messages where chat_id = ? and role = 'claude'").get(i.chat_id) as { n: number } | undefined)?.n ?? 0 : 0;
-  const from = db.prepare('select id, title, text, created_at from ideas where merged_into = ? order by created_at').all(i.id) as { id: string; title: string; text: string; created_at: string }[];
+  const from = db.prepare('select id, project, title, text, created_at from ideas where merged_into = ? order by created_at').all(i.id) as { id: string; project: string; title: string; text: string; created_at: string }[];
   let refs: Ref[] | null = null; try { refs = i.refs ? JSON.parse(i.refs) : null; } catch {}
+  const check = standing('note', i);   // what DevOS found out itself: already done, waiting for review, what's left (checks.ts)
   const done = inDone(i), build = buildState(i);
-  return { ...i, refs, in_done: done, remind_at: done ? null : i.remind_at, build, next: done && build !== 'review' ? null : nextStep(i), start_hint: startHint(i), has_code: hasCode(i.project), can_read: hasCode(i.project) || !!linkedFolder(i.project), replies, merged_from: from.length ? from : null,
+  return { ...i, refs, check, in_done: done, remind_at: done ? null : i.remind_at, build, next: done && build !== 'review' ? null : nextStep(i), start_hint: startHint(i), has_code: hasCode(i.project), can_read: hasCode(i.project) || !!linkedFolder(i.project), replies, merged_from: from.length ? from : null, also_projects: from.length ? alsoProjects(i) : [],
     due_sure: !!i.due_at && (i.due_by === 'you' || i.due_ok === 'yes'),
     // Not while its build runs: what that needs has its own card. It's due again once the build ends.
-    due: !done && OPEN.includes(i.status) && build !== 'running' && !!i.reminded_at && (!i.touched_at || i.touched_at <= i.reminded_at) };
+    due: !done && OPEN.includes(i.status) && build !== 'running' && check?.state !== 'review' && !!i.reminded_at && (!i.touched_at || i.touched_at <= i.reminded_at) };
 }
 export const listIdeas = () => (db.prepare('select * from ideas where merged_into is null order by created_at desc limit 1000').all() as Idea[]).map(view);
 export const getIdea = (id: string) => { const i = getRow(id); return i ? view(i) : undefined; };
@@ -256,10 +270,26 @@ export function updateIdea(id: string, b: { urgency?: unknown; status?: unknown;
   return v;
 }
 
+/** The Done button: out of the lists, no more reminders. `taskId` keeps its build with it (discarding one unlinks it). */
+export function finishIdea(id: string, taskId: string | null) {
+  const i = getRow(id); if (!i) throw new Error('no such note');
+  if (i.status === 'done') return view(i);
+  return save(id, { status: 'done', done_from: i.status, task_id: taskId ?? i.task_id, back_at: null, remind_at: null, remind_by: null });
+}
+/** Undo: back to where it stood, reminding again. */
+export function reopenIdea(id: string) {
+  const i = getRow(id); if (!i) throw new Error('no such note');
+  if (OPEN.includes(i.status)) return view(i);
+  const from = OPEN.includes(i.done_from ?? '') ? i.done_from as Status : 'idea';
+  return updateIdea(id, { status: from });
+}
+
 /** What follows a note to its new project: the notes merged into it, its chat (which then reads that project's
  *  CLAUDE.md, memory and code), its links, the plan suggestions it was in, and the memo sorter's record. */
 function moved(i: Idea, to: string) {
-  db.prepare("update ideas set project = ?, project_by = 'you', refs = null, refs_at = null where merged_into = ?").run(to, i.id);
+  // The notes merged into it that were in its project; those merged from other projects stay theirs.
+  for (const p of partsOf(i.id)) if (p.project === i.project)
+    db.prepare("update ideas set project = ?, project_by = 'you', refs = null, refs_at = null where id = ?").run(to, p.id);
   db.prepare('update chats set project = ? where idea_id = ? or id = ?').run(to, i.id, i.chat_id ?? '');
   for (const m of db.prepare("select id, ids from plan_merges where status = 'suggested'").all() as { id: string; ids: string }[])
     if ((JSON.parse(m.ids) as string[]).includes(i.id)) db.prepare('delete from plan_merges where id = ?').run(m.id);   // the next look regroups it
@@ -284,7 +314,7 @@ export function orderIdeas(priority: unknown, ids: unknown) {
 export function mergeIdea(id: string, into: string) {
   const a = getRow(id), b = getRow(into); if (!a || !b) throw new Error('no such note'); if (id === into) throw new Error('same note');
   const merged = appendToIdea(into, a.text, a.urgency ?? b.urgency ?? 'month');
-  db.prepare('delete from ideas where id = ?').run(id);
+  db.prepare('delete from ideas where id = ?').run(id); dropPicks(`note:${id}`);
   db.prepare('update ideas set similar_to = null where similar_to = ?').run(id);
   emit(null, 'idea_removed', { id });
   return merged;
@@ -297,7 +327,7 @@ export function deleteIdea(id: string) {
   const chat = (i as any).chat_id as string | null;
   if (chat) { db.prepare('delete from chat_messages where chat_id = ?').run(chat); db.prepare('delete from chats where id = ?').run(chat); emit(null, 'chat_deleted', { id: chat }); }
   db.prepare("update inbox set status = 'dismissed', updated_at = ? where idea_id = ?").run(now(), id);
-  db.prepare('delete from ideas where id = ?').run(id);
+  db.prepare('delete from ideas where id = ?').run(id); dropPicks(`note:${id}`);
   db.prepare('update ideas set similar_to = null where similar_to = ?').run(id);
   emit(null, 'idea_removed', { id });
 }
@@ -331,7 +361,9 @@ export function placeIdea(id: string, to: { project?: unknown; new_project?: unk
 export function ideaToTask(id: string, queue = false, auto = false, when: 'leftover' | 'reset' = 'leftover', extra = '') {
   const i = getRow(id); if (!i) throw new Error('no such note');
   if (!hasCode(i.project)) throw new Error(`${i.project} is notes only: DevOS has no code for it on this Mac`);
-  let t = startTask(i.project, notePrompt(id) + (extra.trim() ? `\n\nThe developer's instruction for this build: ${extra.trim()}` : ''), queue || auto);
+  const also = alsoProjects(i), closed = also.filter(p => !hasCode(p));
+  if (closed.length) throw new Error(closed.map(whyNoTasks).join(' '));
+  let t = startTask(i.project, notePrompt(id) + (extra.trim() ? `\n\nThe developer's instruction for this build: ${extra.trim()}` : ''), queue || auto, also, `build:note:${id}`);
   if (auto) t = setAutoRun(t.id, true, when);
   return { idea: save(id, { status: 'building', task_id: t.id }), task: t };
 }
@@ -341,6 +373,14 @@ export function notePrompt(id: string): string {
   const i = getRow(id); if (!i) throw new Error('no such note');
   let prompt = i.transcript && i.transcript !== i.text ? `${i.text}\n\n(From a voice memo. Exact words: "${i.transcript}")` : i.text;
   prompt += basedOnText((i as any).based_on);
+  // Merged across projects: one task, and each project's part is made in that project.
+  const also = alsoProjects(i);
+  if (also.length) {
+    const parts = partsOf(i.id);
+    const from = (p: string) => parts.filter(n => n.project === p).map(n => `"${n.title}"`).join(', ');
+    prompt += `\n\nThis note was merged from notes in several projects, and is one task across all of them. Make the changes each project needs:\n${[i.project, ...also]
+      .map(p => { const dir = repoDir(p) ?? linkedFolder(p); return `- ${p}${dir ? ` (the developer's checkout: ${dir})` : ''}${from(p) ? `: from ${from(p)}` : ''}`; }).join('\n')}`;
+  }
   // What was worked out in the note's chat goes with it: the task builds what was agreed, not only the first words.
   const msgs = db.prepare(`select m.role, m.text from chat_messages m join chats c on c.id = m.chat_id where c.idea_id = ? order by m.at desc limit 12`)
     .all(id) as { role: string; text: string }[];
@@ -359,14 +399,17 @@ let before: (keys: string[]) => Promise<unknown> = async () => {};
 export const setBeforeReminding = (f: typeof before) => { before = f; };
 
 /** In a reminder: a build that has ended says what it waits for. */
-function standing(i: Idea): string {
+function said(i: Idea): string {
   if (i.status === 'built') return ' (built, not deployed)';
   const b = buildState(i), n = b === 'review' ? nextStep(i) : null;
   return n?.ask ? ' (built, asks you something)' : n?.merge === 'nothing' ? ' (finished, nothing to merge)' : n ? ' (built, ready to review)' : b === 'stopped' ? ' (build stopped)' : '';
 }
 
+const ROUND = 5 * 60_000;   // how often reminders are looked at
 let reminding: Promise<string[]> | null = null;
-/** Send what has come due as one push, and schedule each idea's next reminder. Returns the ideas that came due. */
+/** Send what has come due as one push, and schedule each idea's next reminder. Returns the ideas that came due.
+ *  First DevOS looks whether they're already done. A time they picked themselves isn't kept waiting for that, so what
+ *  comes due before the next round is looked at now, ahead of its time. */
 export function checkReminders(nowMs = Date.now()): Promise<string[]> {
   return reminding ??= remind(nowMs).finally(() => { reminding = null; });
 }
@@ -374,14 +417,19 @@ async function remind(nowMs: number) {
   const pick = () => (db.prepare(`select * from ideas where status in ('idea', 'building', 'built') and ${NOT_IN_DONE} and merged_into is null and remind_at is not null and remind_at <= ?
     order by case urgency when 'today' then 0 when 'week' then 1 when 'month' then 2 else 3 end, created_at`).all(at(nowMs)) as Idea[])
     .filter(i => buildState(i) !== 'running');   // it comes back when the build has ended, saying what's next
+  const next = db.prepare("select id from ideas where status in ('idea', 'building', 'built') and merged_into is null and remind_at > ? and remind_at <= ?").all(at(nowMs), at(nowMs + ROUND + 60_000)) as { id: string }[];
+  void settle(next.map(i => keyOf('note', i.id)), ROUND);
   let due = pick();
   if (!due.length) return [];
+  if (!due.some(i => i.remind_by === 'you')) await settle(due.map(i => keyOf('note', i.id)), 4 * 60_000);
   await before(due.map(i => `note:${i.id}`));
   due = pick();
   if (!due.length) return [];
   for (const i of due) save(i.id, { reminded_at: at(nowMs), reminders: i.reminders + 1,
     remind_at: i.urgency ? at(nextReminder(i.urgency, nowMs, false)) : null, remind_by: null }, false);
-  const line = (i: Idea) => `${i.project === GENERAL ? '' : `${i.project}: `}${i.title}${standing(i)}`;
+  const line = (i: Idea) => `${i.project === GENERAL ? '' : `${i.project}: `}${i.title}${after(i)}`;
+  const after = (i: Idea) => { const c = standing('note', i);
+    return c?.state === 'review' ? ' (built, waiting for your review)' : c?.state === 'step' ? ` (code done; left: ${c.step})` : c?.state === 'partly' ? ` (left: ${c.left})` : said(i); };
   for (const [mine, one, many, screen] of [[true, 'Reminder', 'Reminders', 'reminders'], [false, 'A note to look at', 'Notes to look at', 'ideas']] as const) {
     const of = due.filter(i => (i.kind === REMINDER) === mine); if (!of.length) continue;
     const body = of.length === 1 ? line(of[0]) : `${of.length} ${mine ? 'reminders' : 'ideas'}: ${of.map(line).join('; ')}`;
@@ -397,6 +445,8 @@ export function startIdeas() {
   subscribe(e => {
     const d = e.data as any;
     if (e.kind !== 'task') return;
+    // A follow-up on a build whose note was done ("it's still not fixed"): the note is open again.
+    if (d?.status === 'running') for (const i of db.prepare("select id from ideas where task_id = ? and status = 'done'").all(d.id) as { id: string }[]) { reopenIdea(i.id); save(i.id, { status: 'building' }, false); }
     const i = db.prepare("select * from ideas where task_id = ? and status = 'building'").get(d.id) as Idea | undefined;
     if (!i) return;
     if (d.status === 'merged' || (d.status === 'done' && !d.worktree)) { save(i.id, { status: 'built' }, false); return; }
@@ -410,5 +460,5 @@ export function startIdeas() {
   // A build started or ended, or can or can't be merged now: its note says so on the phone at once.
   startNextSteps(taskId => { for (const i of db.prepare('select * from ideas where task_id = ? and merged_into is null').all(taskId) as Idea[]) emit(null, 'idea', view(i)); });
   setTimeout(() => void checkReminders(), 30_000).unref();
-  setInterval(() => void checkReminders(), 5 * 60_000).unref();
+  setInterval(() => void checkReminders(), ROUND).unref();
 }

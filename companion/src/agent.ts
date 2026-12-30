@@ -367,7 +367,7 @@ function reopenCopy(t: Task): Task {
     return { project: c.project, worktree: c.worktree, base_branch: base, base_commit: commit };
   });
   const [own, ...others] = reopened;
-  const task = updateTask(t.id, { base_branch: own.base_branch, base_commit: own.base_commit, merged_commit: null, ...(others.length ? { also: JSON.stringify(others) } : {}) });
+  const task = updateTask(t.id, { base_branch: own.base_branch, base_commit: own.base_commit, merged_commit: null, commented_commit: null, commented_at: null, ...(others.length ? { also: JSON.stringify(others) } : {}) });
   emit(t.id, 'reopened', { base: own.base_branch, commit: own.base_commit.slice(0, 12) });
   return task;
 }

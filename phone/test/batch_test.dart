@@ -71,7 +71,7 @@ class _Store extends Store {
 
   late Json shown;
   @override
-  Future<Json> changes(String taskId) async => shown;
+  Future<Json> changes(String taskId, {String view = 'all'}) async => shown;
   @override
   Future<void> finish(String taskId, String action) async => calls.add('$taskId $action');
 

@@ -25,7 +25,7 @@ class _Store extends Store {
   }
 
   @override
-  Future<Json> changes(String taskId) async => {'task_id': taskId, 'branch': 'devos/t1', 'base': 'main', 'commits': 1, 'files': [], ...merges};
+  Future<Json> changes(String taskId, {String view = 'all'}) async => {'task_id': taskId, 'branch': 'devos/t1', 'base': 'main', 'commits': 1, 'files': [], ...merges};
   @override
   Future<void> loadTaskLog(String taskId) async {}
 }

@@ -22,6 +22,8 @@ db.exec(`
 // Columns added after the first release of the table.
 const cols = new Set((db.prepare('pragma table_info(tasks)').all() as any[]).map(c => c.name));
 for (const c of ['base_branch', 'base_commit', 'merged_commit']) if (!cols.has(c)) db.exec(`alter table tasks add column ${c} text`);
+// The build's commit when you last sent it line comments, and when: its changes since then can be shown alone (review.ts).
+for (const c of ['commented_commit', 'commented_at']) if (!cols.has(c)) db.exec(`alter table tasks add column ${c} text`);
 if (!cols.has('allowed_rules')) db.exec('alter table tasks add column allowed_rules text');
 if (!cols.has('auto_run')) db.exec('alter table tasks add column auto_run integer not null default 0');   // in the "run before usage resets" list
 if (!cols.has('auto_started_at')) db.exec('alter table tasks add column auto_started_at text');            // started by itself (milestone 7)
@@ -80,7 +82,8 @@ export type Task = { done_at?: string | null; done_by?: string | null; id: strin
   base_branch: string | null; base_commit: string | null; merged_commit: string | null; resume_failures: number; allowed_rules: string | null;
   auto_run: number; auto_started_at: string | null; auto_when: 'leftover' | 'reset'; auto_added_at: string | null; folder: string | null; moved_to?: string | null; next_message?: string | null; up_next?: string | null; took_back?: string | null;
   run_model?: string | null; run_effort?: string | null; run_mode?: string | null; run_why?: string | null;
-  builds_on?: string; run_request?: string | null; wait_reason?: string | null; wait_since?: string | null; also?: string | null };
+  builds_on?: string; run_request?: string | null; wait_reason?: string | null; wait_since?: string | null; also?: string | null;
+  commented_commit?: string | null; commented_at?: string | null };
 // A build that spans several projects (notes merged across them): its own copy of each other project, on the same branch.
 if (!new Set((db.prepare('pragma table_info(tasks)').all() as { name: string }[]).map(c => c.name)).has('also')) db.exec('alter table tasks add column also text');
 export type Copy = { project: string; worktree: string | null; base_branch: string | null; base_commit: string | null };

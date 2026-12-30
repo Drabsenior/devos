@@ -12,7 +12,7 @@ sh(repo, 'init', '-q', '-b', 'main'); sh(repo, 'config', 'user.name', 'Test'); s
 writeFileSync(`${repo}/a.txt`, 'one\ntwo\nthree\n'); writeFileSync(`${repo}/b.txt`, 'bee\n'); sh(repo, 'add', '-A'); sh(repo, 'commit', '-q', '-m', 'init');
 
 const { db, now, getTask } = await import('../src/db.ts');
-const { changes, merge, discard } = await import('../src/review.ts');
+const { changes, merge, discard, commentsMessage, commentPoint, markCommented } = await import('../src/review.ts');
 const { WORKTREES_DIR } = await import('../src/config.ts');
 let n = 0;
 function fakeTask(edit: (wt: string) => void, status = 'done') {
@@ -113,10 +113,48 @@ sh(other, 'worktree', 'add', '-q', '-b', `devos/${m1}`, wt2, base2); writeFileSy
 db.prepare('update tasks set also = ?, session_id = ? where id = ?').run(JSON.stringify([{ project: 'other', worktree: wt2, base_branch: 'main', base_commit: base2 }]), 'x', m1);
 const c10 = changes(m1);
 check('10 both projects in one review', c10.projects?.join() === 'demo,other' && c10.files.map(f => f.path).join() === 'demo/ten.txt,other/o.txt' && c10.builds_on.length === 0, JSON.stringify(c10.files.map(f => f.path)));
+markCommented(m1, commentPoint(m1));
+check('10 comments can be sent, without a since-comments view', !changes(m1, 'comments').since_comments && changes(m1, 'comments').comments_sent === null && changes(m1, 'comments').files.length === 2);
 writeFileSync(`${repo}/ten.txt`, 'from the developer\n'); sh(repo, 'add', '-A'); sh(repo, 'commit', '-q', '-m', 'ten');
 const { fitToBase } = await import('../src/agent.ts');
 check('10 a conflict there is not fitted in by itself', changes(m1).conflicts.join() === 'demo/ten.txt' && /several projects/.test(await err(() => fitToBase(m1))));
 check('10 and nothing of either is merged', /settle them on the Mac/.test(await err(() => merge(m1))) && sh(other, 'show', 'main:o.txt') === 'o');
+
+
+// 11. Line comments: what changed since they were sent, apart from everything the build changed.
+sh(repo, 'checkout', '-q', 'main');
+const t11 = fakeTask(wt => { writeFileSync(`${wt}/first.txt`, 'first\n'); writeFileSync(`${wt}/second.txt`, 'alpha\nbeta\n'); });
+const wt11 = `${WORKTREES_DIR}/demo-${t11}`;
+check('11 nothing commented yet: no since view', changes(t11).comments_sent === null && changes(t11, 'comments').since_comments === false && changes(t11, 'auto').files.length === 2);
+writeFileSync(`${wt11}/late.txt`, 'late\n');   // left uncommitted: part of what you commented on, so of the starting point
+const mark = commentPoint(t11);
+markCommented(t11, mark);
+check('11 the starting point has the uncommitted work', sh(repo, 'show', `${mark}:late.txt`) === 'late' && mark === sh(repo, 'rev-parse', `devos/${t11}`));
+const same = changes(t11, 'auto');
+check('11 nothing changed since: auto shows everything', !same.since_comments && same.files.length === 3 && !!same.comments_sent);
+check('11 asked for since with nothing changed: empty', changes(t11, 'comments').since_comments && changes(t11, 'comments').files.length === 0);
+writeFileSync(`${wt11}/second.txt`, 'alpha\nBETA fixed\n');   // the follow-up's fix
+const since = changes(t11, 'auto');
+check('11 since view: only the fix', since.since_comments && since.files.length === 1 && since.files[0].path === 'second.txt' && since.files[0].patch.includes('-beta') && since.files[0].patch.includes('+BETA fixed'), JSON.stringify(since.files.map(f => f.path)));
+const all = changes(t11);
+check('11 all view unchanged, merge still takes everything', !all.since_comments && all.files.length === 3 && all.merge === since.merge && all.commits === since.commits);
+db.prepare("update tasks set commented_commit = ? where id = ?").run('0'.repeat(40), t11);
+check('11 a starting point git no longer has is ignored', changes(t11, 'comments').comments_sent === null && changes(t11, 'comments').files.length === 3);
+const t11b = fakeTask(() => {}, 'running');
+check('11 a working build takes no comments', /still working/.test(await err(() => commentPoint(t11b))));
+await merge(t11);
+check('11 a merged build takes no comments', /merged/.test(await err(() => commentPoint(t11))));
+
+// 12. The follow-up written from the comments.
+const { message, comments } = commentsMessage([
+  { path: 'a.txt', line: 2, side: 'new', code: '  two', text: 'call it deux' },
+  { path: 'b.txt', line: 7, side: 'old', code: 'bee', text: 'why was this removed?\nput it back' },
+  { path: 'a.txt', line: 3, side: 'new', code: 'x', text: '   ' },
+]);
+check('12 empty comments dropped', comments.length === 2);
+check('12 each names its file, line and code', message.includes('2 comments on lines') && message.includes('1. a.txt, line 2:\n   > two\n   call it deux')
+  && message.includes('2. b.txt, a line you removed (it was line 7):\n   > bee\n   why was this removed?\n   put it back'), message);
+check('12 nothing to send is refused', /no comments/.test(await err(() => commentsMessage([]))) && /no comments/.test(await err(() => commentsMessage('x'))));
 
 console.log(results.join('\n'));
 console.log(`${results.filter(r => r.startsWith('PASS')).length}/${results.length} passed`);

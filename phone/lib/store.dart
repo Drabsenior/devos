@@ -18,6 +18,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'clock.dart';
 import 'app_update.dart';
+import 'diff_comments.dart';
 import 'kept.dart';
 import 'talking.dart';
 import 'offline_stt.dart';
@@ -68,6 +69,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   bool loaded = false;
   Pairing? pairing;
   final Map<String, Json> tasks = {};
+  /// Line comments on builds' diffs, waiting to be sent (diff_comments.dart).
+  final diffComments = DiffComments();
   final Map<String, Json> approvals = {};
   /// What Claude asked you for while it works (needs.ts): open ones, and ones answered in the last day.
   final Map<String, Json> needs = {};
@@ -221,6 +224,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       stopState[id] = 'pending';
     }
     _loadBatchDrafts(prefs);
+    diffComments.load(prefs);
     loaded = true;
     notifyListeners();
     if (pairing != null) _start();
@@ -748,8 +752,12 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Sent startTask(String project, String prompt, {bool queue = false, bool inFolder = false, Json? pick}) =>
       _keep('new-task', '/api/tasks', {'project': project, 'prompt': prompt, 'queue': queue, if (inFolder && !queue) 'where': 'folder', 'pick': ?pick}, text: prompt, where: 'New task in $project');
 
-  Future<Json> changes(String taskId) async {
-    final r = await http.get(Uri.parse('${pairing!.base}/api/tasks/$taskId/changes'), headers: _headers).timeout(const Duration(seconds: 30));
+  /// `view`: 'comments' for only what changed since your line comments, 'auto' for that when there is something there,
+  /// otherwise everything the build changed.
+  Future<Json> changes(String taskId, {String view = 'all'}) async {
+    final r = await http
+        .get(Uri.parse('${pairing!.base}/api/tasks/$taskId/changes${view == 'all' ? '' : '?since=$view'}'), headers: _headers)
+        .timeout(const Duration(seconds: 30));
     final j = jsonDecode(r.body) as Json;
     if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
     return j;
@@ -762,6 +770,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
     final task = j['task'] as Json;
     tasks[task['id'] as String] = task;
+    diffComments.clear(taskId);   // merged or thrown away: nothing left to comment on
     notifyListeners();
   }
 
@@ -775,6 +784,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     if (j['ask'] != null) return j['ask'] as Json;
     final t = j['task'] as Json?;
     if (t != null) tasks[t['id'] as String] = t;
+    if (t != null && const ['merged', 'discarded'].contains(t['status'])) diffComments.clear(t['id'] as String);
     for (final i in (j['ideas'] as List).cast<Json>()) {
       _putIdea(i);
     }
@@ -789,6 +799,17 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     final j = jsonDecode(r.body) as Json;
     if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
     return j;
+  }
+
+  /// Every unsent comment of a build, as one follow-up to it, kept like any other until the Mac has it (ADR 0024): they
+  /// stop being drafts only once that's saved. Null: there were none.
+  Sent? sendComments(String taskId) {
+    final sending = inOrder(diffComments.of(taskId));
+    if (sending.isEmpty) return null;
+    final sent = _keep('task:$taskId', '/api/tasks/$taskId/comments', {'comments': [for (final c in sending) c.toJson()]},
+        text: sending.map((c) => '${c.where}: ${c.text}').join('\n\n'));
+    diffComments.sent(taskId, sending);
+    return sent;
   }
 
   /// Move a stopped or queued build to the project it belongs to. A stopped one starts again there (`inFolder`: in your

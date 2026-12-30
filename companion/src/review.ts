@@ -147,7 +147,9 @@ export type FileChange = { path: string; status: string; additions: number | nul
 /** builds_on: builds it stands on that aren't merged yet, which go first. */
 export type Changes = { task_id: string; branch: string; base: string; merge: 'nothing' | 'fast-forward' | 'clean' | 'conflict';
   conflicts: string[]; commits: number; files: FileChange[]; builds_on: { id: string; title: string }[];
-  projects?: string[] };   // a build that spans several: theirs, in order; each file and conflict then starts with its project
+  projects?: string[];   // a build that spans several: theirs, in order; each file and conflict then starts with its project
+  comments_sent: string | null;   // when you last sent line comments, if what changed since then can be shown
+  since_comments: boolean };      // `files` holds only those changes
 type Kind = Changes['merge'];
 
 const MAX_FILE_LINES = 400, MAX_TOTAL_LINES = 3000;
@@ -256,23 +258,19 @@ export function takeBack(t: Task, b: Before) {
   updateTask(t.id, { base_commit: b.base_commit, builds_on: b.builds_on });
 }
 
-/** One copy's diff against where it started, and whether it merges. `shown`: diff lines already sent, over all copies. */
-function changesIn(c: Copy, branch: string, shown: { total: number }) {
-  const repo = repoOf(c); const base = baseOf(c);
-  // Cleaned up with its copy, because everything in it was in the base already (cleanup.ts).
-  if (!run(repo, ['rev-parse', '-q', '--verify', `refs/heads/${branch}`]).ok) return { project: c.project, repo, base, merge: 'nothing' as Kind, conflicts: [] as string[], commits: 0, files: [] as FileChange[] };
-  const mb = startOf(repo, { base_commit: c.base_commit, branch }, base);
-  const commits = Number(git(repo, ['rev-list', '--count', `${mb}..${branch}`]).trim());
+/** The files that differ between two commits, with their diffs (cut off when very long), and those with conflict marks
+ *  added. `shown`: diff lines already sent, over all copies. */
+function diffFiles(repo: string, from: string, to: string, shown: { total: number }) {
   const statuses = new Map<string, string>(), stats = new Map<string, [number | null, number | null]>();
-  for (const l of git(repo, ['diff', '--name-status', '-M', mb, branch]).split('\n').filter(Boolean)) {
+  for (const l of git(repo, ['diff', '--name-status', '-M', from, to]).split('\n').filter(Boolean)) {
     const [s, ...paths] = l.split('\t'); statuses.set(paths[paths.length - 1], s[0]);
   }
-  for (const l of git(repo, ['diff', '--numstat', '-M', mb, branch]).split('\n').filter(Boolean)) {
+  for (const l of git(repo, ['diff', '--numstat', '-M', from, to]).split('\n').filter(Boolean)) {
     const [a, d, ...rest] = l.split('\t'); const p = rest.join('\t').replace(/^.*\{(.*) => (.*)\}.*$/, (_m, _a, b) => b).replace(/^.* => /, '');
     stats.set(p, [a === '-' ? null : Number(a), d === '-' ? null : Number(d)]);
   }
   const patches = new Map<string, string>();
-  for (const chunk of git(repo, ['diff', '--no-color', '--no-ext-diff', '-M', mb, branch]).split(/^(?=diff --git )/m).filter(Boolean)) {
+  for (const chunk of git(repo, ['diff', '--no-color', '--no-ext-diff', '-M', from, to]).split(/^(?=diff --git )/m).filter(Boolean)) {
     const m = chunk.match(/^\+\+\+ b\/(.*)$/m) ?? chunk.match(/^diff --git a\/.* b\/(.*)$/m);
     if (m) patches.set(m[1], chunk);
   }
@@ -285,6 +283,19 @@ function changesIn(c: Copy, branch: string, shown: { total: number }) {
     const [additions, deletions] = stats.get(path) ?? [null, null];
     return { path, status, additions, deletions, patch: body.join('\n'), truncated_lines: cut };
   });
+  const marked = [...patches].filter(([, p]) => /^\+<<<<<<< /m.test(p) && /^\+=======$/m.test(p) && /^\+>>>>>>> /m.test(p)).map(([f]) => f);
+  return { files, marked };
+}
+
+/** One copy's diff against where it started, and whether it merges. `since`: show only what changed after that commit. */
+function changesIn(c: Copy, branch: string, shown: { total: number }, since: string | null) {
+  const repo = repoOf(c); const base = baseOf(c);
+  // Cleaned up with its copy, because everything in it was in the base already (cleanup.ts).
+  if (!run(repo, ['rev-parse', '-q', '--verify', `refs/heads/${branch}`]).ok) return { project: c.project, repo, base, merge: 'nothing' as Kind, conflicts: [] as string[], commits: 0, files: [] as FileChange[] };
+  const mb = startOf(repo, { base_commit: c.base_commit, branch }, base);
+  const commits = Number(git(repo, ['rev-list', '--count', `${mb}..${branch}`]).trim());
+  const all = diffFiles(repo, mb, branch, since ? { total: 0 } : shown);
+  const files = since ? diffFiles(repo, since, branch, shown).files : all.files;
   let merge: Kind = 'nothing'; let conflicts: string[] = [];
   if (commits > 0) {
     if (run(repo, ['merge-base', '--is-ancestor', base, branch]).ok) merge = 'fast-forward';
@@ -294,28 +305,71 @@ function changesIn(c: Copy, branch: string, shown: { total: number }) {
     }
   }
   // Conflict marks a build left behind when it fitted its work to other work: not something to merge.
-  const marked = [...patches].filter(([, p]) => /^\+<<<<<<< /m.test(p) && /^\+=======$/m.test(p) && /^\+>>>>>>> /m.test(p)).map(([f]) => f);
-  if (marked.length) { merge = 'conflict'; conflicts = [...new Set([...conflicts, ...marked])]; }
+  if (all.marked.length) { merge = 'conflict'; conflicts = [...new Set([...conflicts, ...all.marked])]; }
   return { project: c.project, repo, base, merge, conflicts, commits, files };
 }
 
-function partsOf(t: Task) {
+type View = 'all' | 'comments' | 'auto';
+
+function partsOf(t: Task, view: View = 'all') {
   if (FINISHED.includes(t.status)) snapshot(t);
-  const shown = { total: 0 };
-  return copiesOf(t).map(c => changesIn(c, t.branch!, shown));
+  const copies = copiesOf(t), shown = { total: 0 };
+  // After line comments, a build in one project can also show only what changed since them.
+  const has = (ref: string) => run(repoOf(t), ['cat-file', '-e', `${ref}^{commit}`]).ok;
+  const marked = copies.length === 1 && t.commented_commit && has(t.commented_commit) && has(t.branch!) ? t.commented_commit : null;
+  const since = marked && (view === 'comments' || (view === 'auto' && !run(repoOf(t), ['diff', '--quiet', marked, t.branch!]).ok)) ? marked : null;
+  return Object.assign(copies.map(c => changesIn(c, t.branch!, shown, since)), { comments_sent: marked ? t.commented_at ?? null : null, since_comments: !!since });
 }
 
-export function changes(id: string): Changes {
-  const t = need(id); const parts = partsOf(t);
+/** What a build changed. `view`: everything ('all'), only what changed since your line comments ('comments'), or
+ *  the latter when there is something there and everything otherwise ('auto'). Merging always takes everything. */
+export function changes(id: string, view: View = 'all'): Changes {
+  const t = need(id); const parts = partsOf(t, view);
   const builds_on = waitsOn(parts[0].repo, t);
-  if (parts.length === 1) { const { base, merge, conflicts, commits, files } = parts[0]; return { task_id: t.id, branch: t.branch!, base, merge, conflicts, commits, files, builds_on }; }
+  const { comments_sent, since_comments } = parts;
+  if (parts.length === 1) { const { base, merge, conflicts, commits, files } = parts[0]; return { task_id: t.id, branch: t.branch!, base, merge, conflicts, commits, files, builds_on, comments_sent, since_comments }; }
   // Several projects, shown and merged as one: a conflict in any stops all of them.
   const merge: Kind = parts.some(p => p.merge === 'conflict') ? 'conflict' : parts.every(p => p.merge === 'nothing') ? 'nothing'
     : parts.some(p => p.merge === 'clean') ? 'clean' : 'fast-forward';
   return { task_id: t.id, branch: t.branch!, base: [...new Set(parts.map(p => p.base))].join(' / '), merge,
     conflicts: parts.flatMap(p => p.conflicts.map(f => `${p.project}/${f}`)), commits: parts.reduce((n, p) => n + p.commits, 0),
-    files: parts.flatMap(p => p.files.map(f => ({ ...f, path: `${p.project}/${f.path}` }))), projects: parts.map(p => p.project), builds_on };
+    files: parts.flatMap(p => p.files.map(f => ({ ...f, path: `${p.project}/${f.path}` }))), projects: parts.map(p => p.project), builds_on,
+    comments_sent, since_comments };
 }
+
+// ---- Line comments on a build's diff (asked 2026-12-26): written on the phone, sent together to the same build. ----
+export type LineComment = { path: string; line: number | null; side: 'new' | 'old'; code: string; text: string };
+
+/** The comments as one follow-up. Each quotes its line, so the build finds it when line numbers have moved. */
+export function commentsMessage(raw: unknown): { message: string; comments: LineComment[] } {
+  const comments: LineComment[] = (Array.isArray(raw) ? raw : []).map((c: any) => ({
+    path: String(c?.path ?? '').trim(), line: Number.isInteger(c?.line) && c.line > 0 ? Number(c.line) : null,
+    side: c?.side === 'old' ? 'old' as const : 'new' as const,
+    code: String(c?.code ?? '').replace(/[\r\n]+/g, ' ').slice(0, 300), text: String(c?.text ?? '').trim().slice(0, 4000),
+  })).filter(c => c.path && c.text);
+  if (!comments.length) throw new Error('no comments to send');
+  if (comments.length > 100) throw new Error('too many comments at once: send them in two goes');
+  const one = comments.length === 1;
+  const items = comments.map((c, i) => {
+    const at = c.side === 'old' ? `a line you removed${c.line ? ` (it was line ${c.line})` : ''}` : c.line ? `line ${c.line}` : 'a line';
+    return `${i + 1}. ${c.path}, ${at}:\n   > ${c.code.trim() || '(empty line)'}\n   ${c.text.replace(/\n/g, '\n   ')}`;
+  });
+  return { comments, message: `I reviewed your changes and left ${one ? 'a comment on a line' : `${comments.length} comments on lines`} of the diff. `
+    + `Deal with ${one ? 'it' : 'each of them'}. Each quotes its line: go by that if the numbers have moved.\n\n${items.join('\n\n')}` };
+}
+
+const COMMENTABLE = ['done', 'failed', 'interrupted', 'needs_you', 'waiting_you'];
+
+/** The commit your comments are about, taken before the build works on them. */
+export function commentPoint(id: string): string {
+  const t = need(id);
+  if (t.status === 'merged') throw new Error("it's merged already: say what's still wrong in the follow-up box");
+  if (!COMMENTABLE.includes(t.status)) throw new Error(`the build is ${t.status === 'running' || t.status === 'waiting_approval' ? 'still working' : t.status}: send your comments when it finishes`);
+  snapshot(t);
+  return git(repoOf(t), ['rev-parse', t.branch!]).trim();
+}
+
+export const markCommented = (id: string, commit: string) => { updateTask(id, { commented_commit: commit, commented_at: new Date().toISOString() }); };
 
 let queue: Promise<unknown> = Promise.resolve();
 /** Merges and discards run one at a time. */

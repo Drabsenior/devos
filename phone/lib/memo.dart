@@ -177,12 +177,23 @@ bool tooShort(File f) => f.lengthSync() < (f.path.endsWith('.wav') ? 44 + 8000 :
 /// from it, until the Mac has the words (asked 2026-12-29). No words now (the Mac is off, it heard nothing): it becomes a
 /// voice note, and this returns what to tell you. [box]: asked for once there are words, as it may have been closed or
 /// opened meanwhile. [cut]: the recording's end is missing (MemoRecorder.cut).
-Future<String?> dictate(Store store, String path, DraftText Function() box, {bool cut = false}) async {
+Future<String?> dictate(Store store, String path, DraftText Function() box, {bool cut = false}) => _dictate(store, path, cut: cut, (words) {
+      box()
+        ..add(words)
+        ..heard(path);
+    });
+
+/// The same for words that are kept some other way (a comment on a diff's line): [add] gets them and keeps them, and the
+/// recording then goes.
+Future<String?> dictateInto(Store store, String path, void Function(String words) add, {bool cut = false}) =>
+    _dictate(store, path, cut: cut, (words) {
+      add(words);
+      File(path).deleteSync();
+    });
+
+Future<String?> _dictate(Store store, String path, void Function(String words) keep, {bool cut = false}) async {
   try {
-    final words = await store.transcribe(path);
-    box()
-      ..add(words)
-      ..heard(path);
+    keep(await store.transcribe(path));
     return cut ? kCutShort : null;
   } catch (e) {
     store.sendRecording(path);

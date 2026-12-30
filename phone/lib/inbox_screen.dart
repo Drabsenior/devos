@@ -656,7 +656,7 @@ class _ChooseSheetState extends State<ChooseSheet> {
   Widget build(BuildContext context) {
     final store = widget.store;
     final theme = Theme.of(context);
-    final recent = store.sortedTasks.where((t) => _followable.contains(t['status']) && t['id'] != widget.item['task_id']).take(5).toList();
+    final recent = store.sortedTasks.where((t) => t['done_at'] == null && _followable.contains(t['status']) && t['id'] != widget.item['task_id']).take(5).toList();
     final pad = MediaQuery.of(context);
     return Padding(
       padding: EdgeInsets.fromLTRB(

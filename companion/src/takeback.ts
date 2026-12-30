@@ -4,7 +4,7 @@
 // developer's own checkout is never reset: there Claude is told to undo what it changed.
 import { db, getApproval, getTask, updateTask, type Approval, type Task } from './db.ts';
 import { emit } from './events.ts';
-import { cancelWaiting, resume, stopAndWait } from './agent.ts';
+import { cancelWaiting, ensureCopy, resume, stopAndWait } from './agent.ts';
 import { replaceCopy, restore, type Point } from './review.ts';
 import { approvalView } from './asks.ts';
 
@@ -27,7 +27,7 @@ export async function halt(id: string): Promise<Task> {
   return stopped;
 }
 
-export const putBack = (t: Task, point?: Point | null) => !!point && restore(t, point);
+export const putBack = (t: Task, point?: Point | null) => { if (!point) return false; ensureCopy(t.id); return restore(t, point); };
 
 const takenBack = (undone: boolean) => `(DevOS: they changed their mind about your last instruction, and it was stopped. ${undone
   ? 'The files are back to how they were before it.' : 'Undo what you changed for it, and say what can\'t be undone.'})`;

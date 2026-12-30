@@ -67,13 +67,15 @@ if (!new Set((db.prepare('pragma table_info(tasks)').all() as { name: string }[]
   // What the latest run used (asked 2026-12-18: show which Claude a build runs on): model id, effort, permission mode, and
   // run_why: Auto's reason when Auto picked, null when it didn't.
   for (const k of ['run_model', 'run_effort', 'run_mode', 'run_why']) if (!c.has(k)) db.exec(`alter table tasks add column ${k} text`); }
+if (!cols.has('done_at')) db.exec('alter table tasks add column done_at text');   // marked done, or put away by the cleanup (cleanup.ts): out of the lists
+if (!cols.has('done_by')) db.exec('alter table tasks add column done_by text');   // 'you' or 'cleanup': only 'you' means done
 // Waiting for room on the Mac (ADR 0041): status 'queued' plus what to start when there is room, why it waits, and since when.
 { const c = new Set((db.prepare('pragma table_info(tasks)').all() as { name: string }[]).map(c => c.name));
   for (const k of ['run_request', 'wait_reason', 'wait_since', 'next_message', 'up_next'])   // next_message, up_next: session.ts
     if (!c.has(k)) db.exec(`alter table tasks add column ${k} text`); }
 // The finished builds this one was started on top of, or that were brought into it: [{id, commit}] (review.ts, ADR 0025).
 if (!new Set((db.prepare('pragma table_info(tasks)').all() as { name: string }[]).map(c => c.name)).has('builds_on')) db.exec("alter table tasks add column builds_on text not null default '[]'");
-export type Task = { id: string; project: string; prompt: string; status: string; branch: string | null; worktree: string | null;
+export type Task = { done_at?: string | null; done_by?: string | null; id: string; project: string; prompt: string; status: string; branch: string | null; worktree: string | null;
   session_id: string | null; result: string | null; cost_usd: number | null; created_at: string; updated_at: string;
   base_branch: string | null; base_commit: string | null; merged_commit: string | null; resume_failures: number; allowed_rules: string | null;
   auto_run: number; auto_started_at: string | null; auto_when: 'leftover' | 'reset'; auto_added_at: string | null; folder: string | null; moved_to?: string | null; next_message?: string | null; up_next?: string | null; took_back?: string | null;

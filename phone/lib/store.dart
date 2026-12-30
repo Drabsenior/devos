@@ -598,6 +598,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
           stuck.remove(data['id']);
           _ended(data['id'] as String);
         }
+      case 'task_updated':   // marked done, or put back: not a run that ended
+        tasks[(data as Json)['id'] as String] = data;
       case 'stopping':
         if (stopState[taskId!] != 'sent') _stopSentAt[taskId] = DateTime.now();
         stopState[taskId] = 'sent';
@@ -761,6 +763,32 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     final task = j['task'] as Json;
     tasks[task['id'] as String] = task;
     notifyListeners();
+  }
+
+  /// Mark a note or a build done ([what]: ideas/ or tasks/ and its id). Null once it is; else what to ask first, because
+  /// its build has changes that aren't merged (then call it again with [how]: merge, keep or discard).
+  Future<Json?> finishWork(String what, {String? how}) async => _applyDone(await _postLong('/api/$what/done', {'how': ?how}, 90));
+  /// Undo: back in the lists. What was merged stays merged.
+  Future<void> undoWork(String what) async => _applyDone(await _post('/api/$what/done', {'on': false}));
+
+  Json? _applyDone(Json j) {
+    if (j['ask'] != null) return j['ask'] as Json;
+    final t = j['task'] as Json?;
+    if (t != null) tasks[t['id'] as String] = t;
+    for (final i in (j['ideas'] as List).cast<Json>()) {
+      _putIdea(i);
+    }
+    notifyListeners();
+    return null;
+  }
+
+  /// The copies of builds on the Mac, and what the automatic cleanup did ([now]: clean up first).
+  Future<Json> cleanup({bool now = false}) async {
+    if (now) return _postLong('/api/cleanup', {}, 180);
+    final r = await http.get(Uri.parse('${pairing!.base}/api/cleanup'), headers: _headers).timeout(const Duration(seconds: 60));
+    final j = jsonDecode(r.body) as Json;
+    if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
+    return j;
   }
 
   /// Move a stopped or queued build to the project it belongs to. A stopped one starts again there (`inFolder`: in your

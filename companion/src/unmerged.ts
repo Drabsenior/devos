@@ -80,7 +80,7 @@ async function openFiles(dir: string): Promise<string[]> {
 
 /** Builds of a project that ended, or are going, on a branch of their own that isn't merged or thrown away. */
 export const unmergedBuilds = (project: string): Task[] =>
-  (db.prepare("select * from tasks where branch is not null and worktree is not null and status not in ('merged', 'discarded', 'queued')").all() as Task[]).filter(t => sameProject(t.project, project));
+  (db.prepare("select * from tasks where done_at is null and branch is not null and worktree is not null and status not in ('merged', 'discarded', 'queued')").all() as Task[]).filter(t => sameProject(t.project, project));
 
 /** The project's main branch: what its remote calls it, else main or master. */
 export async function mainBranch(repo: string): Promise<string | null> {

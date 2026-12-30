@@ -514,3 +514,9 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   written, on Threads always ("Write now"), with every earlier day (`daysummary.ts`, `phone/lib/day_screen.dart`). Also
   fixed: with no Claude Code sessions folder on the Mac, the threads' scan stayed "busy" for good after its first run.
   Tested: `daysummary-test.ts`, also with `--claude`; `phone/test/day_test.dart`. Not run on the real phone yet.
+- **A Done button, and automatic cleanup** (asked 2026-12-24, ADR 0044). Done on every open note and finished build: one tap, both
+  leave the lists, reminders stop, and the build's copy is removed; unmerged changes ask first (merge, keep the branch,
+  throw away). Finished notes are behind the "Done" filter. The Mac removes copies of merged and done builds by itself,
+  and of quiet ones after 3 days (the branch stays; the copy comes back on a follow-up). "Your Mac" shows what is
+  left and why, with "Clean up now". A finished run now reads "Finished"; "Done" is your word.
+  Tested: `cleanup-test.ts` 32/32; `phone/test/done_test.dart`. Not run on the real phone yet.

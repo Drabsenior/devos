@@ -7,6 +7,7 @@
 import { tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { batchGoing, db, getTask, now, type Task } from './db.ts';
 import { emit, subscribe } from './events.ts';
@@ -234,7 +235,8 @@ async function readyToMergeBranch(own: string, branch: string): Promise<Ready> {
 }
 
 /** What a merge would bring in: the last commit of the build's branch (`changes` commits what was left uncommitted). */
-const tip = (t: Task) => execFileSync('git', ['-C', t.worktree!, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+// Its copy may be gone (cleanup.ts): then the branch, in the project's own repository.
+const tip = (t: Task) => execFileSync('git', ['-C', existsSync(t.worktree!) ? t.worktree! : repoDir(t.project)!, 'rev-parse', existsSync(t.worktree!) ? 'HEAD' : `refs/heads/${t.branch}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
 /** The card for a call of start_build or merge_build; throws, in words for Claude, when there is nothing to tap. */
 export const ready = async (project: string, name: string, i: Input): Promise<Ready> => name === MERGE_TOOL ? readyToMerge(project, i) : readyToBuild(project, i);

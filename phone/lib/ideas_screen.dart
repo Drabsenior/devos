@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'clock.dart';
 import 'batch_screen.dart' show BatchButton, PickBar, PrepareButton, justPicking, pickNote, pickable, stopPicking;
 import 'busy.dart';
+import 'done.dart';
 import 'due_screen.dart' show dueDay, daysUntil;
 import 'note_screen.dart' show NoteScreen, showNote;
 import 'project_screen.dart' show showProject;
@@ -55,6 +56,15 @@ class NotMergedLabel extends StatelessWidget {
 /// Back on the notes lists, still marked built; "Undo" puts it in Done again.
 Future<void> bringBack(BuildContext context, Store store, String id) async {
   final m = ScaffoldMessenger.of(context);
+  if (store.ideas[id]?['status'] == 'done') {   // marked done: open again, where it stood
+    try {
+      await store.undoWork('ideas/$id');
+      m.showSnackBar(const SnackBar(content: Text('Back on your notes')));
+    } catch (e) {
+      m.showSnackBar(SnackBar(content: Text('$e'.replaceFirst('Exception: ', ''))));
+    }
+    return;
+  }
   Future<void> set(bool done) async {
     try {
       await store.updateIdea(id, {'in_done': done});
@@ -310,7 +320,8 @@ class _NotesScreenState extends State<NotesScreen> {
     super.dispose();
   }
 
-  /// Notes that match the filters: any state (done ones too), newest first.
+  /// Notes that match the filters, newest first. Finished ones (done, deployed, dropped) are out of the way unless you ask
+  /// for them with "Done", or search: then every state.
   List<Json> _matching(List<Json> all) {
     final q = _q.text.trim().toLowerCase();
     final now = DateTime.now();
@@ -997,18 +1008,37 @@ class NoteTile extends StatelessWidget {
         // its own item for screen readers, not merged into the project card
         contentPadding: EdgeInsets.zero,
         dense: true,
+        // The tick (in the colour of its urgency) marks it done; in a list you ordered, its place comes first.
         leading: pick
             ? Checkbox(value: store.picking!.contains(id), onChanged: (_) => pickNote(store, id))
-            : number != null
-            ? SizedBox(
-                width: 22,
+            : Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (number != null)
+              SizedBox(
+                width: 18,
                 child: Text(
                   '$number',
                   textAlign: TextAlign.center,
                   style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.primary),
                 ),
-              )
-            : CircleAvatar(radius: 6, backgroundColor: urgencyColor(u)),
+              ),
+            openStatuses.contains(status)
+                ? DoneTick(store: store, note: idea['id'] as String, color: urgencyColor(u))
+                // In Done, the button at the end brings it back.
+                : status == 'done' && !inDone(idea)
+                ? BusyIconButton(
+                    tooltip: 'Put it back',
+                    icon: Icon(Icons.check_circle, color: theme.colorScheme.outline),
+                    onPressed: () => store.undoWork('ideas/${idea['id']}'),
+                  )
+                : Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Icon(status == 'dropped' ? Icons.remove_circle_outline : Icons.check_circle, size: 20, color: theme.colorScheme.outline),
+                  ),
+          ],
+        ),
+        horizontalTitleGap: 4,
         minLeadingWidth: 12,
         // When it was added, on a line of its own above the title (asked 2026-12-29: it was lost among the rest below).
         title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [

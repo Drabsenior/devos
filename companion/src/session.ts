@@ -6,7 +6,7 @@
 import { randomBytes } from 'node:crypto';
 import { db, getTask, now, type Task } from './db.ts';
 import { emit, subscribe } from './events.ts';
-import { resume, endIdleRun, runStates } from './agent.ts';
+import { resume, endIdleRun, ensureCopy, runStates } from './agent.ts';
 import { getActivity, startBuild } from './ingest.ts';
 import { createIdea, getIdea, ideaToTask, NOTE_MAX } from './ideas.ts';
 import { undeliveredCount } from './needs.ts';
@@ -57,6 +57,7 @@ export function moreFor(t: Task, chatId: string | null, text: string): Built {
     endIdleRun(t.id);
     return { how: 'queued', task_id: t.id, text };
   }
+  ensureCopy(t.id);   // cleaned up (cleanup.ts): its point needs the copy
   const point = checkpoint(t);
   followUp(t.id, chatId, text);
   return { how: 'sent', task_id: t.id, point, event: lastMessage(t.id), waited: !!getTask(t.id)!.run_request };

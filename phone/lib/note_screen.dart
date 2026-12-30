@@ -5,6 +5,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'busy.dart';
+import 'done.dart';
 import 'due_screen.dart' show DoneWhy, DueEditor;
 import 'ideas_screen.dart';
 import 'inbox_screen.dart' show CaptureBar, ThoughtCard, showError, PickedLine, pickedThought;
@@ -269,6 +270,15 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
         appBar: AppBar(
           title: idea == null ? const Text('Filing…') : null,
           actions: [
+            if (idea != null && openStatuses.contains(idea['status']))
+              BusyButton.tonal(
+                style: FilledButton.styleFrom(visualDensity: VisualDensity.compact, padding: const EdgeInsets.symmetric(horizontal: 14)),
+                label: const Text('Mark done'),
+                onPressed: () async {
+                  final nav = Navigator.of(context);
+                  if (await markDone(context, store, note: _ideaId!) && mounted && nav.canPop()) nav.pop();
+                },
+              ),
             const HomeButton(),
             if (idea != null) OwnWindowButton('note:$_ideaId'),
             if (idea != null)
@@ -676,7 +686,8 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
     const SizedBox(height: 4),
     Wrap(spacing: 6, runSpacing: 4, children: [
       for (final s in statusesFor(idea))
-        ChoiceChip(label: Text(statusLabel({...idea, 'status': s})), selected: status == s, onSelected: (_) => _change({'status': s})),
+        ChoiceChip(label: Text(statusLabel({...idea, 'status': s})), selected: status == s || (s == 'done' && idea['project'] == general && status == 'deployed'),
+            onSelected: (_) => s == 'done' && open ? markDone(context, store, note: idea['id'] as String) : _change({'status': s})),
     ]),
     if ((idea['has_code'] == true && status == 'idea') || (idea['task_id'] != null && store.tasks.containsKey(idea['task_id']))) ...[
       const SizedBox(height: 14),

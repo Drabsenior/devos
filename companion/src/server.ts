@@ -16,10 +16,11 @@ import { listThreads, threadDetail, setThread, moveThread, setThreads, buildThre
 import { listSummaries, makeSummary, todaysSummary } from './daysummary.ts';
 import { liveSessions, sessionActivity, recentSessions } from './live.ts';
 import { changes, merge, discard, folderChanges } from './review.ts';
+import { done, undone, sweep, cleanupStatus } from './cleanup.ts';
 import { projectFolder } from './context.ts';
 import { leaveCheck, approveLeave } from './leave.ts';
 import { addToken, notify, pushConfigured, listNotices, removeNotice, clearNotices } from './push.ts';
-import { fitToBase, startQueued, cancelWaiting } from './agent.ts';
+import { ensureCopy, fitToBase, startQueued, cancelWaiting } from './agent.ts';
 import { setMaxTasks } from './capacity.ts';
 import { autoStatus, setAutoSettings, setAutoRun } from './autorun.ts';
 import { recentPrompts, promptProjects, promptsOf } from './prompts.ts';
@@ -93,6 +94,7 @@ export function makeServer(token: string) {
           if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
           const b = await body(req);
           if (r === '/link') return send(res, 200, { link: await linkPhone(b.host == null ? undefined : String(b.host), b.port == null ? undefined : Number(b.port)) });
+          if (r === '/start') ensureCopy(b.task_id);
           if (r === '/start') return send(res, 200, { run: await startRun({ project: b.project ? String(b.project) : undefined, task_id: b.task_id ? String(b.task_id) : undefined, folder: b.folder ? String(b.folder) : undefined }) });
           if (r === '/reload') return send(res, 200, { result: await reload(b.full === true), run: phoneRun() });
           if (r === '/stop') { await stopRun(); return send(res, 200, { run: phoneRun() }); }
@@ -110,7 +112,7 @@ export function makeServer(token: string) {
         return send(res, 200, { servers: await devServers(1500), projects: url.searchParams.get('projects') === '1' ? startable() : undefined, ports: PREVIEW_PORTS });
       if (req.method === 'POST' && url.pathname === '/api/previews/start') {
         const b = await body(req);
-        try { return send(res, 200, { server: await startDev({ project: b.project, task_id: b.task_id, host: String(b.host ?? '') }) }); }
+        try { ensureCopy(b.task_id); return send(res, 200, { server: await startDev({ project: b.project, task_id: b.task_id, host: String(b.host ?? '') }) }); }
         catch (e) { return send(res, 422, { error: (e as Error).message }); }
       }
       if (req.method === 'POST' && url.pathname === '/api/previews/open') {
@@ -364,6 +366,7 @@ export function makeServer(token: string) {
       }
       if (req.method === 'POST' && url.pathname === '/api/terminals') {
         const b = await body(req);
+        ensureCopy(b.task_id);
         return send(res, 200, { terminal: openTerminal({ project: b.project ? String(b.project) : undefined, task_id: b.task_id ? String(b.task_id) : undefined }) });
       }
       const xm = url.pathname.match(/^\/api\/terminals\/([0-9a-f]{8})\/(close|screen)$/);
@@ -469,6 +472,16 @@ export function makeServer(token: string) {
         learnFromMessage(String(b.prompt ?? ''));   // spoken, then corrected before it started
         if (b.where === 'folder' && b.queue !== true) return send(res, 201, { task: startInFolder(String(b.project ?? ''), String(b.prompt ?? ''), b.pick) });
         return send(res, 201, { task: startTask(String(b.project ?? ''), String(b.prompt ?? ''), b.queue === true, [], b.pick) });
+      }
+      // Done, on a note or a build: { how } once the phone has asked what to do with unmerged work; { on: false } undoes it.
+      const dn = url.pathname.match(/^\/api\/(ideas|tasks)\/([0-9a-f]{8})\/done$/);
+      if (dn && req.method === 'POST') {
+        const b = await body(req); const w = dn[1] === 'ideas' ? { idea: dn[2] } : { task: dn[2] };
+        return send(res, 200, b.on === false ? undone(w) : await done(w, b.how));
+      }
+      if (url.pathname === '/api/cleanup') {
+        if (req.method === 'POST') await sweep();
+        if (req.method === 'GET' || req.method === 'POST') return send(res, 200, await cleanupStatus());
       }
       if (url.pathname === '/api/leave-check') {
         if (req.method === 'GET') return send(res, 200, await leaveCheck());

@@ -79,6 +79,8 @@ export function dayItems(since: string, until: string): Item[] {
     const t = tid ? getTask(tid) : undefined, did = t && ran.get(t.id);
     if (!t || t.moved_to) return null;   // moved to the project it belongs to: told by the build there
     const detail = [`asked: ${clip(t.prompt, 200)}`, t.result && `its last report: ${clip(t.result, 350)}`].filter(Boolean).join(' — ');
+    // Marked done by them that day (cleanup.ts): finished, whether or not anything ran or was merged.
+    if (t.done_by === 'you' && t.done_at && within(t.done_at)) return { section: 'finished', sure: true, says, detail };
     if (!did) return within(t.created_at) && t.status === 'queued' ? { section: 'other', sure: true, says: 'Queued to be built: not started yet', detail } : null;
     if (t.status === 'merged') return { section: 'finished', sure: true, says, detail };
     if (t.status === 'discarded') return { section: 'other', sure: true, says, detail };

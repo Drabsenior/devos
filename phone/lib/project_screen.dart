@@ -3,8 +3,9 @@
 import 'package:flutter/material.dart';
 
 import 'ideas_screen.dart' show NoteTile, noteRank, projectLabel, projectsOf, statusLabels, general, swipeNote, inDone, onList, bringBackButton;
-import 'screens.dart' as s show TaskScreen, statusLabel, taskStatusIcon, taskWorksIn, newTask, ConnectionChip, DontAskSwitch, EnvSwitch;
+import 'screens.dart' as s show TaskScreen, statusLabel, taskTrailing, taskWorksIn, newTask, ConnectionChip, DontAskSwitch, EnvSwitch;
 import 'activities_screen.dart';
+import 'done.dart' show taskOpen;
 import 'git_card.dart';
 import 'look.dart';
 import 'store.dart';
@@ -33,7 +34,7 @@ class ProjectScreen extends StatelessWidget {
           final tasks = store.sortedTasks.where((t) => s.taskWorksIn(t, project)).toList();
           final notes = store.ideas.values.where((i) => projectsOf(i).contains(project)).toList()
             ..sort((a, b) => noteRank(a).compareTo(noteRank(b)));
-          final finished = tasks.where((t) => const {'merged', 'discarded'}.contains(t['status'])).toList();
+          final finished = tasks.where((t) => !taskOpen(t)).toList();
           final hasCode = store.projects.contains(project);
           final detail = store.projectDetails.where((p) => p['name'] == project).firstOrNull;
           final desc = detail?['description'] as String?;
@@ -49,7 +50,7 @@ class ProjectScreen extends StatelessWidget {
                 child: ListTile(
                   title: Text(t['prompt'] as String, maxLines: 2, overflow: TextOverflow.ellipsis),
                   subtitle: Text(s.statusLabel(t)),
-                  trailing: s.taskStatusIcon(t['status'] as String),
+                  trailing: s.taskTrailing(store, t),
                   onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => s.TaskScreen(store: store, taskId: t['id'] as String))),
                 ),
               );
@@ -120,9 +121,9 @@ class ProjectScreen extends StatelessWidget {
               if (tasks.length == finished.length)
                 Padding(padding: const EdgeInsets.all(8), child: Text('Nothing open.', style: theme.textTheme.bodyMedium)),
               for (final (name, set) in _taskGroups)
-                if (tasks.any((t) => set.contains(t['status']))) ...[
-                  heading(name, tasks.where((t) => set.contains(t['status'])).length),
-                  for (final t in tasks.where((t) => set.contains(t['status']))) task(t),
+                if (tasks.any((t) => taskOpen(t) && set.contains(t['status']))) ...[
+                  heading(name, tasks.where((t) => taskOpen(t) && set.contains(t['status'])).length),
+                  for (final t in tasks.where((t) => taskOpen(t) && set.contains(t['status']))) task(t),
                 ],
               folded('Finished', [for (final t in finished) task(t)]),
               Padding(padding: const EdgeInsets.fromLTRB(4, 24, 4, 0), child: Text('Notes', style: theme.textTheme.titleLarge)),

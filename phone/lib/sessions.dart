@@ -17,6 +17,7 @@ import 'note_screen.dart' show showNote;
 import 'prompts_screen.dart' show ProjectPromptsScreen, ago;
 import 'screens.dart' show TaskScreen, statusLabel, taskStatusIcon;
 import 'store.dart';
+import 'done.dart';
 
 /// All the tokens in a task's `tokens` ({model: {in, out, cache_read, cache_write}}); a task row carries it as JSON text.
 int tokenCount(Object? tokens) {
@@ -56,13 +57,14 @@ bool notMerged(Json t) => t['status'] == 'done' && t['worktree'] != null;
 }
 
 class SessionRow extends StatelessWidget {
-  const SessionRow({super.key, required this.leading, required this.title, required this.word, required this.color, required this.about, required this.onTap});
+  const SessionRow({super.key, required this.leading, required this.title, required this.word, required this.color, required this.about, required this.onTap, this.trailing});
   final Widget leading;
   final String title, word;
   final Color color;
   /// Project, when, what it used.
   final List<String> about;
   final VoidCallback onTap;
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
@@ -83,7 +85,7 @@ class SessionRow extends StatelessWidget {
           overflow: TextOverflow.ellipsis,
           style: theme.textTheme.bodySmall,
         ),
-        trailing: const Icon(Icons.chevron_right),
+        trailing: trailing ?? const Icon(Icons.chevron_right),
         onTap: onTap,
       ),
     );
@@ -118,11 +120,13 @@ class SessionsSection extends StatelessWidget {
         color: color,
         about: [if (!going) ago((t['updated_at'] ?? t['created_at']) as String?), projectLabel(t['project']), usedLabel(t), if (t['status'] == 'interrupted') 'open to continue'],
         onTap: () => go(TaskScreen(store: store, taskId: t['id'] as String)),
+        // Finished with: one tap takes it out of the lists (done.dart).
+        trailing: !going && canFinish(t) ? DoneButton(store: store, task: t['id'] as String) : null,
       );
     }
 
     // A running batch's builds are in its own card.
-    final builds = store.sortedTasks.where((t) => jobOrder.contains(t['status']) && !inRunningBatch(store, t['id'] as String)).toList()
+    final builds = store.sortedTasks.where((t) => t['done_at'] == null && jobOrder.contains(t['status']) && !inRunningBatch(store, t['id'] as String)).toList()
       ..sort((a, b) => jobOrder.indexOf(a['status'] as String).compareTo(jobOrder.indexOf(b['status'] as String)));
     final investigating = store.activities.values.where((a) => a['investigate'] == 'running').toList(), inLine = investigationQueue(store);
     final word = store.activities.values.where(waitsForWord).length;
@@ -165,7 +169,7 @@ class SessionsSection extends StatelessWidget {
     final folders = {for (final l in store.liveSessions) '${l['folder']}'.split('/').last, for (final s in closed) '${s['project']}'};
     final ended = <(String, Widget Function())>[
       for (final t in store.tasks.values)
-        if (!jobOrder.contains(t['status']) && t['status'] != 'discarded') ('${t['updated_at'] ?? t['created_at']}', () => task(t)),
+        if (t['done_at'] == null && !jobOrder.contains(t['status']) && t['status'] != 'discarded') ('${t['updated_at'] ?? t['created_at']}', () => task(t)),
       for (final l in store.liveSessions)
         if (!liveActive(l)) ('${l['last_at']}', () => LiveRow(store: store, session: l)),
       // Closed on the Mac: it stays here (asked 2026-12-24: "even finished, the session should be shown").

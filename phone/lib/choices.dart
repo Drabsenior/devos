@@ -155,6 +155,7 @@ const _finished = ['done', 'failed', 'interrupted', 'waiting_you', 'needs_you'];
   const none = (options: <Json>[], pick: null);
   final status = store.tasks[taskId]?['status'];
   if (status == null || const ['merged', 'discarded', 'queued'].contains(status)) return none;
+  if (store.tasks[taskId]?['done_at'] != null) return none;
   String? pick;
   for (final e in (store.log[taskId] ?? const <Json>[]).reversed) {
     if (e['kind'] == 'resumed') {

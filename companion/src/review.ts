@@ -1,9 +1,9 @@
 // Reviewing, merging and discarding a task's work (ADR 0005). The merge commit is built in git's object store
 // (`merge-tree` + `commit-tree`), so no checkout is touched while it is made. The user's checkout of the base branch
 // then only moves by a fast-forward, which git refuses if it would overwrite uncommitted changes.
-import { execFileSync } from 'node:child_process';
-import { readFileSync, statSync } from 'node:fs';
-import { existsSync, rmSync } from 'node:fs';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { DATA } from './config.ts';
@@ -141,7 +141,7 @@ export function restore(t: Task, p: Point): boolean {
 }
 
 const baseOf = (c: Copy) => (c.base_branch ?? currentBranch(repoOf(c)).branch);
-const FINISHED = ['done', 'failed', 'interrupted'];
+export const FINISHED = ['done', 'failed', 'interrupted'];
 
 export type FileChange = { path: string; status: string; additions: number | null; deletions: number | null; patch: string; truncated_lines: number };
 /** builds_on: builds it stands on that aren't merged yet, which go first. */
@@ -259,6 +259,8 @@ export function takeBack(t: Task, b: Before) {
 /** One copy's diff against where it started, and whether it merges. `shown`: diff lines already sent, over all copies. */
 function changesIn(c: Copy, branch: string, shown: { total: number }) {
   const repo = repoOf(c); const base = baseOf(c);
+  // Cleaned up with its copy, because everything in it was in the base already (cleanup.ts).
+  if (!run(repo, ['rev-parse', '-q', '--verify', `refs/heads/${branch}`]).ok) return { project: c.project, repo, base, merge: 'nothing' as Kind, conflicts: [] as string[], commits: 0, files: [] as FileChange[] };
   const mb = startOf(repo, { base_commit: c.base_commit, branch }, base);
   const commits = Number(git(repo, ['rev-list', '--count', `${mb}..${branch}`]).trim());
   const statuses = new Map<string, string>(), stats = new Map<string, [number | null, number | null]>();
@@ -317,7 +319,7 @@ export function changes(id: string): Changes {
 
 let queue: Promise<unknown> = Promise.resolve();
 /** Merges and discards run one at a time. */
-const serial = <T>(f: () => T): Promise<T> => { const p = queue.then(f); queue = p.catch(() => {}); return p; };
+const serial = <T>(f: () => T | Promise<T>): Promise<T> => { const p = queue.then(f); queue = p.catch(() => {}); return p; };
 
 const BLOCKED = 'it has uncommitted changes in files this merge touches. Commit or stash them on the Mac, then merge again.';
 
@@ -424,19 +426,18 @@ export const replaceCopy = (id: string) => serial(() => {
 
 /** Builds merged outside DevOS (by hand at the Mac): every commit they made is in the base branch now. They are marked
  *  merged, so their note reads built instead of "Building" for days (2026-12-23: one did, for five). A build that made
- *  no commits isn't touched. Its copy and branch stay where they are; nothing is deleted. */
+ *  no commits isn't touched. Its copy and branch go with the next cleanup (cleanup.ts). */
 export function reconcileMerged(): string[] {
   const found: string[] = [];
   const rows = db.prepare("select * from tasks where status in ('done', 'failed', 'interrupted') and branch is not null and base_commit is not null").all() as Task[];
   for (const t of rows) {
     const states = copiesOf(t).map(c => {
-      let repo: string | null = null;
-      try { repo = repoOf(c); } catch {
-        if (c.worktree) { const r = run(c.worktree, ['rev-parse', '--path-format=absolute', '--git-common-dir']); if (r.ok) repo = r.out.trim().replace(/\/\.git$/, ''); }
-      }
+      const repo = repoFor(c);
       if (!repo) return null;
       const base = c.base_branch ?? currentBranch(repo).branch;
       if (!base) return null;
+      // A branch a cleanup removed had nothing of its own in it (cleanup.ts).
+      if (!run(repo, ['rev-parse', '-q', '--verify', `refs/heads/${t.branch}`]).ok) return { repo, base, made: 0, left: 0 };
       const made = run(repo, ['rev-list', '--count', `${c.base_commit}..${t.branch}`]);
       const left = run(repo, ['rev-list', '--count', `${base}..${t.branch}`]);
       return made.ok && left.ok ? { repo, base, made: Number(made.out), left: Number(left.out) } : null;
@@ -451,6 +452,39 @@ export function reconcileMerged(): string[] {
   }
   return found;
 }
+
+/** The repository a task's branch is in, also when its project isn't linked any more (then through its copy). */
+export function repoFor(t: { project: string; worktree: string | null }): string | null {
+  try { return repoOf(t); } catch {
+    const r = t.worktree && existsSync(t.worktree) ? run(t.worktree, ['rev-parse', '--path-format=absolute', '--git-common-dir']) : null;
+    return r?.ok ? r.out.trim().replace(/\/\.git$/, '') : null;
+  }
+}
+
+const removing = new Set<string>();
+/** Its copy is being removed right now: a follow-up has to wait a moment. */
+export const beingRemoved = (id: string) => removing.has(id);
+
+/** Remove a finished task's copies (cleanup.ts decided they can go), in the background: a copy can hold gigabytes. A
+ *  branch goes only when all of it is in the base branch, or the task was discarded. False if any copy stayed. */
+export const removeCopy = (id: string): Promise<boolean> => serial(async () => {
+  const t = getTask(id);
+  if (!t || ![...FINISHED, 'merged', 'discarded'].includes(t.status)) return false;   // it may have been resumed meanwhile
+  const here = copiesOf(t).filter(c => c.worktree && existsSync(c.worktree)).map(c => ({ ...c, repo: repoFor(c) }));
+  if (!here.length || here.some(c => !c.repo)) return false;
+  removing.add(id);
+  try {
+    // Without --force, git itself refuses when something changed since it was looked at.
+    for (const c of here) await promisify(execFile)('git', ['-C', c.repo!, 'worktree', 'remove', ...(t.status === 'discarded' ? ['--force'] : []), c.worktree!]);
+  } catch (e) { console.error(`[cleanup] ${t.id}: ${String((e as any).stderr ?? e).trim().slice(0, 300)}`); return false; }
+  finally { removing.delete(id); }
+  for (const c of copiesOf(t)) {
+    const repo = repoFor(c); if (!repo) continue;
+    const left = c.base_branch ? run(repo, ['rev-list', '--count', `refs/heads/${c.base_branch}..refs/heads/${t.branch}`]) : null;
+    if (t.status === 'discarded' || (left?.ok && left.out.trim() === '0')) run(repo, ['branch', '-D', t.branch!]);
+  }
+  return true;
+});
 
 /** Remove the task's worktree and branch (its work is either merged or deliberately thrown away). */
 function cleanup(t: Task) {

@@ -35,7 +35,7 @@ class StatsBar extends StatelessWidget {
     Json? w(String n) => ws.where((x) => x['window'] == n).firstOrNull;
     final today = store.usage?['today'] as Json?;
     final used = tokenLabel((today?['tasks_tokens'] as num? ?? 0).toInt()).replaceFirst(' tokens', '');
-    final tasks = store.tasks.values;
+    final tasks = store.tasks.values.where((t) => t['done_at'] == null);
     final needs = store.openNeeds.length + store.pending().length + tasks.where((t) => t['status'] == 'needs_you').length;
     final review = tasks.where((t) => const {'done', 'failed'}.contains(t['status'])).length;
     final due = ((store.due?['items'] as List?) ?? const []).cast<Json>().where((i) => (i['days'] as num) <= 0).toList();

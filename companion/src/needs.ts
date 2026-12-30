@@ -235,6 +235,14 @@ export function answerNeed(id: string, b: { action?: unknown; note?: unknown; va
   return done;
 }
 
+/** The task was marked done: what it still asked for isn't needed any more. */
+export function skipNeeds(taskId: string) {
+  for (const n of openNeeds(taskId)) {
+    db.prepare("update task_needs set status = 'skipped', note = 'Marked done', answered_at = ? where id = ?").run(now(), n.id);
+    emit(taskId, 'need', view(get(n.id)!));
+  }
+}
+
 /** What a task that waited for the developer is told once everything is answered; marks the answers told. */
 export const answeredMessage = (taskId: string) =>
   `${undelivered(taskId)}\n\nEverything you asked the developer for is answered. Carry on: do the steps that needed it (and the checks that depend on it), then finish.`;

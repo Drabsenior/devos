@@ -19,6 +19,7 @@ import { startUsage } from './usage.ts';
 import { startTerminals } from './terminal.ts';
 import { startIdeas } from './ideas.ts';
 import { reconcileMerged } from './review.ts';
+import { startCleanup } from './cleanup.ts';
 import { startAutorun } from './autorun.ts';
 import { startBatches } from './batch.ts';
 import { startPrompts } from './prompts.ts';
@@ -49,6 +50,7 @@ startTerminals();
 startIdeas();   // its listener first, so a build found merged by hand also marks its note built
 const merged = () => { try { const f = reconcileMerged(); if (f.length) console.log(`[review] merged outside DevOS: ${f.join(', ')}`); } catch (e) { console.error('[review] reconcile:', e); } };
 setTimeout(merged, 20_000).unref(); setInterval(merged, 30 * 60_000).unref();
+startCleanup();   // copies of builds that are done with, and other leftovers
 startAutorun();
 startBatches();   // several notes built as one batch (ADR 0023): goes on where a restart cut it off
 startPrompts();

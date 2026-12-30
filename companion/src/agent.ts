@@ -13,7 +13,7 @@ import { buildPick, deployPick, quickPick, LIGHT_RULE } from './auto.ts';
 import { replyRule } from './reply.ts';
 import { db, now, getTask, pendingApprovals, updateTask, alsoOf, copiesOf, type Task } from './db.ts';
 import { emit, subscribe } from './events.ts';
-import { bringIn, changes, checkpoint, currentBranch, snapshot, takeBack, type Point, type startPoint } from './review.ts';
+import { beingRemoved, bringIn, changes, checkpoint, currentBranch, FINISHED, snapshot, takeBack, type Point, type startPoint } from './review.ts';
 import { canReachApi, looksOffline } from './net.ts';
 import { setBusy, setOnline, asleepMsSince } from './power.ts';
 import { guardFor, label, danger, withoutExclusions, remote, OUTWARD } from './memory.ts';
@@ -75,7 +75,8 @@ type RunRequest = { kind: 'new'; from?: From } | { kind: 'folder' } | { kind: 'c
 function admit(taskId: string, req: RunRequest, force = false): Task {
   const why = force ? null : waitingTasks() ? 'other tasks are ahead of it' : noRoom(activeTasks());
   if (!why) return launch(taskId, req);
-  const task = updateTask(taskId, { status: 'queued', run_request: JSON.stringify(req), wait_reason: why, wait_since: now() });
+  // A follow-up on a build marked done brings it back into the lists, also while it waits.
+  const task = updateTask(taskId, { status: 'queued', run_request: JSON.stringify(req), wait_reason: why, wait_since: now(), ...(req.kind === 'resume' || req.kind === 'fresh' ? { done_at: null } : {}) });
   emit(taskId, 'note', { text: `Waiting for room on the Mac: ${why}. It starts by itself.` });
   emit(taskId, 'task', task); refreshBusy();
   return task;
@@ -89,6 +90,7 @@ function launch(taskId: string, req: RunRequest): Task {
   else if (req.kind === 'resume' || req.kind === 'fresh') {
     if (req.kind === 'resume' && req.from === 'merged') reopenCopy(getTask(taskId)!);
     task = getTask(taskId)!;
+    if (task.worktree && task.branch) task = bringBack(task);
     const dir = task.worktree ?? task.folder;
     if (!dir || !existsSync(dir)) throw new Error(task.folder ? `the folder ${task.folder} is gone` : "the task's copy of the project is gone");
   } else task = getTask(taskId)!;
@@ -96,7 +98,7 @@ function launch(taskId: string, req: RunRequest): Task {
   const taken = task.took_back, mark = req.kind === 'resume' ? req.mark : undefined;
   const marked = mark?.pick !== undefined && mark.point === undefined ? { ...mark, point: checkpoint(task) } : mark;
   const fresh = req.kind === 'fresh' ? [req.message, taken, handover(task)].filter(Boolean).join('\n\n') : '';   // before its 'resumed' below
-  task = updateTask(taskId, { status: 'running', ...clear, ...(req.kind === 'resume' || req.kind === 'fresh' ? { took_back: null } : {}) });
+  task = updateTask(taskId, { status: 'running', ...clear, ...(req.kind === 'resume' || req.kind === 'fresh' ? { took_back: null, done_at: null } : {}) });
   if (waited) emit(taskId, 'note', { text: 'There is room on the Mac now: starting.' });
   if (req.kind === 'resume') emit(taskId, 'resumed', { message: req.message, auto: req.auto, ...marked });
   if (req.kind === 'fresh') emit(taskId, 'resumed', { message: req.message, auto: false, fresh: true });
@@ -284,7 +286,8 @@ export function resume(taskId: string, message = 'continue', auto = false, mark?
     if (!message.trim() || message.trim() === 'continue') throw new Error("Say what's still wrong or what to do next.");
   } else {
     const dir = t.worktree ?? t.folder;
-    if (!dir || !existsSync(dir)) throw new Error(t.folder ? `the folder ${t.folder} is gone` : "the task's copy of the project is gone");
+    // A copy the cleanup removed comes back when it starts (bringBack); the developer's own folder can't.
+    if (!dir || (!existsSync(dir) && !(t.worktree && t.branch))) throw new Error(t.folder ? `the folder ${t.folder} is gone` : "the task's copy of the project is gone");
   }
   if (!message.trim()) throw new Error('empty message');
   return admit(taskId, { kind: 'resume', message, auto, from: t.status, mark });
@@ -317,7 +320,7 @@ export function startFresh(taskId: string, message: string): Task {
   if (!t) throw new Error('unknown task');
   if (!RESUMABLE.includes(t.status) || t.status === 'merged') throw new Error(`task is ${t.status}`);
   if (!t.worktree) throw new Error('this task worked in your folder, not its own copy');
-  if (!existsSync(t.worktree)) throw new Error("the task's copy of the project is gone");
+  if (!existsSync(t.worktree) && !t.branch) throw new Error("the task's copy of the project is gone");
   if (!message.trim()) throw new Error('empty message');
   return admit(taskId, { kind: 'fresh', message, from: t.status });
 }
@@ -325,6 +328,7 @@ export function startFresh(taskId: string, message: string): Task {
 /** "Fit it in" (ADR 0025): a finished build that conflicts with its base branch. DevOS brings the branch into the build's copy,
  *  and its own session settles what both changed. Nothing is merged: that is still the developer's tap. */
 export function fitToBase(taskId: string): Task {
+  ensureCopy(taskId);
   const c = changes(taskId), t = getTask(taskId)!;
   if (!['done', 'failed', 'interrupted'].includes(t.status)) throw new Error(`task is ${t.status}`);
   if (c.merge !== 'conflict') throw new Error(`it has no conflicts with ${c.base}`);
@@ -341,10 +345,14 @@ export function fitToBase(taskId: string): Task {
  *  it changes now goes to review and merge again, as a diff from the new starting point. */
 function reopenCopy(t: Task): Task {
   if (!t.worktree || !t.branch) throw new Error('this task worked in your folder, not its own copy');
+  if (beingRemoved(t.id)) throw new Error('its old copy is being cleaned up: try again in a moment');
   const found = copiesOf(t).map(c => {
     const repo = repoDir(c.project);
     if (!repo) throw new Error(`${c.project} has no folder tasks can work in`);
-    if (existsSync(c.worktree!)) throw new Error(`${c.worktree} is in the way: move it, then try again`);
+    if (existsSync(c.worktree!)) {   // merged by hand, and not cleaned up yet. Git refuses if it has uncommitted changes.
+      try { execFileSync('git', ['-C', repo, 'worktree', 'remove', c.worktree!], { stdio: 'pipe' }); }
+      catch { throw new Error(`its old copy ${c.worktree} has changes that aren't committed: commit or move them on the Mac, then try again`); }
+    }
     return { ...c, repo };
   });
   const reopened = found.map(c => {
@@ -362,6 +370,43 @@ function reopenCopy(t: Task): Task {
   const task = updateTask(t.id, { base_branch: own.base_branch, base_commit: own.base_commit, merged_commit: null, ...(others.length ? { also: JSON.stringify(others) } : {}) });
   emit(t.id, 'reopened', { base: own.base_branch, commit: own.base_commit.slice(0, 12) });
   return task;
+}
+
+/** A finished build whose copies were cleaned up (cleanup.ts): each again, from its branch; from the base branch where
+ *  there was nothing of its own, so the branch went too. */
+function bringBack(t: Task): Task {
+  if (beingRemoved(t.id)) throw new Error('its copy is being cleaned up: try again in a moment');
+  const gone = copiesOf(t).filter(c => c.worktree && !existsSync(c.worktree)).map(c => {
+    const repo = repoDir(c.project);
+    if (!repo) throw new Error(`${c.project} has no folder tasks can work in`);
+    return { ...c, repo };
+  });
+  if (!gone.length) return t;
+  mkdirSync(WORKTREES_DIR, { recursive: true });
+  const rebased = new Map<string, { base_branch: string; base_commit: string }>();
+  for (const c of gone) {
+    const git = (...a: string[]) => execFileSync('git', ['-C', c.repo, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    git('worktree', 'prune');
+    let kept = true; try { git('rev-parse', '-q', '--verify', `refs/heads/${t.branch}`); } catch { kept = false; }
+    if (kept) git('worktree', 'add', '-q', c.worktree!, t.branch!);
+    else {
+      let base = c.base_branch ?? '', commit = '';
+      try { commit = base ? git('rev-parse', '--verify', `refs/heads/${base}`) : ''; } catch {}
+      if (!commit) ({ branch: base, commit } = currentBranch(c.repo));
+      git('worktree', 'add', '-q', '-b', t.branch!, c.worktree!, commit);
+      rebased.set(c.project, { base_branch: base, base_commit: commit });
+    }
+    syncEnv(c.project, c.worktree!);
+  }
+  if (!rebased.size) return t;
+  const also = alsoOf(t).map(c => ({ ...c, ...rebased.get(c.project) }));
+  return updateTask(t.id, { ...rebased.get(t.project), ...(also.length ? { also: JSON.stringify(also) } : {}) });
+}
+
+/** Before a terminal, a preview, a run on the phone or git work in a build's copy: bring it back if it was cleaned up. */
+export function ensureCopy(taskId: unknown) {
+  const t = getTask(String(taskId ?? ''));
+  if (t?.worktree && t.branch && FINISHED.includes(t.status) && copiesOf(t).some(c => c.worktree && !existsSync(c.worktree))) bringBack(t);
 }
 
 /** Stop a run: ends Claude's turn and any background commands it left running. Safe to repeat (the phone resends a

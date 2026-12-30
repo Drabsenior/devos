@@ -6,6 +6,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import 'clock.dart';
 import 'busy.dart';
+import 'done.dart';
 import 'kept.dart';
 import 'talking.dart';
 import 'phone_notes.dart' show PhoneNotesScreen, WaitingLines, closeSheet, tellSent;
@@ -177,7 +178,7 @@ class _ConnectionDialog extends StatelessWidget {
 const _statusLabels = {
   'running': 'Running',
   'waiting_approval': 'Needs you',
-  'done': 'Done',
+  'done': 'Finished',
   'failed': 'Failed',
   'interrupted': 'Stopped',
   'merged': 'Merged',
@@ -202,6 +203,7 @@ String statusLabel(Json t) {
   if (t['moved_to'] != null) return 'Moved to ${projectLabel(t['moved_to'] as String)}';
   if (waitsForRoom(t)) return 'Waits for room on the Mac';
   if (s == 'queued' && t['auto_run'] == 1) return 'Waits for an automatic run';
+  if (t['done_at'] != null && t['done_by'] != 'cleanup' && !_finished.contains(s)) return 'Done';
   final label = _statusLabels[s] ?? s;
   return t['auto_started_at'] != null && s != 'merged' && s != 'discarded' ? '$label · ran automatically' : label;
 }
@@ -277,7 +279,7 @@ class TasksScreen extends StatelessWidget {
   }
 
   static String _counts(List<Json> ts) {
-    int n(bool Function(String) f) => ts.where((t) => f(t['status'] as String)).length;
+    int n(bool Function(String) f) => ts.where((t) => taskOpen(t) && f(t['status'] as String)).length;
     final active = n((s) => _active.contains(s));
     final queued = n((s) => s == 'queued');
     final review = n((s) => _reviewable.contains(s));
@@ -361,12 +363,12 @@ class ProjectTasksScreen extends StatelessWidget {
         listenable: store,
         builder: (context, _) {
           final all = store.sortedTasks.where((t) => taskWorksIn(t, project)).toList();
-          final open = all.where((t) => !_finished.contains(t['status'])).toList();
-          final done = all.where((t) => _finished.contains(t['status'])).toList();
+          final open = all.where(taskOpen).toList();
+          final done = all.where((t) => !taskOpen(t)).toList();
           Widget row(Json t) => ListTile(
                 title: Text(t['prompt'] as String, maxLines: 2, overflow: TextOverflow.ellipsis),
                 subtitle: Text(statusLabel(t)),
-                trailing: taskStatusIcon(t['status'] as String),
+                trailing: taskTrailing(store, t),
                 onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => TaskScreen(store: store, taskId: t['id'] as String))),
               );
           return Scaffold(
@@ -377,7 +379,7 @@ class ProjectTasksScreen extends StatelessWidget {
               if (done.isNotEmpty)
                 ExpansionTile(
                   title: Text('Finished (${done.length})'),
-                  subtitle: const Text('Merged or discarded'),
+                  subtitle: const Text('Done, merged or discarded'),
                   children: [for (final t in done) row(t)],
                 ),
             ]),
@@ -390,6 +392,14 @@ class ProjectTasksScreen extends StatelessWidget {
         },
       );
 }
+
+/// A task row's end: how it's going, or "Done" once its run is over (with the icon only when something went wrong).
+Widget taskTrailing(Store store, Json t) => canFinish(t) && taskOpen(t)
+    ? Row(mainAxisSize: MainAxisSize.min, spacing: 8, children: [
+        if (!const {'done', 'interrupted'}.contains(t['status'])) taskStatusIcon(t['status'] as String),
+        DoneButton(store: store, task: t['id'] as String),
+      ])
+    : taskStatusIcon(t['status'] as String);
 
 Widget taskStatusIcon(String status) => switch (status) {
       'running' => const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
@@ -507,7 +517,7 @@ class _NewTaskSheetState extends State<NewTaskSheet> {
 }
 
 /// A build that can go to another project: stopped, or not started yet.
-bool canMoveTask(Json t) => t['moved_to'] == null && !followUpWaits(t) && const {'queued', 'interrupted', 'failed', 'needs_you'}.contains(t['status']);
+bool canMoveTask(Json t) => t['moved_to'] == null && t['done_at'] == null && !followUpWaits(t) && const {'queued', 'interrupted', 'failed', 'needs_you'}.contains(t['status']);
 
 /// A build started in the wrong project (2026-12-27): pick the right one and it starts again there, with the same words.
 /// Returns its id there, or null when nothing moved.
@@ -1589,6 +1599,7 @@ class MacSheet extends StatelessWidget {
                     }
                   },
                 ),
+                CleanupCard(load: store.cleanup),
                 const Divider(),
                 Row(children: [
                   Expanded(
@@ -1943,6 +1954,20 @@ class _TaskActionsState extends State<_TaskActions> {
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: Wrap(spacing: 8, runSpacing: 4, children: [
+              // Tested, or not needed any more: out of the lists, with its note, and its copy cleaned up.
+              if (canFinish(t))
+                BusyButton(
+                  icon: Icons.check,
+                  label: const Text('Done'),
+                  onPressed: _busy
+                      ? null
+                      : () async {
+                          final nav = Navigator.of(context);
+                          if (await markDone(context, widget.store, task: id) && mounted && nav.canPop()) nav.pop();
+                        },
+                ),
+              if (t['done_at'] != null)
+                BusyButton.outlined(icon: Icons.undo, label: const Text('Put it back'), onPressed: () => widget.store.undoWork('tasks/$id')),
               if (canMoveTask(t))
                 BusyButton.outlined(
                   icon: Icons.drive_file_move_outlined,
@@ -1951,7 +1976,7 @@ class _TaskActionsState extends State<_TaskActions> {
                 ),
               // A moved build whose copy was kept: look at what it had changed, or discard it.
               if ((_reviewable.contains(status) || (t['moved_to'] != null && status == 'interrupted')) && t['branch'] != null)
-                FilledButton.icon(
+                FilledButton.tonalIcon(
                   icon: const Icon(Icons.difference),
                   label: const Text('Review changes'),
                   onPressed: () => Navigator.of(context)

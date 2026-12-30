@@ -282,6 +282,8 @@ export function stopDev(id: string) {
   } else started.delete(id);
   return { ok: true };
 }
+/** A task was marked done: the dev servers DevOS started in its copy end with it. */
+export function stopDevOf(taskId: string) { for (const s of started.values()) if (s.task_id === taskId && s.status !== 'exited') stopDev(s.id); }
 export const devLog = (id: string) => started.get(id)?.log ?? [];
 /** DevOS's dev servers end with the companion (they'd otherwise run on unseen). */
 export function stopAllDev() { for (const s of started.values()) if (s.status !== 'exited') try { process.kill(-s.pgid, 'SIGTERM'); } catch {} }

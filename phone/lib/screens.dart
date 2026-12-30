@@ -1,13 +1,14 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
-import 'package:record/record.dart';
 
 import 'busy.dart';
-import 'inbox_screen.dart' show kMemoConfig;
+import 'kept.dart';
+import 'memo.dart';
+import 'phone_notes.dart' show PhoneNotesScreen, WaitingLines, closeSheet, tellSent;
+import 'ideas_screen.dart' show projectLabel;
 import 'note_screen.dart' show replyStyle;
 import 'notices.dart' show NoticeBell, ShowsTask;
 
@@ -18,8 +19,10 @@ import 'scroll_down.dart';
 import 'run_status.dart';
 import 'session.dart' show showSessionSettings;
 import 'phone_run_screen.dart';
+import 'project_picker.dart' show ProjectButton, pickProject;
 import 'preview_screen.dart';
 import 'store.dart';
+import 'windows.dart' show OwnWindowButton;
 import 'needs_card.dart';
 import 'choices.dart';
 
@@ -58,6 +61,14 @@ class _PairScreenState extends State<PairScreen> {
             },
             label: const Text('Pair'),
           ),
+          if (widget.store.waiting().isNotEmpty || widget.store.keeper.drafts.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 16),
+              child: TextButton(
+                onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => PhoneNotesScreen(store: widget.store))),
+                child: const Text('Notes on this phone: still here, and sent once you pair'),
+              ),
+            ),
         ]),
       ),
     );
@@ -173,6 +184,7 @@ const _reviewable = {'done', 'failed'};
 /// A task's state in words; an automatic run says so (its work still waits for your review).
 String statusLabel(Json t) {
   final s = t['status'] as String? ?? '';
+  if (t['moved_to'] != null) return 'Moved to ${projectLabel(t['moved_to'] as String)}';
   if (s == 'queued' && t['auto_run'] == 1) return 'Waits for an automatic run';
   final label = _statusLabels[s] ?? s;
   return t['auto_started_at'] != null && s != 'merged' && s != 'discarded' ? '$label · ran automatically' : label;
@@ -390,7 +402,7 @@ class NewTaskSheet extends StatefulWidget {
 /// Where the last session from the phone worked: your folder (as at the Mac) or its own copy.
 
 class _NewTaskSheetState extends State<NewTaskSheet> {
-  final _prompt = TextEditingController();
+  late final _prompt = widget.store.draftText('new-task');   // kept as you type
   bool get inFolder => lastInFolder;
   late String? _project = widget.project;
   String? _error;
@@ -454,18 +466,88 @@ class _NewTaskSheetState extends State<NewTaskSheet> {
     );
   }
 
+  @override
+  void dispose() {
+    _prompt.dispose();
+    super.dispose();
+  }
+
   Future<void> _start({bool queue = false}) async {
-    setState(() => _busy = true);
     try {
+<<<<<<< HEAD
       final id = await widget.store.startTask(_project!, _prompt.text, queue: queue, inFolder: inFolder && !queue, pick: _pick);
       if (mounted) Navigator.of(context).pop(id);
+=======
+      if (_prompt.text.trim().isEmpty) throw Exception('Say what to do first.');
+      final s = widget.store.startTask(_project!, _prompt.text, queue: queue, inFolder: inFolder && !queue);
+      _prompt.done();
+      setState(() => _busy = true);
+      final reply = await tellSent(context, widget.store, s);   // the Mac is off: the task starts when it answers
+      if (mounted) closeSheet(context, (reply?['task'] as Json?)?['id'] as String?);
+>>>>>>> main
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _busy = false;
         _error = e.toString().replaceFirst('Exception: ', '');
       });
     }
   }
+}
+
+/// A build that can go to another project: stopped, or not started yet.
+bool canMoveTask(Json t) => t['moved_to'] == null && const {'queued', 'interrupted', 'failed', 'needs_you'}.contains(t['status']);
+
+/// A build started in the wrong project (2026-12-27): pick the right one and it starts again there, with the same words.
+/// Returns its id there, or null when nothing moved.
+Future<String?> moveTask(BuildContext context, Store store, Json t) async {
+  final m = ScaffoldMessenger.of(context), id = t['id'] as String, from = t['project'] as String;
+  store.refreshProjects();   // one just opened to tasks
+  final to = await pickProject(context, store, current: from, only: {...store.projects, from});
+  if (to == null || !context.mounted) return null;
+  var inFolder = t['folder'] != null;   // where it worked before, unless changed here
+  if (t['status'] != 'queued') {
+    final worked = (store.log[id] ?? const []).any((e) => e['kind'] == 'tool');
+    final where = await _askMove(context, to: to, from: from, inFolder: inFolder, worked: worked);
+    if (where == null) return null;
+    inFolder = where;
+  }
+  try {
+    final r = await store.moveTask(id, to, inFolder: inFolder);
+    m.showSnackBar(SnackBar(content: Text(t['status'] == 'queued'
+        ? 'Moved to ${projectLabel(to)}. Still queued.'
+        : 'Started in ${projectLabel(to)}.${r.kept ? ' What it had changed in ${projectLabel(from)} is kept there, under Stopped.' : ''}')));
+    return r.id;
+  } catch (e) {
+    m.showSnackBar(SnackBar(content: Text(busyError(e))));
+    return null;
+  }
+}
+
+/// Where it starts in the new project. True: your folder; false: its own copy; null: cancelled.
+Future<bool?> _askMove(BuildContext context, {required String to, required String from, required bool inFolder, required bool worked}) {
+  final before = lastInFolder;
+  lastInFolder = inFolder;   // the choice shown; your usual one comes back after
+  return showDialog<bool>(
+    context: context,
+    builder: (context) => StatefulBuilder(
+      builder: (context, set) => AlertDialog(
+        title: Text('Move to ${projectLabel(to)}?'),
+        content: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('It starts again there from the beginning, with the same request.'
+                '${worked && inFolder ? ' Anything it already changed in your ${projectLabel(from)} folder stays as it is.' : ''}'),
+            const SizedBox(height: 16),
+            WhereChoice(onChanged: () => set(() {})),
+          ]),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(context, lastInFolder), child: const Text('Move and start')),
+        ],
+      ),
+    ),
+  ).whenComplete(() => lastInFolder = before);
 }
 
 class TaskScreen extends StatefulWidget {
@@ -502,6 +584,13 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
     super.dispose();
   }
 
+  Future<void> _move(Json t) async {
+    if (!canMoveTask(t)) return _toast(context, 'Stop it first, then you can move it to another project.');
+    final nav = Navigator.of(context);
+    final id = await moveTask(context, store, t);
+    if (id != null && id != taskId && mounted) nav.pushReplacement(MaterialPageRoute(builder: (_) => TaskScreen(store: store, taskId: id)));
+  }
+
   /// New lines arrive at the bottom: follow them, unless the user has scrolled up to read.
   void _follow(int count) {
     if (count == _shown) return;
@@ -534,7 +623,7 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
               padding: const EdgeInsets.symmetric(horizontal: 12),
               child: Align(
                 alignment: Alignment.centerLeft,
-                child: OptionButtons(key: ValueKey('options-$taskId'), options: buildOptions(store, taskId), onSend: (s) => store.resume(taskId, s)),
+                child: OptionButtons(key: ValueKey('options-$taskId'), options: buildOptions(store, taskId), onSend: (s) async => store.taskSay(taskId, s)),
               ),
             ),
         ];
@@ -543,11 +632,8 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
         return Scaffold(
           appBar: AppBar(
             bottom: answering ? null : chatBuildBar(context, store, onBuild: true, taskId: taskId),
-            title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(t?['project'] as String? ?? 'Task'),
-              Text(t == null ? '' : statusLabel(t), style: Theme.of(context).textTheme.bodySmall),
-            ]),
             actions: [
+              OwnWindowButton('task:$taskId'),
               if (t != null && t['worktree'] != null && !const ['merged', 'discarded', 'queued'].contains(t['status']))
                 BusyIconButton(
                   tooltip: "Terminal in this task's copy",
@@ -563,7 +649,18 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
               ConnectionChip(store: store),
             ],
           ),
-          body: Column(children: [
+          body: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            // The project on a line of its own: beside the bar's buttons it was cut to "digita…" (2026-12-27).
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                if (t != null && (canMoveTask(t) || const {'running', 'waiting_approval'}.contains(t['status'])))
+                  ProjectButton(label: t['project'] as String, style: Theme.of(context).textTheme.titleLarge, onTap: () => _move(t))
+                else
+                  Text(t?['project'] as String? ?? 'Task', maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.titleLarge),
+                if (t != null) Text(statusLabel(t), style: Theme.of(context).textTheme.bodySmall),
+              ]),
+            ),
             Visibility(
               visible: !answering,
               maintainState: true,
@@ -623,7 +720,7 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
                 ]),
               ),
             ),
-            if (t != null) Visibility(visible: !answering, maintainState: true, child: _TaskActions(store: store, task: t)),
+            if (t != null) Visibility(visible: !answering, maintainState: true, child: _TaskActions(store: store, task: t, onMove: () => _move(t))),
           ]),
         );
       },
@@ -830,7 +927,8 @@ class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAlive
     return ((input['questions'] as List?) ?? const []).cast<Json>();
   }
 
-  TextEditingController _ownFor(String q) => _own.putIfAbsent(q, () => TextEditingController(text: '${widget.draft?.call(q)?['text'] ?? ''}')
+  /// Your own words: a batch keeps them with its picks; anywhere else the box keeps them itself.
+  TextEditingController _ownFor(String q) => _own.putIfAbsent(q, () => (widget.draft == null ? widget.store.draftText('$_place/$q') : TextEditingController(text: '${widget.draft!(q)?['text'] ?? ''}'))
     ..addListener(() {
       setState(() {});
       _keep(q);
@@ -845,6 +943,8 @@ class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAlive
       if (d != null) _picked[text] = {...(d['picked'] as List).cast<String>()};
     }
   }
+
+  String get _place => 'ask:${widget.approval['id']}';
 
   void _keep(String q) {
     if (widget.onDraft == null) return;
@@ -873,6 +973,8 @@ class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAlive
     super.build(context);
     final theme = Theme.of(context);
     final qs = _questions;
+    // Answered, and that answer is still on its way to the Mac: shown below, not to be answered twice.
+    final answered = widget.store.waiting(_place).any((k) => !k.refused), busy = _busy || answered;
     final ready = qs.isNotEmpty && (widget.partial ? qs.any((q) => _answerOf(q) != null) : qs.every((q) => _answerOf(q) != null));
     return SafeArea(
       top: false,
@@ -920,10 +1022,11 @@ class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAlive
             ],
             const SizedBox(height: 10),
             Row(children: [
-              Expanded(child: BusyButton.outlined(onPressed: _busy ? null : () => _send(false), label: const Text('Skip'))),
+              Expanded(child: BusyButton.outlined(onPressed: busy ? null : () => _send(false), label: const Text('Skip'))),
               const SizedBox(width: 12),
-              Expanded(child: BusyButton(onPressed: _busy || !ready ? null : () => _send(true), label: const Text('Answer'))),
+              Expanded(child: BusyButton(onPressed: busy || !ready ? null : () => _send(true), label: const Text('Answer'))),
             ]),
+            WaitingLines(store: widget.store, to: _place),
           ]),
         ),
       ),
@@ -967,8 +1070,16 @@ class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAlive
   Future<void> _send(bool answer) async {
     setState(() => _busy = true);
     try {
-      await widget.store.answer(widget.approval['id'] as String, answer ? 'allow' : 'deny',
-          answers: answer ? {for (final q in _questions) q['question'] as String: ?_answerOf(q)} : null);
+      if (answer) {   // your words: kept on this phone until the Mac has them
+        final s = widget.store.sayAnswers(widget.approval['id'] as String, {for (final q in _questions) q['question'] as String: ?_answerOf(q)});
+        final w = await s.went;
+        if (w.refused != null) throw Exception(w.refused);
+      } else {
+        await widget.store.answer(widget.approval['id'] as String, 'deny');
+      }
+      for (final c in _own.values.whereType<DraftText>()) {
+        c.done();
+      }
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))));
       if (mounted) setState(() => _busy = false);
@@ -1341,56 +1452,58 @@ extension on MacSheet {
 
 /// Stop, stuck, paused and follow-up controls for one task, plus Review changes.
 class _TaskActions extends StatefulWidget {
-  const _TaskActions({required this.store, required this.task});
+  const _TaskActions({required this.store, required this.task, this.onMove});
   final Store store;
   final Json task;
+  final Future<void> Function()? onMove;   // the build's own page goes on to the moved build
 
   @override
   State<_TaskActions> createState() => _TaskActionsState();
 }
 
 class _TaskActionsState extends State<_TaskActions> {
-  final _msg = TextEditingController();
+  late final _msg = widget.store.draftText('task:${widget.task['id']}');   // kept as you type
   bool _busy = false;
   // Say the follow-up instead of typing it: the words land in the box to check, then Send.
-  final _rec = AudioRecorder();
+  late final _rec = MemoRecorder(widget.store);
   bool _recording = false, _hearing = false;
 
   @override
   void dispose() {
-    _rec.dispose();
+    // Closed while recording: what you said still ends up in the box, there when you open the task again.
+    _rec.recording ? _heard().whenComplete(_rec.dispose).ignore() : _rec.dispose();
     _msg.dispose();
     super.dispose();
   }
 
-  Future<void> _mic() async {
-    final m = ScaffoldMessenger.of(context);
-    if (_recording) {
-      final path = await _rec.stop();
+  Future<String?> _heard() async {
+    final store = widget.store, box = _msg, path = await _rec.stop();
+    if (mounted) {
       setState(() {
         _recording = false;
         _hearing = path != null;
       });
-      if (path == null) return;
-      try {
-        final words = await widget.store.transcribe(path);
-        _msg.text = [_msg.text.trim(), words].where((x) => x.isNotEmpty).join(' ');
-      } catch (e) {
-        m.showSnackBar(SnackBar(content: Text(busyError(e, "Couldn't turn it into text"))));
-      } finally {
-        try {
-          File(path).deleteSync();
-        } catch (_) {}
-        if (mounted) setState(() => _hearing = false);
+    }
+    return path == null ? null : dictate(store, path, box);
+  }
+
+  Future<void> _mic() async {
+    final m = ScaffoldMessenger.of(context);
+    try {
+      if (_recording) {
+        final said = await _heard();
+        if (said != null) m.showSnackBar(SnackBar(content: Text(said)));
+        return;
       }
-      return;
+      if (!await _rec.hasPermission()) throw Exception('DevOS needs the microphone. Allow it in Settings → Apps → DevOS.');
+      await _rec.start();
+      if (!mounted) return _rec.cancel();
+      setState(() => _recording = true);
+    } catch (e) {
+      m.showSnackBar(SnackBar(content: Text(busyError(e))));
+    } finally {
+      if (mounted) setState(() => _hearing = false);
     }
-    if (!await _rec.hasPermission()) {
-      m.showSnackBar(const SnackBar(content: Text('DevOS needs the microphone. Allow it in Settings → Apps → DevOS.')));
-      return;
-    }
-    await _rec.start(kMemoConfig, path: await widget.store.recordingPath());
-    setState(() => _recording = true);
   }
 
   Future<void> _do(Future<void> Function() f) async {
@@ -1533,11 +1646,17 @@ class _TaskActionsState extends State<_TaskActions> {
                 ),
               ),
             ]),
+<<<<<<< HEAD
           if (canFollowUp || status == 'queued')
             Align(
               alignment: Alignment.centerLeft,
               child: Padding(padding: const EdgeInsets.only(top: 6), child: ClaudeChip(store: widget.store, scope: 'build:$id', auto: autoPickOfBuild(t))),
             ),
+=======
+          WaitingLines(store: widget.store, to: 'task:$id'),
+          if (canFollowUp)
+            Align(alignment: Alignment.centerLeft, child: Padding(padding: const EdgeInsets.only(top: 6), child: ClaudeChip(store: widget.store))),
+>>>>>>> main
           if (canFollowUp)
             Padding(
               padding: const EdgeInsets.only(top: 4),
@@ -1572,8 +1691,8 @@ class _TaskActionsState extends State<_TaskActions> {
                       : () => _do(() async {
                             final text = _msg.text.trim();
                             if (text.isEmpty && finished) throw Exception(status == 'merged' ? "Say what's still wrong or what to do next." : 'Type a follow-up first.');
-                            await widget.store.resume(id, text.isEmpty ? 'continue' : text);
-                            _msg.clear();
+                            text.isEmpty ? await widget.store.resume(id) : widget.store.taskSay(id, text);
+                            _msg.done();
                             FocusManager.instance.primaryFocus?.unfocus(); // close the keyboard so the log has room
                           }),
                   tooltip: finished ? 'Send follow-up' : 'Resume',
@@ -1584,7 +1703,14 @@ class _TaskActionsState extends State<_TaskActions> {
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: Wrap(spacing: 8, runSpacing: 4, children: [
-              if (_reviewable.contains(status) && t['branch'] != null)
+              if (canMoveTask(t))
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.drive_file_move_outlined),
+                  label: const Text('Change project'),
+                  onPressed: _busy ? null : () => _do(() async => widget.onMove != null ? await widget.onMove!() : await moveTask(context, widget.store, t)),
+                ),
+              // A moved build whose copy was kept: look at what it had changed, or discard it.
+              if ((_reviewable.contains(status) || (t['moved_to'] != null && status == 'interrupted')) && t['branch'] != null)
                 FilledButton.icon(
                   icon: const Icon(Icons.difference),
                   label: const Text('Review changes'),

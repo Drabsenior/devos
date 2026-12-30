@@ -6,7 +6,9 @@ import 'package:flutter/material.dart';
 
 import 'choices.dart';
 import 'inbox_screen.dart' show CaptureBar;
+import 'kept.dart' show Sent;
 import 'note_screen.dart' show ChatBubble;
+import 'phone_notes.dart' show WaitingLines;
 import 'run_status.dart';
 import 'screens.dart' show TaskEntry, ApprovalCard, workingLine, withoutRepeat, DontAskSwitch, EnvSwitch, ChangesScreen, TaskScreen;
 import 'store.dart';
@@ -73,8 +75,9 @@ List<Widget> sessionTimeline(BuildContext context, Store store,
   if (newest?.$2 == 'msg' && onSay != null && replyOptions(newest!.$3).isNotEmpty) {
     out.add(OptionButtons(key: ValueKey('options-${newest.$3['id']}'), options: replyOptions(newest.$3), onSend: onSay));
   } else if (newest?.$2 == 'ev' && buildOptions(store, taskId).isNotEmpty) {
-    out.add(OptionButtons(key: ValueKey('options-$taskId'), options: buildOptions(store, taskId), onSend: (s) => store.resume(taskId!, s)));
+    out.add(OptionButtons(key: ValueKey('options-$taskId'), options: buildOptions(store, taskId), onSend: (s) async => store.taskSay(taskId!, s)));
   }
+  if (taskId != null) out.add(WaitingLines(store: store, to: 'task:$taskId'));
   return out;
 }
 
@@ -250,10 +253,12 @@ class _BuildBlockState extends State<_BuildBlock> {
 /// The one box, with no Ask/Build switch (asked 2026-12-23: "if I tell it to build it should build, if I ask a question it
 /// should answer"): everything goes to Claude, which answers a question and starts (or tells) the build when told to build.
 class SessionComposer extends StatefulWidget {
-  const SessionComposer({super.key, required this.store, required this.onAsk, required this.onBuild, required this.writing, required this.buildWorking, this.full = true, this.held = false});
+  const SessionComposer({super.key, required this.store, required this.to, required this.onAsk, required this.onVoice, required this.onBuild, required this.writing, required this.buildWorking, this.full = true, this.held = false});
   final Store store;
   final bool full;   // Ask has full access (activities always do; a note has a switch)
-  final Future<void> Function(String text) onAsk;
+  final String to;   // where it sends, as CaptureBar.to
+  final Sent Function(String text) onAsk;
+  final Sent Function(String path) onVoice;
   final Future<void> Function(String text) onBuild;
   final bool writing, buildWorking, held;   // held: a card in the conversation waits for a tap
   @override
@@ -261,9 +266,6 @@ class SessionComposer extends StatefulWidget {
 }
 
 class _SessionComposerState extends State<SessionComposer> {
-
-  Future<void> _send(String text) => widget.onAsk(text);
-
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -287,11 +289,9 @@ class _SessionComposerState extends State<SessionComposer> {
       CaptureBar(
         store: widget.store,
         hint: widget.held ? 'Tap a button above, or say something else…' : widget.writing ? 'Claude is writing…' : 'Ask, or say what to build…',
-        onText: _send,
-        onVoice: (path) async {
-          await _send(await widget.store.transcribe(path));
-          return '';
-        },
+        to: widget.to,
+        onText: widget.onAsk,
+        onVoice: widget.onVoice,
       ),
     ]);
   }

@@ -1,0 +1,84 @@
+// A build started in the wrong project (2026-12-27: "I stopped the task on the wrong project … I tried to correct the
+// project for that task. I couldn't"). Notes and threads could be moved; a build couldn't. A session belongs to the folder
+// it ran in, so the build starts again in the right project, from the same words, and its note, activity, thread and memo
+// go along. Nothing in the wrong project is undone or thrown away.
+import { whyNoTasks } from './folders.ts';
+import { batchGoing, db, getTask, now, updateTask, type Task } from './db.ts';
+import { emit } from './events.ts';
+import { listProjects, startInFolder, startTask } from './agent.ts';
+import { changes, discard } from './review.ts';
+import { getIdea, updateIdea } from './ideas.ts';
+import { getActivity } from './ingest.ts';
+import { moveThread } from './threads.ts';
+
+/** What can be moved: stopped, or not started yet. A running one is stopped first. */
+const MOVABLE = ['queued', 'interrupted', 'failed', 'needs_you'];
+
+/** The build's words for the new project: what it was asked, and what was added since. Not the files its note pointed to:
+ *  those are the old project's. */
+function wordsOf(t: Task): string {
+  const asked = t.prompt.replace(/\n\nWhat the note refers to \(found by DevOS[\s\S]*?(?=\n\nThe developer's instruction for this build: |$)/, '');
+  const added = (db.prepare("select data from events where task_id = ? and kind = 'resumed' order by id").all(t.id) as { data: string }[])
+    .map(r => JSON.parse(r.data) as { message?: string; auto?: boolean })
+    .filter(d => !d.auto && d.message?.trim() && d.message.trim() !== 'continue').map(d => d.message!.trim());
+  return added.length ? `${asked}\n\nThe developer added since (their latest word wins):\n\n${added.join('\n\n')}` : asked;
+}
+
+/** Its note, activity, thread and memo follow it to the new project. */
+function bringAlong(from: Task, to: Task) {
+  const ids = (table: string) => (db.prepare(`select id from ${table} where task_id = ?`).all(from.id) as { id: string }[]).map(r => r.id);
+  for (const id of ids('ideas')) {
+    db.prepare('update ideas set task_id = ? where id = ?').run(to.id, id);   // first: the note then knows its build is there already
+    if (getIdea(id)!.project !== to.project) updateIdea(id, { project: to.project }); else emit(null, 'idea', getIdea(id));
+  }
+  for (const id of ids('activities')) {
+    db.prepare('update activities set task_id = ?, project = ?, updated_at = ? where id = ?').run(to.id, to.project, now(), id);
+    db.prepare('update chats set project = ? where activity_id = ?').run(to.project, id);
+    emit(null, 'activity', getActivity(id));
+  }
+  for (const id of ids('threads')) {
+    db.prepare('update threads set task_id = ? where id = ?').run(to.id, id);
+    moveThread(id, to.project);
+  }
+  for (const id of ids('inbox')) {
+    db.prepare('update inbox set task_id = ?, updated_at = ? where id = ?').run(to.id, now(), id);
+    emit(null, 'inbox', db.prepare('select * from inbox where id = ?').get(id));
+  }
+}
+
+/** Move a build to the project it belongs to. A queued one just changes project; a stopped one starts again there, in the
+ *  developer's folder (`where` 'folder') or its own copy. The old one leaves the lists, unless its copy has work in it:
+ *  then it stays, stopped, for the developer to keep or discard. Returns the build in the new project. */
+export async function moveTask(id: string, project: string, where?: string): Promise<{ task: Task; kept: boolean }> {
+  const t = getTask(id); if (!t) throw new Error('unknown task');
+  if (t.moved_to) throw new Error(`it was already moved to ${t.moved_to}`);
+  if (['running', 'waiting_approval', 'paused_offline'].includes(t.status)) throw new Error('stop it first, then move it');
+  if (!MOVABLE.includes(t.status)) throw new Error(`a build that is ${t.status} can't be moved`);
+  if (batchGoing(id)) throw new Error("it's part of a batch that is still going: move it when the batch has ended");
+  if (db.prepare("select 1 from events where task_id = ? and kind = 'continued' limit 1").get(id))
+    throw new Error("it continues one of your Claude Code sessions, which belongs to that project's folder. Start a new task in the other project instead.");
+  if (project === t.project) return { task: t, kept: false };
+  if (!listProjects().includes(project)) throw new Error(whyNoTasks(project));
+
+  if (t.status === 'queued') {   // no copy, no conversation yet
+    const task = updateTask(id, { project });
+    bringAlong(task, task);
+    emit(id, 'note', { text: `Moved here from ${t.project}.` });
+    emit(id, 'task', task);
+    return { task, kept: false };
+  }
+
+  const inFolder = where ? where === 'folder' : !!t.folder;
+  const started = inFolder ? startInFolder(project, wordsOf(t)) : startTask(project, wordsOf(t));   // throws before anything else changes
+  let kept = false;
+  if (t.branch) { try { kept = changes(id).files.length > 0; } catch { kept = !!t.worktree; } }
+  // Marked before anything waits: tapped twice (or sent again on a bad connection), it doesn't start twice.
+  updateTask(id, { moved_to: project, auto_run: 0 });
+  bringAlong(t, started);
+  emit(started.id, 'note', { text: `Moved here from ${t.project}: it starts from the beginning.` });
+  emit(id, 'note', { text: `Moved to ${project}.${kept ? ' What this build had changed is still here, on its own branch: discard it if you don\'t need it.' : ''}` });
+  if (t.branch && !kept) await discard(id).catch(() => { kept = true; });
+  else if (!t.branch) updateTask(id, { status: 'discarded' });   // it worked in the developer's folder: nothing to clean up
+  emit(id, 'task', getTask(id));
+  return { task: getTask(started.id)!, kept };
+}

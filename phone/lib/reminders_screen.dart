@@ -4,8 +4,10 @@
 import 'package:flutter/material.dart';
 
 import 'busy.dart';
+import 'checked.dart' show CheckCard, CheckLine, closedByCheck;
 import 'due_screen.dart';
 import 'inbox_screen.dart' show showError;
+import 'phone_notes.dart' show WaitingLines, closeSheet, tellSent;
 import 'store.dart';
 
 /// How often one comes back, by the note's urgency (ideas.ts).
@@ -19,9 +21,8 @@ class RemindersScreen extends StatefulWidget {
 }
 
 class _RemindersScreenState extends State<RemindersScreen> {
-  final _text = TextEditingController();
+  late final _text = widget.store.draftText('reminder');   // kept as you type
   String? _due;
-  bool _adding = false;
 
   @override
   void initState() {
@@ -45,14 +46,12 @@ class _RemindersScreenState extends State<RemindersScreen> {
 
   Future<void> _add() async {
     final text = _text.text.trim();
-    if (text.isEmpty || _adding) return;
-    setState(() => _adding = true);
+    if (text.isEmpty) return;
     await _try(() async {
-      await widget.store.addReminder(text, due: _due);
-      _text.clear();
-      _due = null;
+      widget.store.addReminder(text, due: _due);   // saved on this phone; shown under the box until the Mac has it
+      _text.done();
+      setState(() => _due = null);
     });
-    if (mounted) setState(() => _adding = false);
   }
 
   Future<void> _tick(Json r, bool done) async {
@@ -86,11 +85,11 @@ class _RemindersScreenState extends State<RemindersScreen> {
       title: Text('${r['title']}', maxLines: 3, overflow: TextOverflow.ellipsis,
           style: done ? const TextStyle(decoration: TextDecoration.lineThrough) : null),
       subtitle: done
-          ? null
-          : Text(
+          ? (closedByCheck(r) ? CheckLine(r) : null)
+          : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(
               [if (due != null) '${dueDay(due)} · ${dueWhen(days!).toLowerCase()}', _often[r['urgency']] ?? ''].where((s) => s.isNotEmpty).join(' · '),
               style: theme.textTheme.bodySmall?.copyWith(color: days == null ? null : dueColor(days)),
-            ),
+            ), CheckLine(r)]),
       onTap: () => _open(r),
     );
   }
@@ -101,7 +100,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
         builder: (context, _) {
           final store = widget.store, theme = Theme.of(context);
           final all = store.reminders.values.toList();
-          final open = all.where((r) => !const {'deployed', 'dropped'}.contains(r['status'])).toList()
+          final open = all.where((r) => !const {'deployed', 'done', 'dropped'}.contains(r['status'])).toList()
             // Dated first, soonest on top; then the rest, newest first.
             ..sort((a, b) {
               final x = a['due_at'] as String?, y = b['due_at'] as String?;
@@ -109,7 +108,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
               if (x != null || y != null) return x != null ? -1 : 1;
               return '${b['created_at']}'.compareTo('${a['created_at']}');
             });
-          final done = all.where((r) => r['status'] == 'deployed').toList();
+          final done = all.where((r) => const {'deployed', 'done'}.contains(r['status'])).toList();
           final work = (store.due?['items'] as List? ?? const [])
               .cast<Json>()
               .where((i) => i['kind'] != 'reminder' && i['source'] != 'activity' && (i['days'] as num) <= 14)
@@ -130,9 +129,10 @@ class _RemindersScreenState extends State<RemindersScreen> {
                 decoration: InputDecoration(
                   labelText: 'Remind me to…',
                   border: const OutlineInputBorder(),
-                  suffixIcon: IconButton(tooltip: 'Add reminder', icon: const Icon(Icons.add), onPressed: _adding ? null : _add),
+                  suffixIcon: IconButton(tooltip: 'Add reminder', icon: const Icon(Icons.add), onPressed: _add),
                 ),
               ),
+              WaitingLines(store: store, to: 'reminder'),
               Align(
                 alignment: Alignment.centerLeft,
                 child: TextButton.icon(
@@ -175,7 +175,7 @@ class _ReminderSheet extends StatefulWidget {
 }
 
 class _ReminderSheetState extends State<_ReminderSheet> {
-  late final _text = TextEditingController(text: '${widget.store.reminders[widget.id]?['text'] ?? ''}');
+  late final _text = widget.store.draftText('edit:${widget.id}', original: '${widget.store.reminders[widget.id]?['text'] ?? ''}');
 
   @override
   void dispose() {
@@ -204,6 +204,7 @@ class _ReminderSheetState extends State<_ReminderSheet> {
             padding: EdgeInsets.fromLTRB(16, 0, 16, 16 + bottom),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               TextField(controller: _text, minLines: 2, maxLines: 8, decoration: const InputDecoration(border: OutlineInputBorder())),
+              CheckCard(store: store, kind: 'note', item: r),
               const SizedBox(height: 12),
               Wrap(spacing: 6, children: [
                 for (final e in _often.entries)
@@ -233,9 +234,13 @@ class _ReminderSheetState extends State<_ReminderSheet> {
                 const Spacer(),
                 BusyButton(
                   onPressed: () async {
-                    final nav = Navigator.of(context), t = _text.text.trim();
-                    if (t.isNotEmpty && t != r['text']) await change({'text': t, 'title': t.split('\n').first});
-                    nav.pop();
+                    final t = _text.text.trim();
+                    if (t.isNotEmpty && t != r['text']) {
+                      final s = store.editNote(r, title: t.split('\n').first, text: t);
+                      _text.done();
+                      await tellSent(context, store, s);
+                    }
+                    if (context.mounted) closeSheet(context);
                   },
                   label: const Text('Save'),
                 ),

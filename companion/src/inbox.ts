@@ -14,7 +14,7 @@ import { db, now, getTask, listTasks } from './db.ts';
 import { emit } from './events.ts';
 import { listProjects, startTask, startInFolder, resume } from './agent.ts';
 import { basedOnText, codeOf, createProject } from './newproject.ts';
-import { allProjects, hasCode, projectName, createIdea, appendToIdea, listIdeas, GENERAL } from './ideas.ts';
+import { allProjects, hasCode, projectName, createIdea, appendToIdea, addToIdea, updateIdea, getIdea, listIdeas, GENERAL, NOTE_MAX } from './ideas.ts';
 import { linkedShort, repoDir, worksHere, bypassOn, envOn } from './folders.ts';
 import { sessionFolders } from './context.ts';
 import { homedir } from 'node:os';
@@ -31,6 +31,7 @@ db.exec(`
   if (!ic.has('idea_id')) db.exec('alter table inbox add column idea_id text');
   if (!ic.has('ask')) db.exec('alter table inbox add column ask integer not null default 0');   // "Ask Claude" when jotting
   if (!ic.has('chat_id')) db.exec('alter table inbox add column chat_id text');                  // its conversation
+  if (!ic.has('client_id')) db.exec('alter table inbox add column client_id text');               // the phone's id for a note or recording: sent again, it isn't saved twice
   if (!ic.has('hold')) db.exec('alter table inbox add column hold integer not null default 0');   // from the + sheet: suggest, then wait for a tap
 }
 
@@ -294,11 +295,15 @@ setInterval(() => {
     void releaseHeld(r.id).catch(() => {});
 }, 5 * 60_000).unref();
 
-export function addThought(text: string, source: 'typed' | 'voice' = 'typed', ask = false, hold = false): InboxItem {
-  const t = text.trim(); if (!t) throw new Error('empty thought'); if (t.length > 4000) throw new Error('thought too long');
+const words = (text: string) => { const t = text.trim(); if (!t) throw new Error('empty thought');
+  if (t.length > NOTE_MAX) throw new Error(`that's too long for one note (${NOTE_MAX.toLocaleString('en')} characters at most): split it`); return t; };
+/** `clientId`: the phone's id for it, written in the same row, so a note sent twice (it didn't hear back) is one note. */
+export function addThought(text: string, source: 'typed' | 'voice' = 'typed', ask = false, hold = false, clientId: string | null = null): InboxItem {
+  const seen = clientId ? db.prepare('select * from inbox where client_id = ?').get(clientId) as InboxItem | undefined : undefined;
+  if (seen) return seen;
+  const t = words(text);
   const id = randomBytes(4).toString('hex'); const at = now();
-  db.prepare('insert into inbox (id, text, source, status, ask, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?)').run(id, t, source, 'routing', ask ? 1 : 0, at, at);
-  if (hold) db.prepare('update inbox set hold = 1 where id = ?').run(id);
+  db.prepare('insert into inbox (id, text, source, status, ask, hold, client_id, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(id, t, source, 'routing', ask ? 1 : 0, hold ? 1 : 0, clientId, at, at);
   const item = get(id)!; emit(null, 'inbox', item);
   void route(id);
   return item;
@@ -362,8 +367,12 @@ export function act(id: string, c: Choice): InboxItem {
 /** `reroute` false: the developer corrected the words and picks what it becomes right away (no new suggestion needed). */
 export function editThought(id: string, text: string, reroute = true): InboxItem {
   const item = get(id); if (!item) throw new Error('no such thought');
+  const t = words(text);
+  // Filed while the correction waited on the phone (the Mac was off): it goes into the note, in place of the words it was
+  // filed with, or under them when the note has changed since.
+  const idea = item.status === 'filed' && item.idea_id ? getIdea(item.idea_id) : null;
+  if (idea) { if (idea.text === item.text) updateIdea(idea.id, { text: t }); else addToIdea(idea.id, t); return update(id, { text: t }); }
   if (!['new', 'note', 'routing'].includes(item.status)) throw new Error(`this thought is already ${item.status}`);
-  const t = text.trim(); if (!t) throw new Error('empty thought'); if (t.length > 4000) throw new Error('thought too long');
   if (item.source === 'voice') learnFromEdit(item.text, t);   // the same words are heard right next time
   const updated = update(id, { text: t, error: null });
   if (reroute) void route(id);

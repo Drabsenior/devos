@@ -47,14 +47,10 @@ List<Widget> sessionTimeline(BuildContext context, Store store,
   for (final (i, (_, kind, x)) in items.indexed) {
     if (kind == 'msg') {
       flush();
-<<<<<<< HEAD
-      out.add(ChatBubble(m: x, onKeep: onKeep));
+      out.add(ChatBubble(m: x, store: store, onKeep: onKeep));
     } else if (kind == 'tune') {
       flush();
       out.add(TuneCard(key: ValueKey('tune-${x['id']}'), store: store, tuning: x));
-=======
-      out.add(ChatBubble(m: x, store: store, onKeep: onKeep));
->>>>>>> main
     } else if (kind == 'start') {
       flush();
       out.add(_YouToBuild(text: 'Build started', small: true));

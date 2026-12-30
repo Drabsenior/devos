@@ -12,11 +12,8 @@ import 'session.dart';
 import 'screens.dart' show TaskScreen, HomeButton;
 import 'notices.dart' show ShowsTask, askingTask, askingChat;
 import 'store.dart';
-<<<<<<< HEAD
 import 'tune.dart' show yourWords;
-=======
 import 'windows.dart' show OwnWindowButton;
->>>>>>> main
 import 'threads_screen.dart' show showThread;
 import 'phone_notes.dart' show tellSent;
 import 'project_picker.dart';

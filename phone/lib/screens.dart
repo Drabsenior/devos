@@ -22,11 +22,8 @@ import 'phone_run_screen.dart';
 import 'project_picker.dart' show ProjectButton, pickProject;
 import 'preview_screen.dart';
 import 'store.dart';
-<<<<<<< HEAD
 import 'tune.dart';
-=======
 import 'windows.dart' show OwnWindowButton;
->>>>>>> main
 import 'needs_card.dart';
 import 'choices.dart';
 

@@ -252,7 +252,7 @@ if (want('offlinestop')) await step('Stop pressed with the Mac out of reach: kep
 });
 
 if (want('speech')) await step('the speech model comes from the Mac and is ready on the phone (4.1)', async () => {
-  await menu('Voice notes offline');
+  await menu('Notes on this phone');
   if (!texts().some(t => /^Ready: when the Mac is out of reach/.test(t))) {
     const t0 = Date.now();
     await tap(/^Get it from the Mac$/);

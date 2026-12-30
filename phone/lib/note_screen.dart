@@ -12,11 +12,18 @@ import 'session.dart';
 import 'screens.dart' show TaskScreen, HomeButton;
 import 'notices.dart' show ShowsTask, askingTask, askingChat;
 import 'store.dart';
+<<<<<<< HEAD
 import 'tune.dart' show yourWords;
+=======
+import 'windows.dart' show OwnWindowButton;
+>>>>>>> main
 import 'threads_screen.dart' show showThread;
+import 'phone_notes.dart' show tellSent;
 import 'project_picker.dart';
 import 'scroll_down.dart';
-import 'run_status.dart' show ClaudeChip;
+import 'start_where.dart' show askWhere;
+import 'checked.dart' show CheckCard;
+import 'run_status.dart' show ClaudeChip, StopControl;
 
 /// Open a note: its words, its reminder, where it stands, and its conversation with Claude.
 void showNote(BuildContext context, Store store, String ideaId) =>
@@ -124,8 +131,9 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
   }
 
   Future<void> _edit(Json idea) async {
-    final title = TextEditingController(text: idea['title'] as String);
-    final text = TextEditingController(text: idea['text'] as String);
+    final id = idea['id'];   // kept as you type, for when this closes without Save
+    final title = store.draftText('edit:$id/title', original: idea['title'] as String);
+    final text = store.draftText('edit:$id', original: idea['text'] as String);
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -138,12 +146,22 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
           ]),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save')),
         ],
       ),
     );
-    if (ok == true) await _change({'title': title.text, 'text': text.text});
+    if (ok == true && mounted) {
+      await _do(() async {
+        final s = store.editNote(idea, title: title.text, text: text.text);
+        title.done();
+        text.done();
+        await tellSent(context, store, s);
+      });
+    } else if (ok == false) {   // Cancel
+      title.done();
+      text.done();
+    }
     title.dispose();
     text.dispose();
   }
@@ -186,10 +204,23 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
     });
   }
 
+  /// Where the note's first build starts. Asked once, when DevOS only guessed the project and wasn't sure, or the note
+  /// reads like an app of its own (2026-12-25). Null: they closed the question, so nothing starts.
+  Future<Json?> _where() async {
+    final idea = store.ideas[_ideaId];
+    final hint = idea?['start_hint'] as Json?;
+    if (hint?['unsure'] != true || idea?['task_id'] != null) return const {};
+    final c = await askWhere(context, store, guess: idea?['project'] as String?, newName: '${hint!['new_name'] ?? ''}', basedOn: '${hint['based_on'] ?? ''}', where: false);
+    if (c == null) return null;
+    return c['action'] == 'new_project' ? {'new_project': c['project'], 'based_on': c['based_on']} : {'project': c['project']};
+  }
+
   Future<void> _build({bool queue = false, String? auto}) async {
     final nav = Navigator.of(context);
+    final where = await _where();
+    if (where == null || !mounted) return;
     await _do(() async {
-      final taskId = await store.ideaToTask(_ideaId!, queue: queue || auto != null, auto: auto != null, when: auto ?? 'leftover');
+      final taskId = await store.ideaToTask(_ideaId!, queue: queue || auto != null, auto: auto != null, when: auto ?? 'leftover', where: where);
       // Built from a conversation: stay in it and watch the work below the messages (asked 2026-12-16).
       // Without one, the task's own page.
       if (!queue && auto == null && _chatId == null) nav.push(MaterialPageRoute(builder: (_) => TaskScreen(store: store, taskId: taskId)));
@@ -234,15 +265,10 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
       }
       return Scaffold(
         appBar: AppBar(
-          title: idea == null
-              ? const Text('Filing…')
-              : ProjectButton(
-                  label: '${projectLabel(idea['project'])}${guessed(idea, 'project')}',
-                  style: Theme.of(context).appBarTheme.titleTextStyle ?? Theme.of(context).textTheme.titleLarge,
-                  onTap: () => _move(idea),
-                ),
+          title: idea == null ? const Text('Filing…') : null,
           actions: [
             const HomeButton(),
+            if (idea != null) OwnWindowButton('note:$_ideaId'),
             if (idea != null)
               PopupMenuButton<String>(
                 tooltip: 'More',
@@ -270,6 +296,20 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
         ),
         body: Column(children: [
           if (_busy) const LinearProgressIndicator(),
+          // On a line of its own, as on the task page: beside the bar's buttons it was cut to "devos-app (gues…" (2026-12-27).
+          if (idea != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: ProjectButton(
+                  label: projectLabel(idea['project']),
+                  after: guessed(idea, 'project'),
+                  style: theme.textTheme.titleLarge,
+                  onTap: () => _move(idea),
+                ),
+              ),
+            ),
           ScrollDownExpanded(
             controller: _scroll,
             child: ListView(
@@ -304,7 +344,7 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
                     Text('Talking it through', style: theme.textTheme.titleSmall),
                   // One timeline (asked 2026-12-18): the conversation and the build's work, in order.
                   ...sessionTimeline(context, store, chatId: chatId, taskId: idea?['task_id'] as String?, onKeep: idea == null ? null : (id) => _addToNote(id),
-                      onSay: idea == null ? null : (t) => store.noteSay(_ideaId!, t, code: _code)),
+                      onSay: idea == null ? null : (t) async => store.noteSay(_ideaId!, t, code: _code)),
                 ],
               ],
             ),
@@ -328,23 +368,20 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
                 if (chatId != null) Expanded(child: StyleLine(store: store, project: idea['project'] as String?, code: _code)),
               ]),
             ),
-          // Before a conversation, the box adds to the note itself (keep talking it out); after "Chat", it talks to Claude.
-          if (idea != null && chatId == null)
-            CaptureBar(
-              store: store,
-              hint: 'Add more…',
-              onText: (t) => store.noteAdd(_ideaId!, t),
-              onVoice: (path) => store.sendRecording(path, toNote: _ideaId!, add: true),
-            )
-          else if (idea != null && idea['has_code'] == true)
+          // The box always talks to Claude, even before a conversation (2026-12-24: "fix it" typed under a new note was only
+          // added to its text, and nothing happened). Claude answers, or builds; a note filed under a project without code
+          // is moved to the right one first (chat.ts).
+          if (idea != null && idea['has_code'] == true)
             // One box: Ask talks about it, Build does it (starts the build, or tells the one there is).
             SessionComposer(
               store: store,
+              to: 'note:$_ideaId',
               full: _code,
               writing: writing,
               held: store.pendingChat(chatId).isNotEmpty,
               buildWorking: const ['running', 'waiting_approval', 'queued', 'paused_offline'].contains(store.tasks[idea['task_id']]?['status']),
               onAsk: (t) => store.noteSay(_ideaId!, t, code: _code),
+              onVoice: (path) => store.sendRecording(path, toNote: _ideaId!, code: _code),
               onBuild: (t) async {
                 final m = ScaffoldMessenger.of(context);
                 final how = await store.sessionBuild('note', _ideaId!, t);
@@ -354,7 +391,8 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
           else if (idea != null)
             CaptureBar(
               store: store,
-              hint: store.pendingChat(chatId).isNotEmpty ? 'Tap a button above, or say something else…' : writing ? 'Claude is writing…' : _code ? 'Ask, or tell Claude what to do…' : 'Reply…',
+              to: 'note:$_ideaId',
+              hint: store.pendingChat(chatId).isNotEmpty ? 'Tap a button above, or say something else…' : writing ? 'Claude is writing…' : 'Ask, or say what to fix or build…',
               onText: (t) => store.noteSay(_ideaId!, t, code: _code),
               onVoice: (path) => store.sendRecording(path, toNote: _ideaId!, code: _code),
             ),
@@ -395,6 +433,7 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
           padding: const EdgeInsets.only(top: 6),
           child: Align(alignment: Alignment.centerLeft, child: KindChip(kind: kind)),
         ),
+      CheckCard(store: store, kind: 'note', item: idea),
       if (open) ...[
         const SizedBox(height: 8),
         PriorityChips(store: store, idea: idea),
@@ -696,9 +735,11 @@ String _looked(Json m) {
 
 /// One message of a conversation; Claude's finished replies can be added to the note.
 class ChatBubble extends StatelessWidget {
-  const ChatBubble({super.key, required this.m, this.onKeep});
+  const ChatBubble({super.key, required this.m, this.store, this.onKeep});
   final Json m;
   final Future<void> Function(String id)? onKeep;
+  /// With it, a reply being written has a Stop button.
+  final Store? store;
 
   @override
   Widget build(BuildContext context) {
@@ -741,6 +782,8 @@ class ChatBubble extends StatelessWidget {
                 if (u != null) launchUrl(u, mode: LaunchMode.externalApplication);
               },
             ),
+          if (!you && writing && store != null)
+            StopControl(store: store!, taskId: Store.replyKey('${m['chat_id']}', '${m['id']}'), compact: true),
           if (!you && m['status'] == 'done' && (_looked(m).isNotEmpty || '${m['engine'] ?? ''}'.isNotEmpty))
             Padding(
               padding: const EdgeInsets.only(top: 8),
@@ -821,7 +864,7 @@ class _StyleLineState extends State<StyleLine> {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      '$by · ${styles.isEmpty ? 'default style' : styles.take(2).join(', ') + (styles.length > 2 ? ' +${styles.length - 2}' : '')}',
+                      '$by · ${styles.isEmpty ? 'short, plain words' : styles.take(2).join(', ') + (styles.length > 2 ? ' +${styles.length - 2}' : '')}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodySmall,
@@ -920,6 +963,7 @@ class _ChatPrefsSheetState extends State<ChatPrefsSheet> {
           ),
           const SizedBox(height: 20),
           Text('Everywhere', style: theme.textTheme.titleSmall),
+          Text('Short and in plain words unless you pick otherwise. Builds follow this too.', style: theme.textTheme.bodySmall),
           const SizedBox(height: 8),
           _styles('everywhere', p['everywhere'] as Json?, _every),
           if (widget.project != null) ...[

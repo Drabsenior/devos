@@ -1,6 +1,7 @@
 // Buttons under what Claude says (asked 2026-12-23: "instead of typing out everything … an option button … not just here,
 // across the platform"): when a chat reply or a finished build ends with a question, Claude gives its answers as
-// options, and a tap sends one as the developer's message. Nothing waits for it, so it also works hours later. Questions a
+// options; they pick one or more and press Send (ADR 0020), which sends them as the developer's message. Nothing waits
+// for it, so it also works hours later. Questions a
 // build can't go on without are AskUserQuestion's, and a push or deploy has its own card (asks.ts).
 import { tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
@@ -9,11 +10,11 @@ export type Option = { label: string; send: string };
 export const OPTIONS_TOOL = 'mcp__devos__offer_options', BUILD_TOOL = 'mcp__devos__start_build', TUNE_TOOL = 'mcp__devos__offer_tuning';
 
 export const optionsTool = (save: (options: Option[]) => void) => tool('offer_options',
-  'Show the developer 2 to 4 answers to the question your reply ends with, as buttons under it; a tap sends that answer as their next message. '
+  'Show the developer 2 to 4 answers to the question your reply ends with, as buttons under it; they pick one or more and press Send, and what they picked is their next message. '
   + 'Call it just BEFORE you write your final reply, then write the reply, question included. For a yes or no, a choice, or what to do next.',
   { options: z.array(z.object({
     label: z.string().describe('The button: 1 to 5 words, e.g. "Yes, fix it", "Only the footer", "Not now"'),
-    send: z.string().optional().describe('What the tap says to you, complete enough to act on by itself, e.g. "Yes, add .env to the .gitignore". The label when left out.') })).min(2).max(4) },
+    send: z.string().optional().describe('What picking it says to you, complete enough to act on by itself, e.g. "Yes, add .env to the .gitignore". The label when left out.') })).min(2).max(4) },
   async a => {
     const options = a.options.map(o => ({ label: o.label.trim().slice(0, 60), send: (o.send?.trim() || o.label.trim()).slice(0, 500) })).filter(o => o.label);
     if (options.length < 2) return { content: [{ type: 'text' as const, text: 'Not shown: give at least two answers.' }], isError: true };
@@ -23,7 +24,7 @@ export const optionsTool = (save: (options: Option[]) => void) => tool('offer_op
 
 /** Told to chats and builds alike. */
 export const OPTIONS_RULE = `When what you write ends with a question they can answer by choosing (yes or no, which one, what next), call the
-  devos offer_options tool with the answers just before you write it: they tap a button instead of typing. Never ask
+  devos offer_options tool with the answers just before you write it: they pick and press Send instead of typing. Never ask
   them to type "yes", "confirm", "go ahead" or a command back to you.`;
 
 export const DEPLOY_RULE = `When they told you to push, deploy or publish, don't ask for their go-ahead in words: run the command. DevOS holds it, shows

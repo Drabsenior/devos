@@ -8,10 +8,12 @@ import 'package:flutter/services.dart';
 import 'activities_screen.dart';
 import 'autorun_screen.dart';
 import 'compose.dart';
+import 'checked.dart' show ChecksScreen;
 import 'due_screen.dart' show DueScreen;
 import 'reminders_screen.dart';
 import 'home.dart';
 import 'ideas_screen.dart';
+import 'jobs_screen.dart';
 import 'notices.dart';
 import 'prompts_screen.dart';
 import 'run_status.dart' show modelLabel, showClaudePicker;
@@ -36,10 +38,13 @@ class _Section {
 final _sections = <_Section>[
   _Section(Icons.code, 'Workspace', (s) => Workspace(store: s), split: false),
   _Section(Icons.dashboard_outlined, 'Overview', (s) => HomeScreen(store: s), split: false),
+  // Builds and investigations, working and finished (asked 2026-12-24: "I'm not seeing active jobs going on").
+  _Section(Icons.work_outline, 'Jobs', (s) => JobsScreen(store: s), empty: 'Pick a job to see it'),
   _Section(Icons.account_tree_outlined, 'Threads', (s) => ThreadsScreen(store: s), empty: 'Pick a thread to see where it stands'),
   _Section(Icons.notes, 'Notes', (s) => NotesScreen(store: s), empty: 'Pick a note'),
   _Section(Icons.checklist, 'Reminders', (s) => RemindersScreen(store: s), split: false),
   _Section(Icons.alarm, 'Due', (s) => DueScreen(store: s), empty: 'Pick something due'),
+  _Section(Icons.verified_outlined, 'Checked', (s) => ChecksScreen(store: s), empty: 'Pick an item'),
   _Section(Icons.inbox_outlined, 'Activities', (s) => ActivitiesScreen(store: s), empty: 'Pick an activity'),
   _Section(Icons.history, 'Claude sessions', (s) => PromptsScreen(store: s), empty: 'Pick a session or a project'),
   _Section(Icons.notifications_none, 'Notifications', (s) => NoticesScreen(store: s), empty: 'Pick a notification'),
@@ -93,7 +98,7 @@ class _DesktopShellState extends State<DesktopShell> {
       bindings: {
         for (var i = 0; i < 9 && i < _sections.length; i++)
           SingleActivator(LogicalKeyboardKey(LogicalKeyboardKey.digit1.keyId + i), meta: true): () => _go(i),
-        const SingleActivator(LogicalKeyboardKey.keyN, meta: true): () => showCompose(context, store, 'note'),
+        const SingleActivator(LogicalKeyboardKey.keyN, meta: true): () => showCompose(context, store),
         const SingleActivator(LogicalKeyboardKey.keyL, meta: true): () => _inWorkspace((w) => w.newChat()),
         const SingleActivator(LogicalKeyboardKey.backquote, control: true): () => _inWorkspace((w) => w.toggleTerminal()),
       },
@@ -135,6 +140,9 @@ class _Rail extends StatelessWidget {
   int _badge(String label) => switch (label) {
         'Overview' => store.pending().length + store.openNeeds.length,
         'Notifications' => store.unseenNotices,
+        'Jobs' => jobsWorking(store),
+        // Investigated and waiting for your word, and builds to review.
+        'Activities' => store.activities.values.where((a) => waitsForWord(a) || a['status'] == 'built').length,
         _ => 0,
       };
 
@@ -179,7 +187,7 @@ class _Rail extends StatelessWidget {
         width: 61,
         child: Column(children: [
           const SizedBox(height: 10),
-          item(Icons.add, 'New note or task   ⌘N', false, () => showCompose(context, store, 'note')),
+          item(Icons.add, 'New note or task   ⌘N', false, () => showCompose(context, store)),
           const Padding(padding: EdgeInsets.symmetric(horizontal: 14, vertical: 6), child: Divider(height: 1)),
           for (var i = 0; i < _sections.length; i++)
             if (!_sections[i].more) section(i),

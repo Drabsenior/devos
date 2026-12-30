@@ -86,7 +86,7 @@ class _BriefScreenState extends State<BriefScreen> {
                   if (_error != null) Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
                   if (msgs.isEmpty && _error == null) const Center(child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator())),
                   for (final (i, m) in msgs.indexed) ...[
-                    ChatBubble(m: m),
+                    ChatBubble(m: m, store: store),
                     // The picks right under the brief itself: tap one for where it stands, or to continue it.
                     if (i == 0 && (picks.isNotEmpty || forgotten != null || questions.isNotEmpty)) ...[
                       const SizedBox(height: 8),
@@ -127,8 +127,8 @@ class _BriefScreenState extends State<BriefScreen> {
                     OptionButtons(
                       key: ValueKey('options-${msgs.last['id']}'),
                       options: replyOptions(msgs.last),
-                      onPick: (t) async {
-                        await store.chatSay(widget.chatId, t);
+                      onSend: (t) async {
+                        store.chatSay(widget.chatId, t);
                         _toEnd();
                       },
                     ),
@@ -137,15 +137,10 @@ class _BriefScreenState extends State<BriefScreen> {
               CaptureBar(
                 store: store,
                 hint: writing ? 'Claude is writing…' : 'Answer, or tell it what you did…',
-                onText: (t) async {
-                  await store.chatSay(widget.chatId, t);
-                  _toEnd();
-                },
-                onVoice: (path) async {
-                  await store.chatVoiceFile(widget.chatId, path);
-                  _toEnd();
-                  return '';
-                },
+                to: 'chat:${widget.chatId}',
+                onText: (t) => store.chatSay(widget.chatId, t),
+                onVoice: (path) => store.chatSay(widget.chatId, '', audio: path),
+                onWent: (_) => _toEnd(),
               ),
             ]),
           );

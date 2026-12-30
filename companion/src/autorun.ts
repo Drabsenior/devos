@@ -10,7 +10,7 @@
 // What an automatic run may not do: push, deploy or publish (the guard denies it; memory.ts), and its work waits for
 // the developer to review and merge. The agent is told to say plainly what it didn't finish.
 import { WORKTREES_DIR } from './config.ts';
-import { db, now, type Task } from './db.ts';
+import { db, inBatch, now, type Task } from './db.ts';
 import { emit, subscribe } from './events.ts';
 import { notify } from './push.ts';
 import { usageStatus } from './usage.ts';
@@ -23,7 +23,7 @@ db.exec('create table if not exists settings (key text primary key, value text n
 export type AutoSettings = { week: boolean; five_hour: boolean; after_limit: boolean };
 const DEFAULTS: AutoSettings = { week: true, five_hour: false, after_limit: true };
 const RESET_MAX = 80;   // "when the session resets": start while the 5-hour window is under this
-const CONTINUE = 'Continue the task from where you stopped and finish it. If something blocks you, say plainly what is left.';
+export const CONTINUE = 'Continue the task from where you stopped and finish it. If something blocks you, say plainly what is left.';
 const WEEK_LEAD_H = Number(process.env.DEVOS_AUTORUN_WEEK_HOURS ?? 24);    // the last day before the week resets
 const FIVE_LEAD_MIN = Number(process.env.DEVOS_AUTORUN_5H_MINUTES ?? 60);  // the last hour of a 5-hour window
 const WEEK_MAX = 90, FIVE_MAX = 80, FIVE_MAX_IN_WEEK_RUN = 85;             // percent used: above these, nothing starts
@@ -114,6 +114,14 @@ export function decideReset(nowMs = Date.now(), windows?: Win[]): Decision {
   return no(`Your session is ${Math.round(five.utilization)}% used; it resets soon.`, five.resets_at);
 }
 
+/** The plan's window that is used up now, and when it resets; null when there is room, or no reading. A reading of a full
+ *  window holds until that window resets, however old it is. */
+export function usedUp(windows?: Win[]): { window: string; resets_at: string } | null {
+  const ws = windows ?? (usageStatus().windows.filter(Boolean) as Win[]);
+  const full = ws.filter(w => ['five_hour', 'seven_day'].includes(w.window) && w.utilization !== null && w.utilization >= 98 && !!w.resets_at) as (Win & { resets_at: string })[];
+  return full.sort((a, b) => b.resets_at.localeCompare(a.resets_at))[0] ?? null;
+}
+
 export function autoStatus() {
   const running = runningAuto() ?? null;
   return { settings: autoSettings(), waiting: waiting(), running, decision: decide(), reset_decision: decideReset(),
@@ -196,7 +204,7 @@ export function startAutorun() {
     // A task cut off by the session limit: continue it when the session resets (if the developer left that on).
     // Claude Code says so with a rejected rate-limit event or terminal reason (limit_hit), or in its result text.
     const t = e.kind === 'limit_hit' && e.task_id ? getTask(e.task_id) : e.kind === 'task' && d?.status === 'failed' && hitLimit(d.result) ? d as Task : null;
-    if (t && t.status === 'failed' && t.session_id && !t.auto_run && autoSettings().after_limit) {
+    if (t && t.status === 'failed' && t.session_id && !t.auto_run && autoSettings().after_limit && !inBatch(t.id)) {   // a batch continues its own
       const d = t;
       try {
         setAutoRun(d.id, true, 'reset');

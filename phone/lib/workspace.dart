@@ -488,18 +488,13 @@ class _NewChatState extends State<_NewChat> {
     final m = ScaffoldMessenger.of(context);
     try {
       // No Ask/Agent switch (asked 2026-12-23): Claude answers a question, and starts the build when told to build.
-<<<<<<< HEAD
-      final chat = await widget.store.chatSay(null, words, project: p, pick: _pick);
-      final note = widget.store.chats[chat]?['idea_id'] as String?;
-      if (note != null) widget.onStarted('note:$note');
-=======
-      final Sent s = widget.store.chatSay(null, words, project: p);
+      final Sent s = widget.store.chatSay(null, words, project: p, pick: _pick);
+      _pick = const {};   // the next new chat starts from the default
       _text.done();
       setState(() => _busy = true);
       final reply = await tellSent(context, widget.store, s);
       final note = (reply?['chat'] as Json?)?['idea_id'] as String?;
       if (note != null && mounted) widget.onStarted('note:$note');
->>>>>>> main
     } catch (e) {
       m.showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))));
     } finally {

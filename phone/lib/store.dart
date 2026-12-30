@@ -657,24 +657,9 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Start a task (the reply has it). `queue`: wait for "before you leave".
   /// `inFolder`: a Claude Code session in your own checkout, as at the Mac; otherwise a build in its own copy.
-<<<<<<< HEAD
   /// `pick`: the model and effort for just this one.
-  Future<String> startTask(String project, String prompt, {bool queue = false, bool inFolder = false, Json? pick}) async {
-    final r = await http
-        .post(Uri.parse('${pairing!.base}/api/tasks'), headers: _headers,
-            body: jsonEncode({'project': project, 'prompt': prompt, 'queue': queue, if (inFolder && !queue) 'where': 'folder', 'pick': ?pick}))
-        .timeout(const Duration(seconds: 20));
-    final j = jsonDecode(r.body) as Json;
-    if (r.statusCode != 201) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
-    final task = j['task'] as Json;
-    tasks[task['id'] as String] = task;
-    notifyListeners();
-    return task['id'] as String;
-  }
-=======
-  Sent startTask(String project, String prompt, {bool queue = false, bool inFolder = false}) =>
-      _keep('new-task', '/api/tasks', {'project': project, 'prompt': prompt, 'queue': queue, if (inFolder && !queue) 'where': 'folder'}, text: prompt, where: 'New task in $project');
->>>>>>> main
+  Sent startTask(String project, String prompt, {bool queue = false, bool inFolder = false, Json? pick}) =>
+      _keep('new-task', '/api/tasks', {'project': project, 'prompt': prompt, 'queue': queue, if (inFolder && !queue) 'where': 'folder', 'pick': ?pick}, text: prompt, where: 'New task in $project');
 
   Future<Json> changes(String taskId) async {
     final r = await http.get(Uri.parse('${pairing!.base}/api/tasks/$taskId/changes'), headers: _headers).timeout(const Duration(seconds: 30));
@@ -1710,38 +1695,11 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-<<<<<<< HEAD
-  /// Talk instead of typing, about a note.
-
-
-  /// Send a message (a new chat when `id` is null); Claude's answer streams in. Returns the chat's id. `pick`: the model
-  /// and effort for a new chat.
-  Future<String> chatSay(String? id, String text, {String? project, Json? pick}) async {
-    final j = await _post(id == null ? '/api/chats' : '/api/chats/$id/say', {'text': text, 'project': ?project, 'pick': ?pick});
-    _applyChat(j);
-    notifyListeners();
-    return (j['chat'] as Json)['id'] as String;
-  }
-
-  /// Talk instead of typing: the Mac turns the recording into words and sends them as your message.
-  Future<String> chatVoice(String? id, List<int> wav, {String? project}) async {
-    final q = project == null ? '' : '&project=${Uri.encodeQueryComponent(project)}';
-    final r = await http
-        .post(Uri.parse('${pairing!.base}/api/chats${id == null ? '' : '/$id'}/voice?ext=wav$q'),
-            headers: {'authorization': 'Bearer ${pairing!.token}', 'content-type': 'application/octet-stream'}, body: wav)
-        .timeout(const Duration(seconds: 90));
-    final j = jsonDecode(r.body) as Json;
-    if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
-    _applyChat(j);
-    notifyListeners();
-    return (j['chat'] as Json)['id'] as String;
-  }
-=======
-  /// Send a message (a new chat when `id` is null; the reply has it); Claude's answer streams in.
-  Sent chatSay(String? id, String text, {String? project, String? audio}) =>
-      _keep(id == null ? 'new-chat' : 'chat:$id', id == null ? '/api/chats' : '/api/chats/$id/say', {'text': text, 'project': ?project}, text: text, audio: audio,
+  /// Send a message (a new chat when `id` is null; the reply has it); Claude's answer streams in. `pick`: the model and
+  /// effort for a new chat.
+  Sent chatSay(String? id, String text, {String? project, String? audio, Json? pick}) =>
+      _keep(id == null ? 'new-chat' : 'chat:$id', id == null ? '/api/chats' : '/api/chats/$id/say', {'text': text, 'project': ?project, 'pick': ?pick}, text: text, audio: audio,
           where: id == null && project != null ? whereOf('new-chat:$project') : null);
->>>>>>> main
 
   /// A recording turned into words on the Mac (Whisper), for a spoken task to check before it starts.
   Future<String> transcribe(String path) async {

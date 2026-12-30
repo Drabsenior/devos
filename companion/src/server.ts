@@ -209,11 +209,7 @@ export function makeServer(token: string) {
         if (req.method === 'GET' && !cid) return send(res, 200, { chats: listChats() });
         if (req.method === 'GET' && cid && !op) return send(res, 200, chatView(cid));
         if (req.method === 'POST' && (op === 'say' || (!cid && !op))) {
-<<<<<<< HEAD
-          const b = await body(req); learnFromMessage(String(b.text ?? '')); return send(res, 200, say(cid ?? null, String(b.text ?? ''), b.project ? String(b.project) : null, null, false, null, { pick: b.pick }));
-=======
-          const b = await body(req); learnFromMessage(String(b.text ?? '')); return send(res, 200, say(cid ?? null, String(b.text ?? ''), b.project ? String(b.project) : null, null, false, null, { late: b.late === true }));
->>>>>>> main
+          const b = await body(req); learnFromMessage(String(b.text ?? '')); return send(res, 200, say(cid ?? null, String(b.text ?? ''), b.project ? String(b.project) : null, null, false, null, { pick: b.pick, late: b.late === true }));
         }
         if (req.method === 'POST' && op === 'voice') {   // talk instead of typing: the words become your message
           const r = await speechToText(await raw(req, MAX_AUDIO), String(url.searchParams.get('ext') ?? 'wav'));

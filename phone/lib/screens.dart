@@ -474,17 +474,12 @@ class _NewTaskSheetState extends State<NewTaskSheet> {
 
   Future<void> _start({bool queue = false}) async {
     try {
-<<<<<<< HEAD
-      final id = await widget.store.startTask(_project!, _prompt.text, queue: queue, inFolder: inFolder && !queue, pick: _pick);
-      if (mounted) Navigator.of(context).pop(id);
-=======
       if (_prompt.text.trim().isEmpty) throw Exception('Say what to do first.');
-      final s = widget.store.startTask(_project!, _prompt.text, queue: queue, inFolder: inFolder && !queue);
+      final s = widget.store.startTask(_project!, _prompt.text, queue: queue, inFolder: inFolder && !queue, pick: _pick);
       _prompt.done();
       setState(() => _busy = true);
       final reply = await tellSent(context, widget.store, s);   // the Mac is off: the task starts when it answers
       if (mounted) closeSheet(context, (reply?['task'] as Json?)?['id'] as String?);
->>>>>>> main
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -1646,17 +1641,12 @@ class _TaskActionsState extends State<_TaskActions> {
                 ),
               ),
             ]),
-<<<<<<< HEAD
+          WaitingLines(store: widget.store, to: 'task:$id'),
           if (canFollowUp || status == 'queued')
             Align(
               alignment: Alignment.centerLeft,
               child: Padding(padding: const EdgeInsets.only(top: 6), child: ClaudeChip(store: widget.store, scope: 'build:$id', auto: autoPickOfBuild(t))),
             ),
-=======
-          WaitingLines(store: widget.store, to: 'task:$id'),
-          if (canFollowUp)
-            Align(alignment: Alignment.centerLeft, child: Padding(padding: const EdgeInsets.only(top: 6), child: ClaudeChip(store: widget.store))),
->>>>>>> main
           if (canFollowUp)
             Padding(
               padding: const EdgeInsets.only(top: 4),

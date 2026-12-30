@@ -300,11 +300,7 @@ function update(mid: string, f: Partial<Msg>) {
 }
 
 /** Add your message, then stream Claude's answer to the phone ('chat' events). Returns at once with both messages. */
-<<<<<<< HEAD
-export function say(cid: string | null, text: string, project: string | null = null, ideaId: string | null = null, code = false, activityId: string | null = null, how: { investigate?: boolean; pick?: { model?: unknown; effort?: unknown } } = {}) {
-=======
-export function say(cid: string | null, text: string, project: string | null = null, ideaId: string | null = null, code = false, activityId: string | null = null, how: { investigate?: boolean; late?: boolean } = {}) {
->>>>>>> main
+export function say(cid: string | null, text: string, project: string | null = null, ideaId: string | null = null, code = false, activityId: string | null = null, how: { investigate?: boolean; late?: boolean; pick?: { model?: unknown; effort?: unknown } } = {}) {
   text = text.trim(); if (!text) throw new Error('say something first');
   const picked = checkPick(how.pick);   // the model and effort picked for this conversation, sent with its first message
   const t = now();

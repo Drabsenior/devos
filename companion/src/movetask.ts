@@ -6,6 +6,7 @@ import { whyNoTasks } from './folders.ts';
 import { batchGoing, db, getTask, now, updateTask, type Task } from './db.ts';
 import { emit } from './events.ts';
 import { listProjects, startInFolder, startTask } from './agent.ts';
+import { ownPick } from './claude.ts';
 import { changes, discard } from './review.ts';
 import { getIdea, updateIdea } from './ideas.ts';
 import { getActivity } from './ingest.ts';
@@ -69,7 +70,8 @@ export async function moveTask(id: string, project: string, where?: string): Pro
   }
 
   const inFolder = where ? where === 'folder' : !!t.folder;
-  const started = inFolder ? startInFolder(project, wordsOf(t)) : startTask(project, wordsOf(t));   // throws before anything else changes
+  const pick = ownPick(`build:${id}`) ?? null;   // the model and effort picked for it go along
+  const started = inFolder ? startInFolder(project, wordsOf(t), pick) : startTask(project, wordsOf(t), false, pick);   // throws before anything else changes
   let kept = false;
   if (t.branch) { try { kept = changes(id).files.length > 0; } catch { kept = !!t.worktree; } }
   // Marked before anything waits: tapped twice (or sent again on a bad connection), it doesn't start twice.

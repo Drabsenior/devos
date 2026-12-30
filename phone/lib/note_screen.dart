@@ -18,12 +18,8 @@ import 'phone_notes.dart' show tellSent;
 import 'project_picker.dart';
 import 'scroll_down.dart';
 import 'start_where.dart' show askWhere;
-<<<<<<< HEAD
-import 'run_status.dart' show ClaudeChips, StopControl;
-=======
 import 'checked.dart' show CheckCard;
-import 'run_status.dart' show ClaudeChip, StopControl;
->>>>>>> main
+import 'run_status.dart' show ClaudeChips, StopControl;
 
 /// Open a note: its words, its reminder, where it stands, and its conversation with Claude.
 void showNote(BuildContext context, Store store, String ideaId) =>

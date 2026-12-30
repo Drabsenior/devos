@@ -7,11 +7,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import 'busy.dart';
-<<<<<<< HEAD
-import 'run_status.dart' show ClaudeChips;
-=======
 import 'kept.dart' show Sent;
->>>>>>> main
+import 'run_status.dart' show ClaudeChips;
 import 'session.dart';
 import 'note_screen.dart' show replyStyle;
 import 'screens.dart' show ConnectionChip, HomeButton, ChangesScreen;

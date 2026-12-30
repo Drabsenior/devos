@@ -111,7 +111,7 @@ export function makeServer(token: string) {
       if (req.method === 'POST' && url.pathname === '/api/previews/stop') {
         try { return send(res, 200, stopDev(String((await body(req)).id ?? ''))); } catch (e) { return send(res, 422, { error: (e as Error).message }); }
       }
-      // Tuning (ADR 0020): what Claude offered them to pick by seeing or hearing it, and opening it on a preview port.
+      // Tuning (ADR 0039): what Claude offered them to pick by seeing or hearing it, and opening it on a preview port.
       if (req.method === 'GET' && url.pathname === '/api/tunings') return send(res, 200, { tunings: listTunings() });
       const tn = url.pathname.match(/^\/api\/tunings\/([0-9a-f]{8})(\/open)?$/);
       if (tn && req.method === 'GET' && !tn[2]) { const t = getTuning(tn[1]); return t ? send(res, 200, { tuning: tuningView(t) }) : send(res, 404, { error: 'this tuning is gone' }); }

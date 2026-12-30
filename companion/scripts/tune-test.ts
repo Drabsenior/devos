@@ -1,4 +1,4 @@
-// Tuning (asked 2026-12-25, ADR 0020): Claude offers controls for a page of a web app; the page opens with them beside it,
+// Tuning (asked 2026-12-25, ADR 0039): Claude offers controls for a page of a web app; the page opens with them beside it,
 // restyles live, and "Keep this" sends the exact values back. On a throwaway web app, worked with touches in headless Chrome
 // at a phone's and a desktop's size. No model calls: a stand-in for Claude that fails at once, so only what's sent is seen.
 // --claude adds the whole way with Haiku: "let me tune…" in a chat, the card, the picks, the build, the changed file.

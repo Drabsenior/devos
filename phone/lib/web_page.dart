@@ -1,5 +1,5 @@
 // A web page inside DevOS (asked 2026-12-25: "shown on my DevOS app there, like embedded"): your web apps from Preview,
-// and the tuning page (tune.dart), on the phone and in the Mac app, with "Open in browser" always at hand. ADR 0020.
+// and the tuning page (tune.dart), on the phone and in the Mac app, with "Open in browser" always at hand. ADR 0039.
 // The Mac's login link works once, so the address is asked for again each time: on opening, and in the browser.
 import 'dart:async';
 

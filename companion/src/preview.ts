@@ -13,7 +13,7 @@
 // NEXT_PUBLIC_, …), set at launch, which win over the files, so the project's files don't change. The address
 // is the page's own origin, so the browser makes no cross-origin (CORS) check.
 //
-// Since 2026-12-25 it opens inside DevOS, on the phone and in the Mac app (ADR 0020), and the same server may be opened
+// Since 2026-12-25 it opens inside DevOS, on the phone and in the Mac app (ADR 0039), and the same server may be opened
 // from both, each at its own address of this Mac. So the scripts a frontend sends are corrected on the way: a backend
 // address written for the other device, or a plain http://localhost:<port> in a dev server you started yourself, becomes
 // this preview's /__port/<port>/ as seen from the device that asks.

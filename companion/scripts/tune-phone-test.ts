@@ -1,4 +1,4 @@
-// Tuning and the embedded preview on the real phone (asked 2026-12-25, ADR 0020), without touching the developer's DevOS:
+// Tuning and the embedded preview on the real phone (asked 2026-12-25, ADR 0039), without touching the developer's DevOS:
 // a second app ("DevOS test", dev.devos.devos_phone.test) paired with a second server on 127.0.0.1:8799 over adb reverse,
 // on the throwaway web app of tune-test.ts. No model calls: a stand-in for Claude that fails at once, and the tuning is
 // offered from here. Everything is tapped and dragged on the phone; what it set is read on the server.

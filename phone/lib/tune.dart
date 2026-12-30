@@ -1,7 +1,7 @@
 // Tuning (asked 2026-12-25: "configuring and picking things to see what I like and what I don't like and pick it"): in
 // the conversation, a card for the page Claude made ready to tune; behind it, the real page with its controls beside it,
 // embedded. The controls themselves are drawn by the page (companion/src/tune-page.html), so a new kind of control
-// needs no new app. "Keep this" there sends the exact values to Claude. ADR 0020.
+// needs no new app. "Keep this" there sends the exact values to Claude. ADR 0039.
 import 'package:flutter/material.dart';
 
 import 'store.dart';

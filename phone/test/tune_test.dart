@@ -1,4 +1,4 @@
-// Tuning and the embedded preview (2026-12-25, ADR 0020): the card in a conversation and on a build, the page opened
+// Tuning and the embedded preview (2026-12-25, ADR 0039): the card in a conversation and on a build, the page opened
 // inside the app, "Keep this" coming back from it, and what happens when a page can't open.
 
 import 'package:devos_phone/preview_screen.dart';

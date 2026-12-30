@@ -52,7 +52,7 @@ startChecker();   // looks in the code whether open items are already done (ADR 
 startSessions();
 startLive();
 startPreview();
-startTune();      // the tuning pages, on the preview ports (ADR 0020)
+startTune();      // the tuning pages, on the preview ports (ADR 0039)
 restoreRun();
 void canReachApi().then(ok => { setOnline(ok); publish(); });
 const tok = token();

@@ -2,7 +2,7 @@
 // developer picks a design choice by seeing or hearing it, in DevOS. Claude, asked to let them tune something, offers a
 // tuning: the page of their web app and the controls that fit (a color knob, a slider, samples to flip through, a list
 // to drag). It shows as a card in the conversation; opening it shows the real page with the controls beside it.
-// "Keep this" sends the exact values back to Claude as their message, and Claude writes them into the code. ADR 0020.
+// "Keep this" sends the exact values back to Claude as their message, and Claude writes them into the code. ADR 0039.
 //
 // The page with the controls (tune-page.html) comes from the companion on the preview's own address, with the app in a
 // frame, so one page serves the phone, the Mac app and any browser, and a new kind of control needs no new app.

@@ -1,7 +1,7 @@
 # ADR 0016: Preview: the Mac's dev servers open in the phone's browser, with their backend, through DevOS
 
 ## Status
-Proposed (2026-12-18). Extended by ADR 0020: it opens inside DevOS, with the browser as the fallback.
+Proposed (2026-12-18). Extended by ADR 0039: it opens inside DevOS, with the browser as the fallback.
 
 ## Context
 The developer asked to see a frontend change on the phone while working away from the Mac, "like nginx making localhost reachable", and then for the backend too. A dev server on the Mac listens on `localhost`; the phone can't reach it. Exposing it directly has three problems:

@@ -1,4 +1,4 @@
-# ADR 0020: Web apps open inside DevOS, and design choices are made by tuning the real page
+# ADR 0039: Web apps open inside DevOS, and design choices are made by tuning the real page
 
 ## Status
 Proposed (2026-12-25). Extends ADR 0016: Preview opens in the app, with the browser as the fallback.

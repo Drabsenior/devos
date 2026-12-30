@@ -463,7 +463,7 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   `reminder` with no project, and is left out of the Notes page and of what chats, the sorter, plans and the brief read
   as notes (dates still show as due). Tested: `phone/test/reminders_test.dart`. Not run on the real phone yet.
 - **Embedded preview and tuning** (asked 2026-12-25: "configuring and picking things to see what I like and what I don't
-  like", "embedded"; ADR 0020). Web apps from Preview open inside DevOS, on the phone and in the Mac app (a new button in
+  like", "embedded"; ADR 0039). Web apps from Preview open inside DevOS, on the phone and in the Mac app (a new button in
   its toolbar); "In browser" stays. Say "let me tune the driver page" in a chat or a build: a card appears, and opens the
   real page with controls beside it (color knob, sliders, samples to like or skip, sections to drag). "Original" compares;
   "Keep this" sends the exact values to Claude, which writes them into the code. Web apps only.

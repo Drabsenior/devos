@@ -7,28 +7,36 @@ import 'notices.dart';
 import 'push.dart';
 import 'screens.dart';
 import 'store.dart';
+import 'windows.dart';
 
 final navigatorKey = GlobalKey<NavigatorState>();
 
-void main() {
+void main([List<String> args = const []]) {
   WidgetsFlutterBinding.ensureInitialized();
   if (!onMac) SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);   // portrait only, whatever the phone's rotation
   final store = Store()..load();
-  runApp(DevOSApp(store: store));
+  if (args.contains('windows')) {   // the desktop app, on a Flutter with more than one window (MainFlutterWindow.swift)
+    windows.start(store);
+    runWidget(DesktopWindows(app: (key) => DevOSApp(store: store, windowKey: key)));
+  } else {
+    runApp(DevOSApp(store: store));
+  }
   // Push is the phone's (Firebase); the desktop app is live while it's open.
   if (!onMac) Push(store, navigatorKey).init();
 }
 
 class DevOSApp extends StatelessWidget {
-  const DevOSApp({super.key, required this.store});
+  const DevOSApp({super.key, required this.store, this.windowKey});
   final Store store;
+  /// On the Mac: what a window of its own is for (windows.dart). Null: the main window, or the phone.
+  final String? windowKey;
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      navigatorKey: navigatorKey,
+      navigatorKey: windowKey == null ? navigatorKey : null,
       title: 'DevOS',
-      // The newest notification pops up over any page.
+      // The newest notification pops up over any page (on the Mac: in the window you're in).
       builder: (context, child) => NoticePopup(store: store, navigator: navigatorKey, child: child ?? const SizedBox.shrink()),
       theme: roundedTheme(Brightness.light),
       darkTheme: roundedTheme(Brightness.dark),
@@ -36,6 +44,7 @@ class DevOSApp extends StatelessWidget {
         listenable: store,
         builder: (context, _) {
           if (!store.loaded) return const Scaffold(body: Center(child: CircularProgressIndicator()));
+          if (windowKey != null && store.pairing != null) return windowPage(store, windowKey!);
           return store.pairing == null ? PairScreen(store: store) : onMac ? DesktopShell(store: store) : HomeScreen(store: store);
         },
       ),

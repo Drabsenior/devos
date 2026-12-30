@@ -7,8 +7,9 @@ import 'store.dart';
 
 /// The project name, with a ▾ saying it can be changed. Tapping it calls [onTap].
 class ProjectButton extends StatelessWidget {
-  const ProjectButton({super.key, required this.label, required this.onTap, this.style});
+  const ProjectButton({super.key, required this.label, required this.onTap, this.style, this.after = ''});
   final String label;
+  final String after;   // small, after the name: "(guessed)"
   final VoidCallback? onTap;
   final TextStyle? style;
 
@@ -16,7 +17,7 @@ class ProjectButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return Semantics(
       button: true,
-      label: '$label. Change project',
+      label: '$label$after. Change project',
       excludeSemantics: true,
       child: InkWell(
         borderRadius: BorderRadius.circular(8),
@@ -24,7 +25,12 @@ class ProjectButton extends StatelessWidget {
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 4),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
-            Flexible(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: style)),
+            Flexible(
+                child: Text.rich(
+                    TextSpan(text: label, children: [if (after.isNotEmpty) TextSpan(text: after, style: Theme.of(context).textTheme.bodySmall)]),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: style)),
             Icon(Icons.arrow_drop_down, size: (style?.fontSize ?? 20) + 4, color: style?.color),
           ]),
         ),
@@ -34,20 +40,21 @@ class ProjectButton extends StatelessWidget {
 }
 
 /// Every project, to move something to. [more] adds names only known from elsewhere (threads from a folder that
-/// isn't a project yet). Returns the one picked, or null.
-Future<String?> pickProject(BuildContext context, Store store, {required String current, Iterable<String> more = const []}) =>
+/// isn't a project yet); [only] lists just these (a build goes where tasks can work). Returns the one picked, or null.
+Future<String?> pickProject(BuildContext context, Store store, {required String current, Iterable<String> more = const [], Iterable<String>? only}) =>
     showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (_) => _ProjectPicker(store: store, current: current, more: more.toSet()),
+      builder: (_) => _ProjectPicker(store: store, current: current, more: more.toSet(), only: only?.toSet()),
     );
 
 class _ProjectPicker extends StatefulWidget {
-  const _ProjectPicker({required this.store, required this.current, required this.more});
+  const _ProjectPicker({required this.store, required this.current, required this.more, this.only});
   final Store store;
   final String current;
   final Set<String> more;
+  final Set<String>? only;
   @override
   State<_ProjectPicker> createState() => _ProjectPickerState();
 }
@@ -94,7 +101,7 @@ class _ProjectPickerState extends State<_ProjectPicker> {
       for (final p in widget.store.projectDetails) p['name'] as String: {'folder': p['folder'], 'kind': p['folder'] != null ? 'linked' : 'ideas', 'more': 0},
       for (final p in _all ?? const <Json>[]) p['name'] as String: p,
     };
-    final names = {...details.keys, ...widget.more, general};
+    final names = widget.only ?? {...details.keys, ...widget.more, general};
     final q = _bare(_q);
     bool match(String n) => q.isEmpty || _bare(n).contains(q) || _bare(projectLabel(n)).contains(q) || _bare((details[n]?['folder'] as String?) ?? '').contains(q);
     final recent = q.isEmpty ? _recent(names) : <String>[];
@@ -148,7 +155,7 @@ class _ProjectPickerState extends State<_ProjectPicker> {
           child: ListView(controller: scroll, children: [
             if (recent.isNotEmpty) ...[head('Lately'), for (final n in recent) tile(n), head('All projects')],
             for (final n in rest) tile(n),
-            if (rest.isEmpty && recent.isEmpty) const Padding(padding: EdgeInsets.all(24), child: Text('No project matches.')),
+            if (rest.isEmpty && recent.isEmpty) Padding(padding: const EdgeInsets.all(24), child: Text(widget.only == null ? 'No project matches.' : 'No project matches. Only projects with "Tasks can work here" on are listed: turn it on from the project\'s page.')),
           ]),
         ),
       ]),

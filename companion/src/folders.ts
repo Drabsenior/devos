@@ -140,6 +140,14 @@ export function setEnvAll(on: boolean) {
 
 export const worksHere = (project: string) => !!(db.prepare('select works from projects where name = ?').get(project) as { works: number } | undefined)?.works;
 
+/** Why tasks can't work in a project's linked folder, and what fixes it. The switch alone can't without git. */
+export function whyNoTasks(project: string): string {
+  const folder = linkedFolder(project);
+  return folder && !existsSync(join(folder, '.git'))
+    ? `Tasks can't work in ${project}: its folder isn't a git repository, and each task needs a branch of its own. Ask Claude in this project's chat to set up git, then turn on "Tasks can work here" on its page.`
+    : `Tasks can't work in ${project} yet: turn on "Tasks can work here" on its page.`;
+}
+
 /** Projects whose real folder tasks may work in (linked, "Tasks can work here" on, folder still there). */
 export function workingProjects(): string[] {
   return (db.prepare('select name from projects where works = 1 and folder is not null').all() as { name: string }[])

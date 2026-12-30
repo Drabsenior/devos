@@ -19,6 +19,7 @@ const { reconcileMerged, changes } = await import('../src/review.ts');
 const { done, undone, look, sweep, forgetOldEvents, cleanupStatus } = await import('../src/cleanup.ts');
 const { ensureCopy } = await import('../src/agent.ts');
 const { WORKTREES_DIR } = await import('../src/config.ts');
+const { standOf } = await import('../src/knowledge.ts');
 startIdeas();
 let ended = 0; subscribe(e => { if (e.kind === 'task' && (e.data as any).status === 'done') ended++; });
 
@@ -64,6 +65,7 @@ const t2 = task(file('two.txt')), n2 = note(t2.id);
 const before = ended; await done({ task: t2.id }, 'keep');
 check('keep: from the build, its note is done too', getIdea(n2)!.status === 'done' && !!getTask(t2.id)!.done_at && getTask(t2.id)!.status === 'done');
 check('marking done does not say a run finished (the phone would ring)', ended === before);
+check('chats are told a build you marked done is done', standOf('build', t2.id) === 'Done', standOf('build', t2.id));
 await sweep(t2.id);
 check('keep: the copy goes, the branch keeps the work', !existsSync(t2.wt) && has(t2.branch) && changes(t2.id).files[0]?.path === 'two.txt');
 ensureCopy(t2.id);
@@ -105,6 +107,7 @@ const plan = JSON.stringify(await look()), r = await sweep();
 const copyFirst = !existsSync(empty.wt) && !getTask(empty.id)!.done_at; await sweep();   // the next one finds nothing left of it
 check('merged by hand: copy and branch gone', !existsSync(hand.wt) && !has(hand.branch), plan);
 check('finished with nothing to merge, a week old: gone, then under Finished', copyFirst && !existsSync(empty.wt) && !has(empty.branch) && !!getTask(empty.id)!.done_at);
+check("put away by the cleanup isn't the developer calling it done", getTask(empty.id)!.done_by === 'cleanup' && standOf('build', empty.id) !== 'Done', standOf('build', empty.id));
 check('its changes page still opens', changes(empty.id).merge === 'nothing');
 check('a week old with unmerged work: copy gone, branch kept, still to review', !existsSync(quiet.wt) && changes(quiet.id).files.some(f => f.path === 'quiet.txt') && !getTask(quiet.id)!.done_at);
 check('an old session in your folder moves under Finished', !!getTask('0000f01d')!.done_at && existsSync(`${repo}/a.txt`));

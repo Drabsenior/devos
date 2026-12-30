@@ -187,7 +187,7 @@ String statusLabel(Json t) {
   final s = t['status'] as String? ?? '';
   if (t['moved_to'] != null) return 'Moved to ${projectLabel(t['moved_to'] as String)}';
   if (s == 'queued' && t['auto_run'] == 1) return 'Waits for an automatic run';
-  if (t['done_at'] != null && !_finished.contains(s)) return 'Done';
+  if (t['done_at'] != null && t['done_by'] != 'cleanup' && !_finished.contains(s)) return 'Done';
   final label = _statusLabels[s] ?? s;
   return t['auto_started_at'] != null && s != 'merged' && s != 'discarded' ? '$label · ran automatically' : label;
 }
@@ -498,7 +498,7 @@ class _NewTaskSheetState extends State<NewTaskSheet> {
 }
 
 /// A build that can go to another project: stopped, or not started yet.
-bool canMoveTask(Json t) => t['moved_to'] == null && const {'queued', 'interrupted', 'failed', 'needs_you'}.contains(t['status']);
+bool canMoveTask(Json t) => t['moved_to'] == null && t['done_at'] == null && const {'queued', 'interrupted', 'failed', 'needs_you'}.contains(t['status']);
 
 /// A build started in the wrong project (2026-12-27): pick the right one and it starts again there, with the same words.
 /// Returns its id there, or null when nothing moved.

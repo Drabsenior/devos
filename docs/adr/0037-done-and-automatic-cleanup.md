@@ -1,4 +1,4 @@
-# ADR 0020: A Done button, and cleanup that runs by itself
+# ADR 0037: A Done button, and cleanup that runs by itself
 
 ## Status
 Accepted (2026-12-24). Replaces "after asking" in ADR 0005, decision 7.

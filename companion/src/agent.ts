@@ -151,7 +151,7 @@ export function resume(taskId: string, message = 'continue', auto = false): Task
     if (auto) throw new Error('a merged task only continues when you ask');
     if (!message.trim() || message.trim() === 'continue') throw new Error("Say what's still wrong or what to do next.");
     t = reopenCopy(t);
-  } else if (t.worktree && !existsSync(t.worktree)) t = bringBack(t);
+  } else if (t.worktree && t.branch && !existsSync(t.worktree)) t = bringBack(t);
   const dir = t.worktree ?? t.folder;
   if (!dir || !existsSync(dir)) throw new Error(t.folder ? `the folder ${t.folder} is gone` : "the task's copy of the project is gone");
   if (!message.trim()) throw new Error('empty message');
@@ -206,7 +206,7 @@ function bringBack(t: Task): Task {
 /** Before a terminal, a preview or a run on the phone opens in a build's copy: bring it back if it was cleaned up. */
 export function ensureCopy(taskId: unknown) {
   const t = getTask(String(taskId ?? ''));
-  if (t?.worktree && FINISHED.includes(t.status) && !existsSync(t.worktree)) bringBack(t);
+  if (t?.worktree && t.branch && FINISHED.includes(t.status) && !existsSync(t.worktree)) bringBack(t);
 }
 
 /** Stop a run: ends Claude's turn and any background commands it left running. Safe to repeat (the phone resends a

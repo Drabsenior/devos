@@ -1,5 +1,5 @@
 // Done and cleanup (asked 2026-12-24: "a straightforward Done button … so it can be removed from the notes", and
-// "automated cleanup"; ADR 0020).
+// "automated cleanup"; ADR 0037).
 // Done, on a note or a build: both leave the lists, reminders stop, their notifications go, and the build's copy of the
 // project is removed. Work that isn't merged is never dropped by a Done: it asks first (merge, keep the branch, throw away).
 // The sweep, every few hours and after each Done, removes what is left over by itself:
@@ -46,8 +46,8 @@ function pair(w: Which): { ideas: string[]; task: Task | undefined } {
   return { ideas: (db.prepare("select id from ideas where task_id = ? and status not in ('done', 'deployed', 'dropped')").all(task.id) as { id: string }[]).map(r => r.id), task };
 }
 
-const setTaskDone = (id: string, at: string | null) => {   // not updateTask: its place in the lists' order stays
-  db.prepare('update tasks set done_at = ?, auto_run = case when ? is null then auto_run else 0 end where id = ?').run(at, at, id);
+const setTaskDone = (id: string, at: string | null, by: 'you' | 'cleanup' = 'you') => {   // not updateTask: its place in the lists' order stays
+  db.prepare('update tasks set done_at = ?, done_by = ?, auto_run = case when ? is null then auto_run else 0 end where id = ?').run(at, at ? by : null, at, id);
   const t = getTask(id)!;
   emit(null, 'task_updated', t);   // not a 'task' event: that says a run ended, and the phone would ring again
   return t;
@@ -174,7 +174,7 @@ export function sweep(only?: string): Promise<Swept> {
   const p = sweeping.then(async () => {
     const r: Swept = { at: now(), removed: 0, put_away: 0, freed_bytes: 0 };
     for (const i of await look(only)) {
-      if (i.what === 'put_away') { if (FINISHED.includes(getTask(i.task_id!)?.status ?? '')) { setTaskDone(i.task_id!, now()); r.put_away++; } continue; }
+      if (i.what === 'put_away') { if (FINISHED.includes(getTask(i.task_id!)?.status ?? '')) { setTaskDone(i.task_id!, now(), 'cleanup'); r.put_away++; } continue; }
       if (i.what !== 'remove') continue;
       const size = await sizeOf(i.folder!);
       if (await removeCopy(i.task_id!)) { r.removed++; r.freed_bytes += size; }

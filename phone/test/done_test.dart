@@ -108,13 +108,14 @@ void main() {
     expect(find.text('Ask Sara about the new shipping rates'), findsOneWidget);
   });
 
-  testWidgets('finished notes are found with the Done filter, by day too', (t) async {
+  testWidgets('finished notes are found with the Done filter', (t) async {
     await _open(t, (s) => NotesScreen(store: s));
-    await t.tap(find.text('By day'));
+    await t.tap(find.byIcon(Icons.tune));
     await _settle(t);
     expect(find.text('Something finished last week'), findsNothing);
     await t.tap(find.widgetWithText(FilterChip, 'Done'));
     await _settle(t);
+    expect(t.widget<FilterChip>(find.widgetWithText(FilterChip, 'Done')).selected, isTrue);
     expect(find.text('Something finished last week'), findsOneWidget);
     expect(find.text('Ask Sara about the new shipping rates'), findsNothing);
   });

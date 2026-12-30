@@ -281,7 +281,7 @@ class _NotesScreenState extends State<NotesScreen> {
                 label: const Text('Done'),
                 selected: _done,
                 visualDensity: VisualDensity.compact,
-                onSelected: (v) => setState(() => _done = v),
+                onSelected: (v) => change(() => _done = v),
               ),
               PopupMenuButton<String>(
                 tooltip: 'Only one project',

@@ -462,7 +462,7 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   notification. Under them, threads and notes due in the next two weeks. A reminder is stored as a note of kind
   `reminder` with no project, and is left out of the Notes page and of what chats, the sorter, plans and the brief read
   as notes (dates still show as due). Tested: `phone/test/reminders_test.dart`. Not run on the real phone yet.
-- **A Done button, and automatic cleanup** (asked 2026-12-24, ADR 0020). Done on every open note and finished build: one tap, both
+- **A Done button, and automatic cleanup** (asked 2026-12-24, ADR 0037). Done on every open note and finished build: one tap, both
   leave the lists, reminders stop, and the build's copy is removed; unmerged changes ask first (merge, keep the branch,
   throw away). Finished notes are behind the "Done" filter. The Mac removes copies of merged and done builds by itself,
   and of quiet ones after 3 days (the branch stays; the copy comes back on a follow-up). "Your Mac" shows what is

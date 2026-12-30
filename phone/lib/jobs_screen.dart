@@ -17,7 +17,7 @@ import 'windows.dart';
 const jobOrder = ['waiting_approval', 'waiting_you', 'needs_you', 'running', 'paused_offline', 'queued'];
 
 /// Builds stopped before they finished, the latest first. They stay listed until continued or discarded.
-List<Json> stoppedBuilds(Store store) => store.tasks.values.where((t) => t['status'] == 'interrupted').toList()
+List<Json> stoppedBuilds(Store store) => store.tasks.values.where((t) => t['status'] == 'interrupted' && t['done_at'] == null).toList()
   ..sort((a, b) => '${b['updated_at'] ?? b['created_at']}'.compareTo('${a['updated_at'] ?? a['created_at']}'));
 
 /// Investigations in line, oldest first.
@@ -58,7 +58,7 @@ class _JobsScreenState extends State<JobsScreen> {
 
           // Finished: builds and investigations, newest first.
           final finished = <(String, Widget)>[
-            for (final t in store.tasks.values.where((t) => !jobOrder.contains(t['status']) && !const {'discarded', 'interrupted'}.contains(t['status'])))
+            for (final t in store.tasks.values.where((t) => !jobOrder.contains(t['status']) && t['status'] != 'discarded' && (t['status'] != 'interrupted' || t['done_at'] != null)))
               (
                 '${t['updated_at'] ?? t['created_at']}',
                 _Row(

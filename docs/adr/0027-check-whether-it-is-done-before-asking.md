@@ -34,4 +34,4 @@ DevOS knew an item was finished only when a session, a build or the developer sa
 − The first days work through what is there: up to about 120 looks, at the pace of the daily limits, due ones first. Measured at API prices: a look about $0.01, a confirmation $0.05 to $0.20 an item, so roughly 10 to 20 closings a day. After that only changes cost anything.
 − Code that is there but doesn't work can count as done. The confirmation looks for what is missing, but doesn't run the app.
 − A project in a folder macOS guards (`~/Downloads`) can't be checked: its items stay, and say why.
-− Branch `devos/46a1016e` (the Done button, its own ADR 0020) adds the same "done" state for notes. Its lines were taken over word for word to keep that merge easy.
+− Branch `devos/46a1016e` (the Done button, its own ADR 0037) adds the same "done" state for notes. Its lines were taken over word for word to keep that merge easy.

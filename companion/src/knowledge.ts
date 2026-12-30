@@ -42,6 +42,8 @@ export function changedNothing(t: Task): boolean {
 function buildStands(t: Task): Stand {
   const on = day(t.updated_at);
   if (t.moved_to) return { state: 'dropped', says: `Started in the wrong project, stopped, and moved to ${t.moved_to} (${on}): its build is there` };
+  if (t.done_at && t.done_by === 'you') return { state: 'done', says: `Done: the developer marked it done (${day(t.done_at)})${t.status === 'merged' ? '; its build is merged'
+    : t.status === 'discarded' ? '; its changes were thrown away' : t.worktree && !changedNothing(t) ? `; DevOS didn't merge its changes, they are on branch ${t.branch}` : ''}` };
   switch (t.status) {
     case 'queued': return { state: 'not_started', says: 'Queued to be built: not started yet' };
     case 'running': case 'waiting_approval': return { state: 'in_progress', says: 'Being worked on right now: not finished' };

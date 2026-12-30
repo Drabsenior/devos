@@ -81,7 +81,7 @@ export function noRoom(ns: Note[] = []): string | null {
 function whyNot(i: NonNullable<ReturnType<typeof getIdea>>): string | null {
   if (i.kind === REMINDER) return "It's a reminder, not work on a project.";
   if (i.merged_into) return 'It was merged into a plan: pick the plan instead.';
-  if (i.status !== 'idea') return i.status === 'building' ? 'It already has a build.' : i.status === 'dropped' ? 'It was dropped.' : 'It is built already.';
+  if (i.status !== 'idea') return i.status === 'building' ? 'It already has a build.' : i.status === 'dropped' ? 'It was dropped.' : i.status === 'done' ? 'It is marked done.' : 'It is built already.';
   if (i.project === GENERAL) return 'It belongs to no project yet: move it to one.';
   if (!hasCode(i.project)) return linkedFolder(i.project) ? whyNoTasks(i.project)
     : `${i.project} has no code folder on this Mac: link one on its page, or move the note to another project.`;

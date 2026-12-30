@@ -9,6 +9,7 @@ import 'compose.dart' show AddFab;
 import 'inbox_screen.dart' show ThoughtCard, showError;
 import 'screens.dart';
 import 'store.dart';
+import 'checked.dart' show CheckLine;
 import 'swipe.dart';
 
 /// Notes (milestone 6; "ideas" in the code and API): type or talk one at the bottom and keep going. DevOS files it
@@ -16,8 +17,8 @@ import 'swipe.dart';
 /// with where each stands (not built, building, built but not deployed, deployed); reminders come as push notifications.
 const urgencies = ['today', 'week', 'month', 'someday'];
 const urgencyLabels = {'today': 'Today', 'week': 'This week', 'month': 'This month', 'someday': 'Someday'};
-const statuses = ['idea', 'building', 'built', 'deployed', 'dropped'];
-const statusLabels = {'idea': 'Not built', 'building': 'Building', 'built': 'Built, not deployed', 'deployed': 'Deployed', 'dropped': 'Dropped'};
+const statuses = ['idea', 'building', 'built', 'deployed', 'done', 'dropped'];
+const statusLabels = {'idea': 'Not built', 'building': 'Building', 'built': 'Built, not deployed', 'deployed': 'Deployed', 'done': 'Done', 'dropped': 'Dropped'};
 const openStatuses = ['idea', 'building', 'built'];
 
 /// Your own priority lists (set by hand, asked 2026-12-22): Today (do it today), Next (ready, after today), Planning
@@ -110,7 +111,7 @@ String projectLabel(Object? p) => p == general ? 'Unclassified' : '$p';
 /// only while it runs (2026-12-23: notes said Building for days after their builds had ended).
 String statusLabel(Json n) => n['project'] == general
     ? switch (n['status']) {
-        'deployed' => 'Done',
+        'deployed' || 'done' => 'Done',
         'dropped' => 'Dropped',
         _ => 'Open',
       }
@@ -121,8 +122,8 @@ String statusLabel(Json n) => n['project'] == general
         'stopped' => 'Build stopped',
         _ => 'Built',
       }
-    : statusLabels[n['status']]!;
-List<String> statusesFor(Json n) => n['project'] == general ? const ['idea', 'deployed', 'dropped'] : statuses;
+    : statusLabels[n['status']] ?? '${n['status']}';
+List<String> statusesFor(Json n) => n['project'] == general ? const ['idea', 'done', 'dropped'] : statuses;
 String guessed(Json n, String what) => n['${what}_by'] == 'ai' ? ' (guessed)' : '';
 
 Color urgencyColor(String? u) => switch (u) {
@@ -506,7 +507,7 @@ class _NotesScreenState extends State<NotesScreen> {
               ConnectionChip(store: store, home: false),
             ],
           ),
-          floatingActionButton: picking ? null : AddFab(store: store, noteOnly: true),
+          floatingActionButton: picking ? null : AddFab(store: store),
           bottomNavigationBar: picking ? PickBar(store: store) : null,
           body: Column(
             children: [
@@ -602,12 +603,13 @@ IconData _projectIcon(Store store, String p) {
 
 String noteCounts(String project, List<Json> ideas) {
   int n(String s) => ideas.where((i) => i['status'] == s).length;
+  final done = n('deployed') + n('done');
   if (project == general) return n('idea') > 0 ? '${n('idea')} open' : 'Nothing open';
   final parts = [
     if (n('idea') > 0) '${n('idea')} not built',
     if (n('building') > 0) '${n('building')} building',
     if (n('built') > 0) '${n('built')} built, not deployed',
-    if (n('deployed') > 0) '${n('deployed')} deployed',
+    if (done > 0) '$done done',
   ];
   return parts.isEmpty ? 'Nothing open' : parts.join(' · ');
 }
@@ -624,7 +626,9 @@ class ProjectNotesScreen extends StatefulWidget {
 class _ProjectNotesScreenState extends State<ProjectNotesScreen> {
   String _filter = 'open';
 
-  bool _shown(Json i) => _filter == 'open' ? openStatuses.contains(i['status']) : i['status'] == _filter;
+  bool _shown(Json i) => _filter == 'open'
+      ? openStatuses.contains(i['status'])
+      : i['status'] == _filter || (widget.project == general && _filter == 'done' && i['status'] == 'deployed');
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -635,7 +639,7 @@ class _ProjectNotesScreenState extends State<ProjectNotesScreen> {
       final shown = ideas.where(_shown).toList()..sort((a, b) => noteRank(a).compareTo(noteRank(b)));
       final filters = [
         'open',
-        ...(widget.project == general ? const ['deployed', 'dropped'] : statuses.where((s) => s != 'idea')),
+        ...(widget.project == general ? const ['done', 'dropped'] : statuses.where((s) => s != 'idea')),
       ];
       return Scaffold(
         appBar: AppBar(
@@ -724,6 +728,9 @@ class NoteTile extends StatelessWidget {
   /// Say when it was made (in lists ordered newest first).
   final bool showMade;
 
+  /// What DevOS found in the code, on its own line under the rest.
+  Widget _under(Widget words) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [words, CheckLine(idea)]);
+
   /// Swipe left to delete it (off when the row sits in a card that swipes as a whole: see [swipeNote]).
   final bool swipe;
 
@@ -755,7 +762,7 @@ class NoteTile extends StatelessWidget {
             : CircleAvatar(radius: 6, backgroundColor: urgencyColor(u)),
         minLeadingWidth: 12,
         title: Text(idea['title'] as String, style: theme.textTheme.bodyLarge),
-        subtitle: Text(
+        subtitle: _under(Text(
           [
             if (showMade) madeLabel(idea['created_at'] as String?),
             if (showProject) projectLabel(idea['project']),
@@ -777,7 +784,7 @@ class NoteTile extends StatelessWidget {
             else if (openStatuses.contains(status))
               idea['remind_by'] == 'you' ? dateLabel(idea['remind_at'] as String?) : whenLabel(idea['remind_at'] as String?),
           ].where((x) => x.isNotEmpty).join(' · '),
-        ),
+        )),
         onLongPress: openStatuses.contains(status) && !pick ? () => showPriorityPicker(context, store, idea) : null,
         trailing: pick
             ? null

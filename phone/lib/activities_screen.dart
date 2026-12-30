@@ -8,11 +8,14 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import 'busy.dart';
 import 'folded.dart';
+import 'kept.dart' show Sent;
 import 'session.dart';
 import 'note_screen.dart' show replyStyle;
 import 'screens.dart' show ConnectionChip, HomeButton, ChangesScreen;
 import 'notices.dart' show ShowsTask, askingTask, askingChat;
 import 'store.dart';
+import 'checked.dart' show CheckCard, CheckLine;
+import 'windows.dart' show OwnWindowButton;
 import 'scroll_down.dart';
 
 const _built = {'yes': 'Built', 'partly': 'Partly built', 'no': 'Not built', 'unclear': 'Unclear'};
@@ -402,6 +405,7 @@ class _ActivityTile extends StatelessWidget {
                         style: theme.textTheme.bodySmall?.copyWith(color: a['investigate'] == 'failed' ? theme.colorScheme.error : null),
                         maxLines: 2, overflow: TextOverflow.ellipsis),
                   ),
+                CheckLine(a),
                 const SizedBox(height: 4),
                 Wrap(spacing: 6, runSpacing: 2, crossAxisAlignment: WrapCrossAlignment.center, children: [
                   if (a['status'] == 'assessing' || a['investigate'] == 'running' || (a['status'] == 'building' && a['task_status'] == 'running'))
@@ -478,9 +482,10 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
         if (_scroll.hasClients) _scroll.animateTo(_scroll.position.maxScrollExtent, duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
       });
 
-  Future<void> _ask(String text) async {
-    await store.activitySay(widget.id, text);
+  Sent _ask(String text, {String? audio}) {
+    final s = store.activitySay(widget.id, text, audio: audio);
     _toBottom();
+    return s;
   }
 
   Future<void> _build(String text) async {
@@ -561,6 +566,7 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
               title: Text(a['title'] as String, maxLines: 1, overflow: TextOverflow.ellipsis),
               actions: [
                 const HomeButton(),
+                OwnWindowButton('activity:${widget.id}'),
                 IconButton(
                   tooltip: 'Build settings',
                   icon: const Icon(Icons.tune),
@@ -613,6 +619,7 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
                     ),
                     Text(activityState(a), style: theme.textTheme.labelLarge?.copyWith(color: theme.colorScheme.primary)),
                   ]),
+                  if (ts != 'done') CheckCard(store: store, kind: 'activity', item: a),
                   if (ts == 'done' || ts == 'merged')
                     Card(
                       margin: const EdgeInsets.only(top: 8),
@@ -673,7 +680,7 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
                       child: Text('Ask about it, or tell Claude to build it: you decide the scope. ⋮ → Investigate: Claude reads the code and tells you what\'s going on.',
                           style: theme.textTheme.bodySmall),
                     ),
-                  ...sessionTimeline(context, store, chatId: cid, taskId: taskId, onSay: _ask),
+                  ...sessionTimeline(context, store, chatId: cid, taskId: taskId, onSay: (t) async => _ask(t)),
                 ]),
               ),
               SessionComposer(
@@ -681,7 +688,9 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
                 writing: writing,
                 held: store.pendingChat(cid).isNotEmpty,
                 buildWorking: working,
+                to: 'activity:${widget.id}',
                 onAsk: _ask,
+                onVoice: (path) => _ask('', audio: path),
                 onBuild: _build,
               ),
             ]),

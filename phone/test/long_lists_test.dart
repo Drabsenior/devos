@@ -97,6 +97,19 @@ void main() {
     expect(find.text('Show more (2)'), findsOneWidget);
   });
 
+  testWidgets('Due page: the built ones waiting for your review fold the same way', (t) async {
+    final s = Store();
+    s.due = {
+      'items': <Map<String, dynamic>>[],
+      'review': [for (var i = 1; i <= 7; i++) _due(i, -2)],
+    };
+    await _show(t, DueScreen(store: s));
+    expect(find.text('Built, waiting for your review · 7'), findsOneWidget);
+    expect(find.textContaining('thread item '), findsNWidgets(4));
+    await _tap(t, 'Show more (3)');
+    expect(find.textContaining('thread item '), findsNWidgets(7));
+  });
+
   testWidgets('Due card on Home: four, the rest after Show more', (t) async {
     final s = Store();
     s.due = {

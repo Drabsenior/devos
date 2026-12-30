@@ -1,6 +1,6 @@
 // Line comments on a build's diff (asked 2026-12-26), end to end over the phone's HTTP routes: a build, comments on its
 // lines, the same conversation fixes them, and what changed since can be read alone. A throwaway sandbox project, a
-// server on its own local port; two small Haiku runs.
+// server on its own local port; two small Haiku runs. Resent by the phone with the same id, they run once (ADR 0024).
 // Usage: npx tsx scripts/comments-test.ts <scratch dir>
 import { rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -13,7 +13,7 @@ const git = (...a: string[]) => execFileSync('git', ['-C', repo, ...a], { encodi
 git('init', '-q', '-b', 'main'); git('add', '.'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'start');
 
 const { startTask } = await import('../src/agent.ts');
-const { getTask } = await import('../src/db.ts');
+const { getTask, db } = await import('../src/db.ts');
 const { makeServer } = await import('../src/server.ts');
 const { setClaudeChoice } = await import('../src/claude.ts');
 const { setBypassAll } = await import('../src/folders.ts');
@@ -25,8 +25,8 @@ const settled = (id: string) => !['running', 'waiting_approval', 'queued'].inclu
 const server = makeServer('test-token');
 await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-const call = async (path: string, body?: unknown) => {
-  const r = await fetch(base + path, { method: body === undefined ? 'GET' : 'POST', headers: { authorization: 'Bearer test-token', 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+const call = async (path: string, body?: unknown, extra: Record<string, string> = {}) => {
+  const r = await fetch(base + path, { method: body === undefined ? 'GET' : 'POST', headers: { authorization: 'Bearer test-token', 'content-type': 'application/json', ...extra }, body: body === undefined ? undefined : JSON.stringify(body) });
   return { status: r.status, json: await r.json() as any };
 };
 
@@ -39,8 +39,14 @@ check('before any comment: everything, no since view', first.files.length === 2 
 
 const none = await call(`/api/tasks/${a.id}/comments`, { comments: [] });
 check('no comments: refused, the build left alone', none.status === 400 && getTask(a.id)!.status === 'done', none.json.error);
-const sent = await call(`/api/tasks/${a.id}/comments`, { comments: [{ path: 'fruit.txt', line: 2, side: 'new', code: 'banana', text: 'This should be cherry. Commit, then reply: done.' }] });
+// As the phone sends them (ADR 0024): with its own id, again if it didn't hear back.
+const batch = { comments: [{ path: 'fruit.txt', line: 2, side: 'new', code: 'banana', text: 'This should be cherry. Commit, then reply: done.' }] };
+const cid = { 'x-devos-cid': '1766800000001abc' };
+const sent = await call(`/api/tasks/${a.id}/comments`, batch, cid);
 check('comments are taken and the build picks up', sent.status === 200 && sent.json.task.status === 'running', JSON.stringify(sent.json).slice(0, 200));
+const again = await call(`/api/tasks/${a.id}/comments`, batch, cid);
+const resumes = () => (db.prepare("select count(*) n from events where task_id = ? and kind = 'resumed'").get(a.id) as { n: number }).n;
+check('sent twice, taken once', sent.json.received === cid['x-devos-cid'] && again.status === 200 && again.json.received === cid['x-devos-cid'] && resumes() === 1, `${resumes()} follow-up(s)`);
 check('…and finishes', await until(() => settled(a.id), 180_000) && getTask(a.id)!.status === 'done', getTask(a.id)!.status);
 
 const since = (await call(`/api/tasks/${a.id}/changes?since=auto`)).json;

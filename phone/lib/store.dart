@@ -13,11 +13,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
-<<<<<<< HEAD
 import 'diff_comments.dart';
-=======
 import 'kept.dart';
->>>>>>> main
 import 'offline_stt.dart';
 
 class Pairing {
@@ -680,15 +677,15 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  /// Every unsent comment of a build, as one follow-up to it. They're dropped here only once the Mac has them.
-  Future<void> sendComments(String taskId) async {
+  /// Every unsent comment of a build, as one follow-up to it, kept like any other until the Mac has it (ADR 0024): they
+  /// stop being drafts only once that's saved. Null: there were none.
+  Sent? sendComments(String taskId) {
     final sending = inOrder(diffComments.of(taskId));
-    if (sending.isEmpty) return;
-    final j = await _post('/api/tasks/$taskId/comments', {'comments': [for (final c in sending) c.toJson()]});
-    final task = j['task'] as Json;
-    tasks[task['id'] as String] = task;
+    if (sending.isEmpty) return null;
+    final sent = _keep('task:$taskId', '/api/tasks/$taskId/comments', {'comments': [for (final c in sending) c.toJson()]},
+        text: sending.map((c) => '${c.where}: ${c.text}').join('\n\n'));
     diffComments.sent(taskId, sending);
-    notifyListeners();
+    return sent;
   }
 
   /// Move a stopped or queued build to the project it belongs to. A stopped one starts again there (`inFolder`: in your

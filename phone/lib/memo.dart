@@ -112,9 +112,12 @@ bool tooShort(File f) => f.lengthSync() < (f.path.endsWith('.wav') ? 44 + 8000 :
 /// What you said into a box, as words in it, to check and send. The recording goes only once the words are kept with the box
 /// (also when it was closed meanwhile). No words now (the Mac is off, it heard nothing): it becomes a voice note, and this
 /// returns what to tell you.
-Future<String?> dictate(Store store, String path, DraftText box) async {
+Future<String?> dictate(Store store, String path, DraftText box) => dictateInto(store, path, box.add);
+
+/// The same for words that are kept some other way (a comment on a diff's line): [add] gets them.
+Future<String?> dictateInto(Store store, String path, void Function(String words) add) async {
   try {
-    box.add(await store.transcribe(path));
+    add(await store.transcribe(path));
     File(path).deleteSync();
     return null;
   } catch (e) {

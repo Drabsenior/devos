@@ -1,13 +1,16 @@
 // Line comments on a build's changes (asked 2026-12-26): tap a line in either diff view, write what's wrong, send them
 // all to the same build. Unsent ones are kept on the phone; after sending, what changed since can be seen alone.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:devos_phone/diff_comments.dart';
+import 'package:devos_phone/kept.dart';
 import 'package:devos_phone/screens.dart';
 import 'package:devos_phone/store.dart';
 import 'package:devos_phone/workspace.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -26,6 +29,20 @@ class _Store extends Store {
   final bool commented;
   final views = <String>[];
   List<Json> sent = const [];
+  bool macOff = false;
+  /// What the Mac makes of a recording; null: it can't turn it into words.
+  String? words = 'said out loud';
+  final voiceNotes = <String>[];
+
+  @override
+  Future<String> transcribe(String path) async => words ?? (throw Exception('no words'));
+
+  @override
+  Sent sendRecording(String recPath, {String? toNote, bool ask = false, bool code = false, bool add = false, bool hold = false}) {
+    voiceNotes.add(recPath);
+    final k = Kept(cid: 'voice', at: DateTime.now(), to: 'notes', where: 'Voice note', path: '/x');
+    return Sent(k, Future.value(const Went()));
+  }
 
   @override
   Future<Json> changes(String taskId, {String view = 'all'}) async {
@@ -41,9 +58,11 @@ class _Store extends Store {
   }
 
   @override
-  Future<void> sendComments(String taskId) async {
+  Sent? sendComments(String taskId) {
     sent = [for (final c in inOrder(diffComments.of(taskId))) c.toJson()];
     diffComments.sent(taskId, diffComments.of(taskId));
+    final k = Kept(cid: 'c1', at: DateTime.now(), to: 'task:$taskId', where: 'Message to a task', path: '/x');
+    return Sent(k, Future.value(macOff ? const Went() : const Went(reply: {})));
   }
 
   // What the desktop workspace and the task page ask the Mac for.
@@ -124,9 +143,12 @@ void main() {
     expect(b.of('abc'), isEmpty);
   });
 
-  test('sending posts them in file order and drops them only when the Mac has them', () async {
+  test('sending: kept on the phone until the Mac has them, then in file order', () async {
     SharedPreferences.setMockInitialValues({});
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final was = HttpOverrides.current;
     HttpOverrides.global = null;   // a real (local) server: the widget tests' stand-in answers 400 to everything
+    addTearDown(() => HttpOverrides.global = was);
     final bodies = <Json>[];
     final asked = <String>[];
     var refuse = true;
@@ -134,25 +156,35 @@ void main() {
     server.listen((r) async {
       asked.add('${r.method} ${r.uri}');
       final body = await utf8.decoder.bind(r).join();
-      if (r.method == 'POST') bodies.add(jsonDecode(body) as Json);
-      r.response.statusCode = r.method == 'POST' && refuse ? 400 : 200;
-      r.response.write(jsonEncode(refuse && r.method == 'POST' ? {'error': 'the build is still working'} : {'task': _task('running'), 'files': []}));
-      await r.response.close();
+      void say(int status, Object answer) {
+        r.response.statusCode = status;
+        r.response.write(jsonEncode(answer));
+        r.response.close();
+      }
+      if (r.method != 'POST') return say(200, r.uri.path == '/api/status' ? {'receipts': true} : {'files': []});
+      if (refuse) return say(400, {'error': 'the build is still working'});
+      bodies.add(jsonDecode(body) as Json);
+      say(200, {'task': _task('running'), 'received': r.headers.value('x-devos-cid')});
     });
-    addTearDown(server.close);
-    final s = Store()..pairing = Pairing('127.0.0.1', server.port, 't');
+    addTearDown(() => server.close(force: true));
+    final s = Store();
+    await s.load();
+    s.pairing = Pairing('127.0.0.1', server.port, 't' * 20);
     s.diffComments.put('abc', const DiffComment(path: 'b.txt', line: 4, side: 'new', code: 'x', text: 'second'));
     s.diffComments.put('abc', const DiffComment(path: 'a.txt', line: 9, side: 'new', code: 'y', text: 'first'));
 
-    await expectLater(s.sendComments('abc'), throwsA(predicate((e) => '$e'.contains('still working'))));
-    expect(s.diffComments.of('abc'), hasLength(2), reason: 'kept: the Mac did not take them');
+    final sent = s.sendComments('abc')!;
+    expect(s.diffComments.of('abc'), isEmpty, reason: 'they are in the outbox now');
+    expect(s.waiting('task:abc').single.text, 'a.txt:9: first\n\nb.txt:4: second', reason: 'saved before the Mac is asked');
+    expect((await sent.went).refused, contains('still working'));
+    expect(s.waiting('task:abc'), hasLength(1), reason: 'kept: the Mac did not take them');
 
     refuse = false;
-    await s.sendComments('abc');
-    expect(asked.last, 'POST /api/tasks/abc/comments');
-    expect([for (final c in bodies.last['comments'] as List) (c as Json)['text']], ['first', 'second']);
-    expect(s.diffComments.of('abc'), isEmpty);
-    expect(s.tasks['abc']!['status'], 'running');
+    await s.sendKept(all: true);
+    expect(asked.where((a) => a.startsWith('POST')).last, 'POST /api/tasks/abc/comments');
+    expect([for (final c in bodies.single['comments'] as List) (c as Json)['text']], ['first', 'second']);
+    expect(s.waiting(), isEmpty);
+    expect(s.sendComments('abc'), isNull, reason: 'none left');
 
     await s.changes('abc', view: 'auto');
     await s.changes('abc');
@@ -211,6 +243,90 @@ void main() {
         ['new 2 TWO: should stay lowercase', 'old 2 two: keep this line']);
     expect(find.text('the build'), findsOneWidget, reason: 'back where you came from');
     expect(find.textContaining('Sent 2 comments'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('the Mac out of reach: says the comments are saved on the phone', (t) async {
+    final s = _Store()..macOff = true;
+    await _openChanges(t, s);
+    await _comment(t, '+TWO', 'on the train');
+    await t.tap(find.text('Send 1 comment'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('Saved on your phone'), findsOneWidget);
+    expect(find.textContaining('Sent your comment'), findsNothing);
+    expect(find.text('the build'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('dictating a comment: the words land in it; a recording that cannot be read is kept', (t) async {
+    // The microphone, stood in for: it "hears" one second of sound, then stops.
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const channel = MethodChannel('com.llfbandit.record/messages');
+    // Its events are sent as plain channel messages: a mock stream handler would leave the test's cleanup waiting.
+    void tell(String name, Uint8List? event) => messenger.handlePlatformMessage(name, event == null ? null : const StandardMethodCodec().encodeSuccessEnvelope(event), (_) {});
+    var sound = '';
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      final id = (call.arguments as Map?)?['recorderId'];
+      if (call.method == 'create') {
+        messenger.setMockMethodCallHandler(MethodChannel('com.llfbandit.record/events/$id'), (_) async => null);
+        final name = 'com.llfbandit.record/eventsRecord/$id';
+        messenger.setMockMethodCallHandler(MethodChannel(name), (c) async {
+          if (c.method == 'listen') {
+            sound = name;
+            scheduleMicrotask(() => tell(name, Uint8List(32000)));
+          }
+          return null;
+        });
+      }
+      if (call.method == 'stop') tell(sound, null);
+      return call.method == 'hasPermission' ? true : null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final home = Directory.systemTemp.createTempSync('devos-comment-');
+    addTearDown(() => home.deleteSync(recursive: true));
+    final s = _Store()..keeper = Keeper(home);
+    await _openChanges(t, s);
+
+    Future<void> settle() async {
+      for (var i = 0; i < 8; i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await t.pump(const Duration(milliseconds: 100));
+      }
+    }
+    Future<void> say() async {
+      await t.tap(find.byTooltip('Say it'));
+      await settle();
+      await t.tap(find.byTooltip('Stop'));
+      await settle();
+    }
+    List<File> recordings() => s.keeper.recordings.listSync().whereType<File>().toList();
+
+    await t.tap(find.text('+TWO'));
+    await t.pumpAndSettle();
+    await t.enterText(_box, 'typed,');
+    await say();
+    expect(s.diffComments.of('abc').single.text, 'typed, said out loud');
+    expect(recordings(), isEmpty, reason: 'the words are kept, so the recording can go');
+
+    s.words = null;
+    await say();
+    expect(find.textContaining('kept as a voice note'), findsOneWidget);
+    expect(s.voiceNotes, hasLength(1));
+    expect(File(s.voiceNotes.single).existsSync(), isTrue);
+
+    // Cancel while recording: thrown away, and the comment is as it was before the box was opened.
+    await t.tap(find.text('Save'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('typed, said out loud'));
+    await t.pumpAndSettle();
+    File(s.voiceNotes.single).deleteSync();
+    s.words = 'not this';
+    await t.tap(find.byTooltip('Say it'));
+    await settle();
+    await t.tap(find.text('Cancel'));
+    await settle();
+    expect(s.diffComments.of('abc').single.text, 'typed, said out loud');
+    expect(recordings(), isEmpty);
     expect(t.takeException(), isNull);
   });
 

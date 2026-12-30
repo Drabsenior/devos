@@ -1,16 +1,14 @@
 // Line comments on a build's changes (asked 2026-12-26): tap a line in a diff, type or say what's wrong, and send all
 // the comments to the same build as one follow-up. Unsent ones are kept on this phone. Both diff views (the Changes
 // screen and the desktop's one-file page) use what's here.
-import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:record/record.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'busy.dart';
-import 'inbox_screen.dart' show kMemoConfig;
+import 'memo.dart';
+import 'phone_notes.dart' show tellSent;
 import 'store.dart';
 
 /// One line of a file's diff, with its number in the old and the new version of the file.
@@ -258,13 +256,16 @@ class CommentBox extends StatefulWidget {
 class _CommentBoxState extends State<CommentBox> {
   late final _text = TextEditingController(text: widget.comment.text);
   // The DevOS mic, as for a follow-up: the words land in the box to check.
-  AudioRecorder? _rec;   // made at the first tap of the mic
+  MemoRecorder? _rec;   // made at the first tap of the mic
   bool _recording = false, _hearing = false;
+  bool _cancelled = false;   // Cancel: what's being recorded or turned into words is thrown away with the rest
+  late String _last = widget.comment.text;   // what's in the box, also once it's closed
   String? _error;
 
   bool get _had => widget.comment.text.isNotEmpty;
 
   void _keep(String text) {
+    _last = text;
     final c = widget.comment;
     widget.store.diffComments
         .put(widget.taskId, DiffComment(path: c.path, line: c.line, side: c.side, code: c.code, text: text.trim()), notify: false);
@@ -279,52 +280,52 @@ class _CommentBoxState extends State<CommentBox> {
   void dispose() {
     final rec = _rec;
     if (rec != null) {
-      // Closed while recording (Cancel): that recording is thrown away.
-      unawaited(() async {
-        try {
-          if (_recording) await rec.cancel();
-        } finally {
-          await rec.dispose();
-        }
-      }()
-          .catchError((_) {}));
+      // Closed while recording: thrown away if you said Cancel; otherwise what you said still ends up in the comment.
+      (_cancelled ? rec.cancel() : _heard()).whenComplete(rec.dispose).ignore();
     }
     _text.dispose();
     super.dispose();
   }
 
+  void _add(String words) {
+    if (_cancelled) return;
+    final all = [_last.trim(), words.trim()].where((x) => x.isNotEmpty).join(' ');
+    _keep(all);
+    if (mounted) {
+      _text.text = all;
+    } else {
+      widget.store.diffComments.changed();
+    }
+  }
+
+  /// Stop, and put what was said into the box. Returns what to tell you when it couldn't be turned into words (the
+  /// recording is then kept as a voice note, as everywhere).
+  Future<String?> _heard() async {
+    final path = await _rec!.stop();
+    if (mounted) {
+      setState(() {
+        _recording = false;
+        _hearing = path != null;
+      });
+    }
+    return path == null ? null : dictateInto(widget.store, path, _add);
+  }
+
   Future<void> _mic() async {
-    final rec = _rec ??= AudioRecorder();
     setState(() => _error = null);
     try {
+      final rec = _rec ??= MemoRecorder(widget.store);
       if (_recording) {
-        final path = await rec.stop();
-        if (!mounted) return;
-        setState(() {
-          _recording = false;
-          _hearing = path != null;
-        });
-        if (path == null) return;
-        try {
-          final words = await widget.store.transcribe(path);
-          if (!mounted) return;
-          _text.text = [_text.text.trim(), words.trim()].where((x) => x.isNotEmpty).join(' ');
-          _keep(_text.text);
-        } finally {
-          try {
-            File(path).deleteSync();
-          } catch (_) {}
-        }
-      } else {
-        if (!await rec.hasPermission()) {
-          if (mounted) setState(() => _error = 'DevOS needs the microphone. Allow it in Settings → Apps → DevOS.');
-          return;
-        }
-        await rec.start(kMemoConfig, path: await widget.store.recordingPath());
-        if (mounted) setState(() => _recording = true);
+        final said = await _heard();
+        if (said != null && mounted) setState(() => _error = said);
+        return;
       }
+      if (!await rec.hasPermission()) throw Exception('DevOS needs the microphone. Allow it in Settings → Apps → DevOS.');
+      await rec.start();
+      if (!mounted) return rec.cancel();
+      setState(() => _recording = true);
     } catch (e) {
-      if (mounted) setState(() => _error = busyError(e, "Couldn't turn it into text"));
+      if (mounted) setState(() => _error = busyError(e));
     } finally {
       if (mounted) setState(() => _hearing = false);
     }
@@ -378,7 +379,13 @@ class _CommentBoxState extends State<CommentBox> {
               if (_had)
                 IconButton(tooltip: 'Delete comment', onPressed: busy ? null : () => _close(''), icon: const Icon(Icons.delete_outline)),
               const Spacer(),
-              TextButton(onPressed: () => _close(c.text), child: const Text('Cancel')),
+              TextButton(
+                onPressed: () {
+                  _cancelled = true;
+                  _close(c.text);
+                },
+                child: const Text('Cancel'),
+              ),
               const SizedBox(width: 8),
               FilledButton(onPressed: busy ? null : () => _close(_text.text), child: const Text('Save')),
             ]),
@@ -400,8 +407,12 @@ class SendCommentsBar extends StatelessWidget {
     final messenger = ScaffoldMessenger.of(context);
     final n = store.diffComments.of(taskId).length;
     try {
-      await store.sendComments(taskId);
-      messenger.showSnackBar(SnackBar(content: Text('Sent ${n == 1 ? 'your comment' : '$n comments'}. The build is working on ${n == 1 ? 'it' : 'them'}.')));
+      final sent = store.sendComments(taskId);   // saved on this phone when this returns; throws when it couldn't be
+      if (sent == null) return;
+      // Says where they are when the Mac doesn't have them yet; they then wait on the build's page.
+      if (await tellSent(context, store, sent) != null) {
+        messenger.showSnackBar(SnackBar(content: Text('Sent ${n == 1 ? 'your comment' : '$n comments'}. The build is working on ${n == 1 ? 'it' : 'them'}.')));
+      }
       onSent?.call();
     } catch (e) {
       messenger.showSnackBar(SnackBar(content: Text(busyError(e, "Couldn't send them (they're still here)"))));

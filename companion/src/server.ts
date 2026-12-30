@@ -409,7 +409,8 @@ export function makeServer(token: string) {
         if (req.method === 'GET') return send(res, 200, await leaveCheck());
         if (req.method === 'POST') return send(res, 200, await approveLeave(await body(req)));
       }
-<<<<<<< HEAD
+      const mv = url.pathname.match(/^\/api\/tasks\/([0-9a-f]+)\/move$/);   // started in the wrong project
+      if (mv && req.method === 'POST') { const b = await body(req); return send(res, 200, await moveTask(mv[1], String(b.project ?? ''), b.where ? String(b.where) : undefined)); }
       const tm = url.pathname.match(/^\/api\/tasks\/([0-9a-f]+)\/(changes|comments|merge|discard|resume|stop|keep-waiting|start|autorun)$/);
       if (tm && req.method === 'GET' && tm[2] === 'changes') {
         const view = url.searchParams.get('since');   // 'comments' or 'auto': only what changed since your line comments
@@ -423,12 +424,6 @@ export function makeServer(token: string) {
         markCommented(tm[1], commit);
         return send(res, 200, { task });
       }
-=======
-      const mv = url.pathname.match(/^\/api\/tasks\/([0-9a-f]+)\/move$/);   // started in the wrong project
-      if (mv && req.method === 'POST') { const b = await body(req); return send(res, 200, await moveTask(mv[1], String(b.project ?? ''), b.where ? String(b.where) : undefined)); }
-      const tm = url.pathname.match(/^\/api\/tasks\/([0-9a-f]+)\/(changes|merge|discard|resume|stop|keep-waiting|start|autorun)$/);
-      if (tm && req.method === 'GET' && tm[2] === 'changes') return send(res, 200, changes(tm[1]));
->>>>>>> main
       if (tm && req.method === 'POST' && tm[2] === 'merge') return send(res, 200, { task: await merge(tm[1]) });
       if (tm && req.method === 'POST' && tm[2] === 'discard') return send(res, 200, { task: await discard(tm[1]) });
       if (tm && req.method === 'POST' && tm[2] === 'resume') { const b = await body(req); learnFromMessage(String(b.message ?? '')); return send(res, 200, { task: resume(tm[1], b.message ? String(b.message) : 'continue') }); }

@@ -23,8 +23,11 @@ import 'threads_screen.dart';
 import 'live_screen.dart';
 import 'activities_screen.dart';
 import 'due_screen.dart' show DueCard, DueScreen;
+import 'folded.dart';
 import 'checked.dart' show ChecksCard, ChecksScreen;
 import 'jobs_screen.dart';
+
+export 'folded.dart' show FoldedSection;
 
 /// The dashboard: status tiles (connection, Mac, session, week, tasks, automatic runs), then only what's due.
 /// The "+" adds a note or a task; everything else is in the menu.
@@ -721,59 +724,6 @@ class _DueCard extends StatelessWidget {
       onTap: onTap,
     ),
   );
-}
-
-/// A long list on Home (asked 2026-12-22): only its first few items, so it doesn't push the rest of the page down.
-/// "Show more" opens all of it, "Show less" folds it again. Folded each time the app opens.
-class FoldedSection extends StatefulWidget {
-  const FoldedSection({super.key, required this.total, required this.builder});
-  /// How many items the whole list has; the button shows when that's more than [first].
-  final int total;
-  /// The section's widgets, header included: everything when open, else the first [first] items.
-  final List<Widget> Function(bool open) builder;
-
-  static const first = 3;
-
-  @override
-  State<FoldedSection> createState() => _FoldedSectionState();
-}
-
-class _FoldedSectionState extends State<FoldedSection> with AutomaticKeepAliveClientMixin {
-  bool _open = false;
-
-  @override
-  bool get wantKeepAlive => _open;   // scrolling away from an open list doesn't fold it
-
-  void _toggle() {
-    setState(() => _open = !_open);
-    updateKeepAlive();
-    // Folding a long list: back to its top, not somewhere further down the page.
-    if (!_open) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          Scrollable.ensureVisible(context,
-              duration: const Duration(milliseconds: 200), alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart);
-        }
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    super.build(context);
-    final hidden = widget.total - FoldedSection.first;
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      ...widget.builder(_open),
-      if (hidden > 0)
-        Center(
-          child: TextButton.icon(
-            onPressed: _toggle,
-            icon: Icon(_open ? Icons.expand_less : Icons.expand_more),
-            label: Text(_open ? 'Show less' : 'Show more ($hidden)'),
-          ),
-        ),
-    ]);
-  }
 }
 
 /// Active on Home: work in progress, then "Ready to start" in what's left of the first few.

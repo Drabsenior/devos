@@ -46,6 +46,7 @@ dependencies:
   whisper_ggml: ^2.14.1
   crypto: ^3.0.3
   flutter_markdown_plus: ^1.1.0
+  xterm: ^4.0.0
 
 dev_dependencies:
   flutter_test:

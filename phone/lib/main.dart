@@ -1,32 +1,42 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 
+import 'desktop_shell.dart';
 import 'home.dart';
 import 'notices.dart';
 import 'push.dart';
 import 'screens.dart';
 import 'store.dart';
+import 'windows.dart';
 
 final navigatorKey = GlobalKey<NavigatorState>();
 
-void main() {
+void main([List<String> args = const []]) {
   WidgetsFlutterBinding.ensureInitialized();
-  SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);   // portrait only, whatever the phone's rotation
+  if (!onMac) SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);   // portrait only, whatever the phone's rotation
   final store = Store()..load();
-  runApp(DevOSApp(store: store));
-  Push(store, navigatorKey).init();
+  if (args.contains('windows')) {   // the desktop app, on a Flutter with more than one window (MainFlutterWindow.swift)
+    windows.start(store);
+    runWidget(DesktopWindows(app: (key) => DevOSApp(store: store, windowKey: key)));
+  } else {
+    runApp(DevOSApp(store: store));
+  }
+  // Push is the phone's (Firebase); the desktop app is live while it's open.
+  if (!onMac) Push(store, navigatorKey).init();
 }
 
 class DevOSApp extends StatelessWidget {
-  const DevOSApp({super.key, required this.store});
+  const DevOSApp({super.key, required this.store, this.windowKey});
   final Store store;
+  /// On the Mac: what a window of its own is for (windows.dart). Null: the main window, or the phone.
+  final String? windowKey;
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      navigatorKey: navigatorKey,
+      navigatorKey: windowKey == null ? navigatorKey : null,
       title: 'DevOS',
-      // The newest notification pops up over any page.
+      // The newest notification pops up over any page (on the Mac: in the window you're in).
       builder: (context, child) => NoticePopup(store: store, navigator: navigatorKey, child: child ?? const SizedBox.shrink()),
       theme: roundedTheme(Brightness.light),
       darkTheme: roundedTheme(Brightness.dark),
@@ -34,7 +44,8 @@ class DevOSApp extends StatelessWidget {
         listenable: store,
         builder: (context, _) {
           if (!store.loaded) return const Scaffold(body: Center(child: CircularProgressIndicator()));
-          return store.pairing == null ? PairScreen(store: store) : HomeScreen(store: store);
+          if (windowKey != null && store.pairing != null) return windowPage(store, windowKey!);
+          return store.pairing == null ? PairScreen(store: store) : onMac ? DesktopShell(store: store) : HomeScreen(store: store);
         },
       ),
     );
@@ -46,6 +57,8 @@ ThemeData roundedTheme(Brightness b) {
   final base = ThemeData(colorSchemeSeed: Colors.teal, brightness: b, useMaterial3: true);
   RoundedRectangleBorder r(double x) => RoundedRectangleBorder(borderRadius: BorderRadius.circular(x));
   return base.copyWith(
+    // The desktop app: pages fade in place (a phone-style slide looks odd in a pane beside a list).
+    pageTransitionsTheme: onMac ? const PageTransitionsTheme(builders: {TargetPlatform.macOS: FadeForwardsPageTransitionsBuilder()}) : null,
     cardTheme: CardThemeData(shape: r(20), clipBehavior: Clip.antiAlias),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,

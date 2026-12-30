@@ -1,14 +1,16 @@
-import 'dart:io';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
-import 'package:record/record.dart';
 
 import 'busy.dart';
-import 'inbox_screen.dart' show kMemoConfig;
+import 'kept.dart';
+import 'memo.dart';
+import 'phone_notes.dart' show PhoneNotesScreen, WaitingLines, closeSheet, tellSent;
+import 'ideas_screen.dart' show projectLabel;
 import 'note_screen.dart' show replyStyle;
-import 'notices.dart' show NoticeBell;
+import 'notices.dart' show NoticeBell, ShowsTask;
 
 import 'project_screen.dart' show showProject;
 import 'terminal_screen.dart';
@@ -17,8 +19,12 @@ import 'scroll_down.dart';
 import 'run_status.dart';
 import 'session.dart' show showSessionSettings;
 import 'phone_run_screen.dart';
+import 'project_picker.dart' show ProjectButton, pickProject;
 import 'preview_screen.dart';
 import 'store.dart';
+import 'windows.dart' show OwnWindowButton;
+import 'needs_card.dart';
+import 'choices.dart';
 
 class PairScreen extends StatefulWidget {
   const PairScreen({super.key, required this.store});
@@ -55,6 +61,14 @@ class _PairScreenState extends State<PairScreen> {
             },
             label: const Text('Pair'),
           ),
+          if (widget.store.waiting().isNotEmpty || widget.store.keeper.drafts.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 16),
+              child: TextButton(
+                onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => PhoneNotesScreen(store: widget.store))),
+                child: const Text('Notes on this phone: still here, and sent once you pair'),
+              ),
+            ),
         ]),
       ),
     );
@@ -63,15 +77,20 @@ class _PairScreenState extends State<PairScreen> {
 
 /// "live", "offline" or "connecting": one word in the top bar. Tap for what's going on and what to check.
 class ConnectionChip extends StatelessWidget {
-  const ConnectionChip({super.key, required this.store});
+  const ConnectionChip({super.key, required this.store, this.home = true});
   final Store store;
+
+  /// Off on Notes (asked 2026-12-24): Back is enough there.
+  final bool home;
 
   @override
   Widget build(BuildContext context) {
+    // The desktop app: the sidebar has the bell, and it says when the companion isn't answering.
+    if (onMac) return const SizedBox.shrink();
     final (color, word) = store.live ? (Colors.green, 'live') : (store.lostSince != null ? (Colors.red, 'offline') : (Colors.amber, 'connecting'));
     // The bell sits beside it on every page that shows the connection, and Home on every page but Home.
     return Row(mainAxisSize: MainAxisSize.min, children: [
-      if (Navigator.of(context).canPop()) const HomeButton(),
+      if (home && Navigator.of(context).canPop()) const HomeButton(),
       NoticeBell(store: store),
       Padding(
         padding: const EdgeInsets.only(right: 4),
@@ -91,7 +110,7 @@ class HomeButton extends StatelessWidget {
   const HomeButton({super.key});
 
   @override
-  Widget build(BuildContext context) => IconButton(
+  Widget build(BuildContext context) => onMac ? const SizedBox.shrink() : IconButton(
         tooltip: 'Home',
         visualDensity: VisualDensity.compact,
         icon: const Icon(Icons.home_outlined),
@@ -151,19 +170,21 @@ const _statusLabels = {
   'waiting_approval': 'Needs you',
   'done': 'Done',
   'failed': 'Failed',
-  'interrupted': 'Interrupted',
+  'interrupted': 'Stopped',
   'merged': 'Merged',
   'discarded': 'Discarded',
   'queued': 'Queued for before you leave',
   'paused_offline': 'Paused: Mac offline',
   'needs_you': "Couldn't resume",
+  'waiting_you': 'Waiting for you',
 };
 
-const _reviewable = {'done', 'failed', 'interrupted'};
+const _reviewable = {'done', 'failed'};
 
 /// A task's state in words; an automatic run says so (its work still waits for your review).
 String statusLabel(Json t) {
   final s = t['status'] as String? ?? '';
+  if (t['moved_to'] != null) return 'Moved to ${projectLabel(t['moved_to'] as String)}';
   if (s == 'queued' && t['auto_run'] == 1) return 'Waits for an automatic run';
   final label = _statusLabels[s] ?? s;
   return t['auto_started_at'] != null && s != 'merged' && s != 'discarded' ? '$label · ran automatically' : label;
@@ -244,16 +265,18 @@ class TasksScreen extends StatelessWidget {
     final active = n((s) => _active.contains(s));
     final queued = n((s) => s == 'queued');
     final review = n((s) => _reviewable.contains(s));
+    final stopped = n((s) => s == 'interrupted');
     final parts = [
       if (active > 0) '$active active',
       if (queued > 0) '$queued queued',
       if (review > 0) '$review to review',
+      if (stopped > 0) '$stopped stopped',
     ];
     return parts.isEmpty ? 'Nothing open · ${ts.length} finished' : parts.join(' · ');
   }
 }
 
-const _active = {'running', 'waiting_approval', 'paused_offline', 'needs_you'};
+const _active = {'running', 'waiting_approval', 'paused_offline', 'needs_you', 'waiting_you'};
 const _finished = {'merged', 'discarded'};
 
 class _ProjectIcon extends StatelessWidget {
@@ -262,13 +285,43 @@ class _ProjectIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final needs = tasks.where((t) => t['status'] == 'waiting_approval' || t['status'] == 'needs_you').length;
+    final needs = tasks.where((t) => const {'waiting_approval', 'needs_you', 'waiting_you'}.contains(t['status'])).length;
     final busy = tasks.any((t) => t['status'] == 'running');
     return Badge(
       isLabelVisible: needs > 0,
       label: ExcludeSemantics(child: Text('$needs')),
       child: Icon(busy ? Icons.play_circle_outline : Icons.folder_outlined, color: busy ? Colors.green.shade400 : null),
     );
+  }
+}
+
+/// Your folder / Own copy, with a line saying what that means. Sets [lastInFolder].
+class WhereChoice extends StatelessWidget {
+  const WhereChoice({super.key, required this.onChanged});
+  final VoidCallback onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      SegmentedButton<bool>(
+        showSelectedIcon: false,
+        segments: const [
+          ButtonSegment(value: true, label: Text('Your folder'), icon: Icon(Icons.folder_outlined)),
+          ButtonSegment(value: false, label: Text('Own copy'), icon: Icon(Icons.call_split)),
+        ],
+        selected: {lastInFolder},
+        onSelectionChanged: (s) {
+          lastInFolder = s.first;
+          onChanged();
+        },
+      ),
+      const SizedBox(height: 4),
+      Text(
+          lastInFolder
+              ? 'Claude Code in your project folder, as at the Mac: your files, .env and servers. Deploys and pushes ask you first.'
+              : 'A build on its own branch, in a copy of the project: you review and merge what it changed.',
+          style: Theme.of(context).textTheme.bodySmall),
+    ]);
   }
 }
 
@@ -327,10 +380,12 @@ Widget taskStatusIcon(String status) => switch (status) {
       'waiting_approval' => const Icon(Icons.front_hand, color: Colors.orange),
       'done' => const Icon(Icons.check_circle, color: Colors.green),
       'failed' => const Icon(Icons.error, color: Colors.red),
+      'interrupted' => const Icon(Icons.stop_circle_outlined, color: Colors.orange),
       'merged' => const Icon(Icons.merge, color: Colors.green),
       'paused_offline' => const Icon(Icons.cloud_off, color: Colors.orange),
       'queued' => const Icon(Icons.schedule),
       'needs_you' => const Icon(Icons.report, color: Colors.orange),
+      'waiting_you' => const Icon(Icons.pending_actions, color: Colors.orange),
       'discarded' => const Icon(Icons.delete_outline, color: Colors.grey),
       _ => const Icon(Icons.pause_circle),
     };
@@ -344,8 +399,11 @@ class NewTaskSheet extends StatefulWidget {
   State<NewTaskSheet> createState() => _NewTaskSheetState();
 }
 
+/// Where the last session from the phone worked: your folder (as at the Mac) or its own copy.
+
 class _NewTaskSheetState extends State<NewTaskSheet> {
-  final _prompt = TextEditingController();
+  late final _prompt = widget.store.draftText('new-task');   // kept as you type
+  bool get inFolder => lastInFolder;
   late String? _project = widget.project;
   String? _error;
   bool _busy = false;
@@ -372,6 +430,8 @@ class _NewTaskSheetState extends State<NewTaskSheet> {
               onChanged: (v) => setState(() => _project = v),
             ),
             const SizedBox(height: 12),
+            WhereChoice(onChanged: () => setState(() {})),
+            const SizedBox(height: 12),
             TextField(
               controller: _prompt,
               minLines: 3,
@@ -382,7 +442,7 @@ class _NewTaskSheetState extends State<NewTaskSheet> {
             Row(children: [
               Expanded(
                 child: BusyButton.outlined(
-                  onPressed: _busy || _project == null ? null : () => _start(queue: true),
+                  onPressed: _busy || _project == null || inFolder ? null : () => _start(queue: true),
                   label: const Text('Queue'),
                 ),
               ),
@@ -395,7 +455,7 @@ class _NewTaskSheetState extends State<NewTaskSheet> {
               ),
             ]),
             const SizedBox(height: 4),
-            Text('Queue: runs after your "before you leave" check, with the permissions you approve there.',
+            Text('Queue (own copy only): runs after your "before you leave" check, with the permissions you approve there.',
                 style: Theme.of(context).textTheme.bodySmall),
           ]),
         );
@@ -403,18 +463,83 @@ class _NewTaskSheetState extends State<NewTaskSheet> {
     );
   }
 
+  @override
+  void dispose() {
+    _prompt.dispose();
+    super.dispose();
+  }
+
   Future<void> _start({bool queue = false}) async {
-    setState(() => _busy = true);
     try {
-      final id = await widget.store.startTask(_project!, _prompt.text, queue: queue);
-      if (mounted) Navigator.of(context).pop(id);
+      if (_prompt.text.trim().isEmpty) throw Exception('Say what to do first.');
+      final s = widget.store.startTask(_project!, _prompt.text, queue: queue, inFolder: inFolder && !queue);
+      _prompt.done();
+      setState(() => _busy = true);
+      final reply = await tellSent(context, widget.store, s);   // the Mac is off: the task starts when it answers
+      if (mounted) closeSheet(context, (reply?['task'] as Json?)?['id'] as String?);
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _busy = false;
         _error = e.toString().replaceFirst('Exception: ', '');
       });
     }
   }
+}
+
+/// A build that can go to another project: stopped, or not started yet.
+bool canMoveTask(Json t) => t['moved_to'] == null && const {'queued', 'interrupted', 'failed', 'needs_you'}.contains(t['status']);
+
+/// A build started in the wrong project (2026-12-27): pick the right one and it starts again there, with the same words.
+/// Returns its id there, or null when nothing moved.
+Future<String?> moveTask(BuildContext context, Store store, Json t) async {
+  final m = ScaffoldMessenger.of(context), id = t['id'] as String, from = t['project'] as String;
+  store.refreshProjects();   // one just opened to tasks
+  final to = await pickProject(context, store, current: from, only: {...store.projects, from});
+  if (to == null || !context.mounted) return null;
+  var inFolder = t['folder'] != null;   // where it worked before, unless changed here
+  if (t['status'] != 'queued') {
+    final worked = (store.log[id] ?? const []).any((e) => e['kind'] == 'tool');
+    final where = await _askMove(context, to: to, from: from, inFolder: inFolder, worked: worked);
+    if (where == null) return null;
+    inFolder = where;
+  }
+  try {
+    final r = await store.moveTask(id, to, inFolder: inFolder);
+    m.showSnackBar(SnackBar(content: Text(t['status'] == 'queued'
+        ? 'Moved to ${projectLabel(to)}. Still queued.'
+        : 'Started in ${projectLabel(to)}.${r.kept ? ' What it had changed in ${projectLabel(from)} is kept there, under Stopped.' : ''}')));
+    return r.id;
+  } catch (e) {
+    m.showSnackBar(SnackBar(content: Text(busyError(e))));
+    return null;
+  }
+}
+
+/// Where it starts in the new project. True: your folder; false: its own copy; null: cancelled.
+Future<bool?> _askMove(BuildContext context, {required String to, required String from, required bool inFolder, required bool worked}) {
+  final before = lastInFolder;
+  lastInFolder = inFolder;   // the choice shown; your usual one comes back after
+  return showDialog<bool>(
+    context: context,
+    builder: (context) => StatefulBuilder(
+      builder: (context, set) => AlertDialog(
+        title: Text('Move to ${projectLabel(to)}?'),
+        content: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('It starts again there from the beginning, with the same request.'
+                '${worked && inFolder ? ' Anything it already changed in your ${projectLabel(from)} folder stays as it is.' : ''}'),
+            const SizedBox(height: 16),
+            WhereChoice(onChanged: () => set(() {})),
+          ]),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(context, lastInFolder), child: const Text('Move and start')),
+        ],
+      ),
+    ),
+  ).whenComplete(() => lastInFolder = before);
 }
 
 class TaskScreen extends StatefulWidget {
@@ -426,12 +551,16 @@ class TaskScreen extends StatefulWidget {
   State<TaskScreen> createState() => _TaskScreenState();
 }
 
-class _TaskScreenState extends State<TaskScreen> {
-  final _scroll = ScrollController();
+class _TaskScreenState extends State<TaskScreen> with ShowsTask {
+  final _scroll = ScrollController(), _asksScroll = ScrollController();
   int _shown = -1;
   bool _wholePrompt = false;
+  bool _inAsks = false;   // the cursor is in one of the cards Claude is waiting on
 
+  @override
   Store get store => widget.store;
+  @override
+  String get shownTask => taskId;
   String get taskId => widget.taskId;
 
   @override
@@ -443,7 +572,15 @@ class _TaskScreenState extends State<TaskScreen> {
   @override
   void dispose() {
     _scroll.dispose();
+    _asksScroll.dispose();
     super.dispose();
+  }
+
+  Future<void> _move(Json t) async {
+    if (!canMoveTask(t)) return _toast(context, 'Stop it first, then you can move it to another project.');
+    final nav = Navigator.of(context);
+    final id = await moveTask(context, store, t);
+    if (id != null && id != taskId && mounted) nav.pushReplacement(MaterialPageRoute(builder: (_) => TaskScreen(store: store, taskId: id)));
   }
 
   /// New lines arrive at the bottom: follow them, unless the user has scrolled up to read.
@@ -467,15 +604,28 @@ class _TaskScreenState extends State<TaskScreen> {
       builder: (context, _) {
         final t = store.tasks[taskId];
         final entries = withoutRepeat(store.log[taskId] ?? const []);
-        final waiting = store.pending(taskId);
+        // Claude's questions first (the build waits for them), then what it asked you for: open ones, then answered.
+        final needs = store.needsFor(taskId);
+        final asks = <Widget>[
+          for (final a in store.pending(taskId)) ApprovalCard(key: ValueKey('approval-${a['id']}'), store: store, approval: a),
+          for (final open in [true, false])
+            for (final n in needs.where((n) => (n['status'] == 'open') == open)) NeedCard(key: ValueKey('need-${n['id']}'), store: store, need: n),
+          if (buildOptions(store, taskId).isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: OptionButtons(key: ValueKey('options-$taskId'), options: buildOptions(store, taskId), onSend: (s) async => store.taskSay(taskId, s)),
+              ),
+            ),
+        ];
+        // Typing an answer: the keyboard takes half the screen, so the rest of the page steps aside for the card.
+        final answering = asks.isNotEmpty && _inAsks && MediaQuery.viewInsetsOf(context).bottom > 0;
         return Scaffold(
           appBar: AppBar(
-            bottom: chatBuildBar(context, store, onBuild: true, taskId: taskId),
-            title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(t?['project'] as String? ?? 'Task'),
-              Text(t == null ? '' : statusLabel(t), style: Theme.of(context).textTheme.bodySmall),
-            ]),
+            bottom: answering ? null : chatBuildBar(context, store, onBuild: true, taskId: taskId),
             actions: [
+              OwnWindowButton('task:$taskId'),
               if (t != null && t['worktree'] != null && !const ['merged', 'discarded', 'queued'].contains(t['status']))
                 BusyIconButton(
                   tooltip: "Terminal in this task's copy",
@@ -491,40 +641,78 @@ class _TaskScreenState extends State<TaskScreen> {
               ConnectionChip(store: store),
             ],
           ),
-          body: Column(children: [
-            // The prompt can be long (a note plus its conversation): 3 lines, tap for all of it.
-            if (t != null)
-              InkWell(
-                onTap: () => setState(() => _wholePrompt = !_wholePrompt),
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-                  child: Text(t['prompt'] as String, style: Theme.of(context).textTheme.titleMedium,
-                      maxLines: _wholePrompt ? null : 3, overflow: _wholePrompt ? null : TextOverflow.ellipsis),
-                ),
-              ),
-            if (t?['folder'] != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
-                child: Text('Your Claude Code session, continued from the phone in ${(t!['folder'] as String).replaceFirst(RegExp(r'^/Users/[^/]+'), '~')}. '
-                    'Changes stay there, uncommitted; it asks you before a push.', style: Theme.of(context).textTheme.bodySmall),
-              ),
-            if (t != null && t['run_model'] != null) Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 4), child: RunLine(task: t)),
-            ScrollDownExpanded(
-              controller: _scroll,
-              child: Builder(builder: (context) {
-                final working = t?['status'] != 'running' ? null : store.background[taskId]?.isNotEmpty == true ? BackgroundNote(store: store, taskId: taskId) : workingLine(entries);
-                final count = entries.length + (working == null ? 0 : 1);
-                _follow(count);
-                return ListView.builder(
-                  controller: _scroll,
-                  padding: const EdgeInsets.all(12),
-                  itemCount: count,
-                  itemBuilder: (context, i) => i < entries.length ? TaskEntry(e: entries[i]) : working!,
-                );
-              }),
+          body: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            // The project on a line of its own: beside the bar's buttons it was cut to "digita…" (2026-12-27).
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                if (t != null && (canMoveTask(t) || const {'running', 'waiting_approval'}.contains(t['status'])))
+                  ProjectButton(label: t['project'] as String, style: Theme.of(context).textTheme.titleLarge, onTap: () => _move(t))
+                else
+                  Text(t?['project'] as String? ?? 'Task', maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.titleLarge),
+                if (t != null) Text(statusLabel(t), style: Theme.of(context).textTheme.bodySmall),
+              ]),
             ),
-            for (final a in waiting) ApprovalCard(key: ValueKey('approval-${a['id']}'), store: store, approval: a),
-            if (t != null) _TaskActions(store: store, task: t),
+            Visibility(
+              visible: !answering,
+              maintainState: true,
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                // The prompt can be long (a note plus its conversation): 3 lines, tap for all of it.
+                if (t != null)
+                  InkWell(
+                    onTap: () => setState(() => _wholePrompt = !_wholePrompt),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                      child: Text(t['prompt'] as String, style: Theme.of(context).textTheme.titleMedium,
+                          maxLines: _wholePrompt ? null : 3, overflow: _wholePrompt ? null : TextOverflow.ellipsis),
+                    ),
+                  ),
+                if (t?['folder'] != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+                    child: Text('Your Claude Code session, continued ${onMac ? 'in DevOS' : 'from the phone'} in ${(t!['folder'] as String).replaceFirst(RegExp(r'^/Users/[^/]+'), '~')}. '
+                        'Changes stay there, uncommitted; it asks you before a push.', style: Theme.of(context).textTheme.bodySmall),
+                  ),
+                if (t != null && t['run_model'] != null) Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 4), child: RunLine(task: t)),
+              ]),
+            ),
+            // The log, and under it what Claude is waiting on. The cards get at most the room there really is and scroll
+            // inside it (2026-12-23: a question taller than that ran off the page, under the keyboard while you typed).
+            Expanded(
+              child: LayoutBuilder(
+                builder: (context, room) => Column(children: [
+                  ScrollDownExpanded(
+                    controller: _scroll,
+                    child: Builder(builder: (context) {
+                      final working = t?['status'] != 'running' ? null : store.background[taskId]?.isNotEmpty == true ? BackgroundNote(store: store, taskId: taskId) : workingLine(entries);
+                      final count = entries.length + (working == null ? 0 : 1);
+                      _follow(count);
+                      return ListView.builder(
+                        controller: _scroll,
+                        padding: const EdgeInsets.all(12),
+                        itemCount: count,
+                        itemBuilder: (context, i) => i < entries.length ? TaskEntry(e: entries[i]) : working!,
+                      );
+                    }),
+                  ),
+                  if (asks.isNotEmpty)
+                    ConstrainedBox(
+                      constraints: BoxConstraints(maxHeight: room.maxHeight * (answering ? 1 : 0.75)),
+                      child: Focus(
+                        canRequestFocus: false,
+                        skipTraversal: true,
+                        onFocusChange: (v) => setState(() => _inAsks = v),
+                        child: Scrollbar(
+                          controller: _asksScroll,
+                          thumbVisibility: true,   // there may be more below: another question, the Answer button
+                          child: SingleChildScrollView(controller: _asksScroll, child: Column(children: asks)),
+                        ),
+                      ),
+                    ),
+                ]),
+              ),
+            ),
+            if (t != null) Visibility(visible: !answering, maintainState: true, child: _TaskActions(store: store, task: t, onMove: () => _move(t))),
           ]),
         );
       },
@@ -554,8 +742,8 @@ class TaskEntry extends StatelessWidget {
         ),
       'approval' => Text(switch (d['status']) {
           'pending' => '✋ Asked: ${d['title']}',
-          'allowed' => '✓ Allowed from the phone',
-          'denied' => '✗ Denied from the phone',
+          'allowed' => '✓ ${d['action'] ?? 'Allowed'}: tapped on the phone',
+          'denied' => d['action'] != null ? '✗ Not now: it did not run' : '✗ Denied from the phone',
           _ => '… Request ${d['status']}',
         }, style: const TextStyle(fontStyle: FontStyle.italic)),
       'result' => switch (d['status']) {
@@ -588,8 +776,17 @@ class TaskEntry extends StatelessWidget {
           ? 'Background commands finished'
           : 'Still running in the background: ${(d['tasks'] as List).map((t) => t['description']).join(' · ')}',
           style: const TextStyle(fontSize: 12, color: Colors.grey, fontStyle: FontStyle.italic)),
-      'background_stopped' => Text('Ended background commands so your new message could run', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+      'background_stopped' => Text('Ended background commands so ${(d['why'] ?? 'your new message') == 'your new message' ? 'your new message could run' : '${d['why']}'}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
       'note' => Text('${d['text'] ?? ''}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+      // In a batch (ADR 0023): how it says it went, and what it would have asked you.
+      'batch_report' => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(switch (d['finished']) { 'yes' => 'For your report: finished', 'partly' => 'For your report: partly finished', _ => 'For your report: not finished' },
+              style: const TextStyle(fontWeight: FontWeight.w600)),
+          for (final a in (d['assumptions'] as List? ?? const [])) Text('• Assumed: $a'),
+          if ('${d['left'] ?? ''}'.isNotEmpty) Text('Left: ${d['left']}'),
+        ]),
+      'batch_unasked' => Text('Would have asked you, and decided by itself: ${(d['questions'] as List).join(' ')}',
+          style: const TextStyle(fontStyle: FontStyle.italic)),
       'preapproved' => Text('Runs without asking: ${(d['labels'] as List).join(' · ')}',
           style: const TextStyle(fontSize: 12, color: Colors.grey)),
       'snapshot' => const Text('Saved the agent\'s changes to its branch', style: TextStyle(fontStyle: FontStyle.italic)),
@@ -627,6 +824,8 @@ class _ApprovalCardState extends State<ApprovalCard> {
   @override
   Widget build(BuildContext context) {
     final a = widget.approval;
+    if (a['action'] != null) return GoAheadCard(store: widget.store, approval: a, header: widget.header);
+    if (a['tool'] == 'AskUserQuestion') return ClaudeAsksCard(store: widget.store, approval: a, header: widget.header);
     return SafeArea(
       top: false,
       child: Card(
@@ -670,13 +869,209 @@ class _ApprovalCardState extends State<ApprovalCard> {
     );
   }
 
-  String? get _project => widget.store.tasks[widget.approval['task_id']]?['project'] as String?;
+  String? get _project => (widget.approval['project'] ?? widget.store.tasks[widget.approval['task_id']]?['project']) as String?;
   bool get _bypassed => widget.store.projectDetails.any((p) => p['name'] == _project && p['bypass'] == true);
 
   Future<void> _send(String decision) async {
     setState(() => _busy = true);
     try {
       await widget.store.answer(widget.approval['id'] as String, decision);
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))));
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+}
+
+/// Claude's question (AskUserQuestion), answered from the phone as at the Mac's terminal: pick an option (or several),
+/// or write your own answer; Skip lets it choose and say which.
+class ClaudeAsksCard extends StatefulWidget {
+  const ClaudeAsksCard({super.key, required this.store, required this.approval, this.header, this.partial = false, this.draft, this.onDraft, this.say});
+  final Store store;
+  final Json approval;
+  final Widget? header;
+
+  // For a batch, where many are answered in one sitting (batch_screen.dart):
+  /// Some may stay open: Claude decides those.
+  final bool partial;
+  /// What was started before, by question ({picked, text}), and where to keep it as it changes.
+  final Json? Function(String question)? draft;
+  final void Function(String question, Json? draft)? onDraft;
+  /// Say an answer instead of typing it: the question and what is there, to the new words (null: unchanged).
+  final Future<String?> Function(String question, String now)? say;
+
+  @override
+  State<ClaudeAsksCard> createState() => _ClaudeAsksCardState();
+}
+
+class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAliveClientMixin {
+  // In a long list (a conversation, Home), scrolling up to read must not throw away the answer you started.
+  @override
+  bool get wantKeepAlive => true;
+
+  final _picked = <String, Set<String>>{};
+  final _own = <String, TextEditingController>{};
+  bool _busy = false;
+
+  List<Json> get _questions {
+    final raw = widget.approval['input'];
+    final input = raw is String ? (jsonDecode(raw) as Json) : (raw as Json? ?? const {});
+    return ((input['questions'] as List?) ?? const []).cast<Json>();
+  }
+
+  /// Your own words: a batch keeps them with its picks; anywhere else the box keeps them itself.
+  TextEditingController _ownFor(String q) => _own.putIfAbsent(q, () => (widget.draft == null ? widget.store.draftText('$_place/$q') : TextEditingController(text: '${widget.draft!(q)?['text'] ?? ''}'))
+    ..addListener(() {
+      setState(() {});
+      _keep(q);
+    }));
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.draft == null) return;
+    for (final q in _questions) {
+      final text = q['question'] as String, d = widget.draft!(text);
+      if (d != null) _picked[text] = {...(d['picked'] as List).cast<String>()};
+    }
+  }
+
+  String get _place => 'ask:${widget.approval['id']}';
+
+  void _keep(String q) {
+    if (widget.onDraft == null) return;
+    final picked = [...?_picked[q]], own = _own[q]?.text ?? '';
+    widget.onDraft!(q, picked.isEmpty && own.trim().isEmpty ? null : {'picked': picked, 'text': own});
+  }
+
+  String? _answerOf(Json q) {
+    final text = q['question'] as String;
+    final own = _own[text]?.text.trim() ?? '';
+    if (own.isNotEmpty) return own;
+    final p = _picked[text] ?? const {};
+    return p.isEmpty ? null : p.join(', ');
+  }
+
+  @override
+  void dispose() {
+    for (final c in _own.values) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    final theme = Theme.of(context);
+    final qs = _questions;
+    // Answered, and that answer is still on its way to the Mac: shown below, not to be answered twice.
+    final answered = widget.store.waiting(_place).any((k) => !k.refused), busy = _busy || answered;
+    final ready = qs.isNotEmpty && (widget.partial ? qs.any((q) => _answerOf(q) != null) : qs.every((q) => _answerOf(q) != null));
+    return SafeArea(
+      top: false,
+      child: Card(
+        margin: const EdgeInsets.all(12),
+        color: theme.colorScheme.tertiaryContainer,
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            if (widget.header != null) ...[widget.header!, const SizedBox(height: 6)],
+            Row(children: [
+              Icon(Icons.help_outline, size: 18, color: theme.colorScheme.onTertiaryContainer),
+              const SizedBox(width: 6),
+              Text('Claude asks', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold)),
+            ]),
+            for (final q in qs) ...[
+              const SizedBox(height: 10),
+              if ((q['header'] as String? ?? '').isNotEmpty)
+                Text((q['header'] as String).toUpperCase(), style: theme.textTheme.labelSmall),
+              Text(q['question'] as String? ?? '', style: theme.textTheme.bodyLarge),
+              const SizedBox(height: 4),
+              for (final o in ((q['options'] as List?) ?? const []).cast<Json>())
+                _option(q, o, q['multiSelect'] == true),
+              TextField(
+                controller: _ownFor(q['question'] as String),
+                minLines: 1,
+                maxLines: 4,
+                textCapitalization: TextCapitalization.sentences,
+                scrollPadding: q == qs.last ? kAnswerScrollPadding : const EdgeInsets.all(20),
+                decoration: InputDecoration(
+                  hintText: 'Or say something else…',
+                  isDense: true,
+                  suffixIcon: widget.say == null
+                      ? null
+                      : IconButton(
+                          tooltip: 'Say it',
+                          icon: const Icon(Icons.mic_none, size: 20),
+                          onPressed: () async {
+                            final c = _ownFor(q['question'] as String), t = await widget.say!(q['question'] as String, c.text);
+                            if (t != null && mounted) c.text = t;
+                          },
+                        ),
+                ),
+              ),
+            ],
+            const SizedBox(height: 10),
+            Row(children: [
+              Expanded(child: BusyButton.outlined(onPressed: busy ? null : () => _send(false), label: const Text('Skip'))),
+              const SizedBox(width: 12),
+              Expanded(child: BusyButton(onPressed: busy || !ready ? null : () => _send(true), label: const Text('Answer'))),
+            ]),
+            WaitingLines(store: widget.store, to: _place),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Widget _option(Json q, Json o, bool multi) {
+    final text = q['question'] as String, label = o['label'] as String? ?? '';
+    final on = _picked[text]?.contains(label) ?? false;
+    void tap() => setState(() {
+          final set = _picked.putIfAbsent(text, () => <String>{});
+          if (multi) {
+            on ? set.remove(label) : set.add(label);
+          } else {
+            set
+              ..clear()
+              ..add(label);
+          }
+          _own[text]?.clear();
+          _keep(text);
+        });
+    return InkWell(
+      onTap: _busy ? null : tap,
+      borderRadius: BorderRadius.circular(8),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Icon(multi ? (on ? Icons.check_box : Icons.check_box_outline_blank) : (on ? Icons.radio_button_checked : Icons.radio_button_off), size: 20),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(label, style: const TextStyle(fontWeight: FontWeight.w600)),
+              if ((o['description'] as String? ?? '').isNotEmpty) Text(o['description'] as String, style: Theme.of(context).textTheme.bodySmall),
+            ]),
+          ),
+        ]),
+      ),
+    );
+  }
+
+  Future<void> _send(bool answer) async {
+    setState(() => _busy = true);
+    try {
+      if (answer) {   // your words: kept on this phone until the Mac has them
+        final s = widget.store.sayAnswers(widget.approval['id'] as String, {for (final q in _questions) q['question'] as String: ?_answerOf(q)});
+        final w = await s.went;
+        if (w.refused != null) throw Exception(w.refused);
+      } else {
+        await widget.store.answer(widget.approval['id'] as String, 'deny');
+      }
+      for (final c in _own.values.whereType<DraftText>()) {
+        c.done();
+      }
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))));
       if (mounted) setState(() => _busy = false);
@@ -1049,56 +1444,58 @@ extension on MacSheet {
 
 /// Stop, stuck, paused and follow-up controls for one task, plus Review changes.
 class _TaskActions extends StatefulWidget {
-  const _TaskActions({required this.store, required this.task});
+  const _TaskActions({required this.store, required this.task, this.onMove});
   final Store store;
   final Json task;
+  final Future<void> Function()? onMove;   // the build's own page goes on to the moved build
 
   @override
   State<_TaskActions> createState() => _TaskActionsState();
 }
 
 class _TaskActionsState extends State<_TaskActions> {
-  final _msg = TextEditingController();
+  late final _msg = widget.store.draftText('task:${widget.task['id']}');   // kept as you type
   bool _busy = false;
   // Say the follow-up instead of typing it: the words land in the box to check, then Send.
-  final _rec = AudioRecorder();
+  late final _rec = MemoRecorder(widget.store);
   bool _recording = false, _hearing = false;
 
   @override
   void dispose() {
-    _rec.dispose();
+    // Closed while recording: what you said still ends up in the box, there when you open the task again.
+    _rec.recording ? _heard().whenComplete(_rec.dispose).ignore() : _rec.dispose();
     _msg.dispose();
     super.dispose();
   }
 
-  Future<void> _mic() async {
-    final m = ScaffoldMessenger.of(context);
-    if (_recording) {
-      final path = await _rec.stop();
+  Future<String?> _heard() async {
+    final store = widget.store, box = _msg, path = await _rec.stop();
+    if (mounted) {
       setState(() {
         _recording = false;
         _hearing = path != null;
       });
-      if (path == null) return;
-      try {
-        final words = await widget.store.transcribe(path);
-        _msg.text = [_msg.text.trim(), words].where((x) => x.isNotEmpty).join(' ');
-      } catch (e) {
-        m.showSnackBar(SnackBar(content: Text(busyError(e, "Couldn't turn it into text"))));
-      } finally {
-        try {
-          File(path).deleteSync();
-        } catch (_) {}
-        if (mounted) setState(() => _hearing = false);
+    }
+    return path == null ? null : dictate(store, path, box);
+  }
+
+  Future<void> _mic() async {
+    final m = ScaffoldMessenger.of(context);
+    try {
+      if (_recording) {
+        final said = await _heard();
+        if (said != null) m.showSnackBar(SnackBar(content: Text(said)));
+        return;
       }
-      return;
+      if (!await _rec.hasPermission()) throw Exception('DevOS needs the microphone. Allow it in Settings → Apps → DevOS.');
+      await _rec.start();
+      if (!mounted) return _rec.cancel();
+      setState(() => _recording = true);
+    } catch (e) {
+      m.showSnackBar(SnackBar(content: Text(busyError(e))));
+    } finally {
+      if (mounted) setState(() => _hearing = false);
     }
-    if (!await _rec.hasPermission()) {
-      m.showSnackBar(const SnackBar(content: Text('DevOS needs the microphone. Allow it in Settings → Apps → DevOS.')));
-      return;
-    }
-    await _rec.start(kMemoConfig, path: await widget.store.recordingPath());
-    setState(() => _recording = true);
   }
 
   Future<void> _do(Future<void> Function() f) async {
@@ -1134,7 +1531,9 @@ class _TaskActionsState extends State<_TaskActions> {
     final status = t['status'] as String;
     final stuckFor = widget.store.stuck[id];
     final working = status == 'running' || status == 'waiting_approval';
-    final canFollowUp = const {'done', 'failed', 'interrupted', 'needs_you'}.contains(status);
+    // A merged build too (2026-12-23): "it's still not fixed" continues the same conversation in a fresh copy of the merged code.
+    final canFollowUp = const {'done', 'failed', 'interrupted', 'needs_you', 'waiting_you', 'merged'}.contains(status);
+    final finished = status == 'done' || status == 'merged';
     final banner = Theme.of(context).colorScheme.tertiaryContainer;
     return SafeArea(
       top: false,
@@ -1239,6 +1638,9 @@ class _TaskActionsState extends State<_TaskActions> {
                 ),
               ),
             ]),
+          WaitingLines(store: widget.store, to: 'task:$id'),
+          if (canFollowUp)
+            Align(alignment: Alignment.centerLeft, child: Padding(padding: const EdgeInsets.only(top: 6), child: ClaudeChip(store: widget.store))),
           if (canFollowUp)
             Padding(
               padding: const EdgeInsets.only(top: 4),
@@ -1251,7 +1653,9 @@ class _TaskActionsState extends State<_TaskActions> {
                     decoration: InputDecoration(
                       isDense: true,
                       hintText: _recording ? 'Listening… tap stop when done' : _hearing ? 'Turning it into text…'
+                          : status == 'merged' ? 'Not fixed, or more to do? Say what…'
                           : status == 'done' ? 'Ask for a follow-up…' : 'Resume (sends "continue")',
+                      helperText: status == 'merged' ? 'Continues this conversation in a fresh copy of your merged code' : null,
                     ),
                   ),
                 ),
@@ -1270,20 +1674,27 @@ class _TaskActionsState extends State<_TaskActions> {
                       ? null
                       : () => _do(() async {
                             final text = _msg.text.trim();
-                            if (text.isEmpty && status == 'done') throw Exception('Type a follow-up first.');
-                            await widget.store.resume(id, text.isEmpty ? 'continue' : text);
-                            _msg.clear();
+                            if (text.isEmpty && finished) throw Exception(status == 'merged' ? "Say what's still wrong or what to do next." : 'Type a follow-up first.');
+                            text.isEmpty ? await widget.store.resume(id) : widget.store.taskSay(id, text);
+                            _msg.done();
                             FocusManager.instance.primaryFocus?.unfocus(); // close the keyboard so the log has room
                           }),
-                  tooltip: status == 'done' ? 'Send follow-up' : 'Resume',
-                  icon: Icon(status == 'done' ? Icons.send : Icons.play_arrow),
+                  tooltip: finished ? 'Send follow-up' : 'Resume',
+                  icon: Icon(finished ? Icons.send : Icons.play_arrow),
                 ),
               ]),
             ),
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: Wrap(spacing: 8, runSpacing: 4, children: [
-              if (_reviewable.contains(status) && t['branch'] != null)
+              if (canMoveTask(t))
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.drive_file_move_outlined),
+                  label: const Text('Change project'),
+                  onPressed: _busy ? null : () => _do(() async => widget.onMove != null ? await widget.onMove!() : await moveTask(context, widget.store, t)),
+                ),
+              // A moved build whose copy was kept: look at what it had changed, or discard it.
+              if ((_reviewable.contains(status) || (t['moved_to'] != null && status == 'interrupted')) && t['branch'] != null)
                 FilledButton.icon(
                   icon: const Icon(Icons.difference),
                   label: const Text('Review changes'),
@@ -1291,7 +1702,7 @@ class _TaskActionsState extends State<_TaskActions> {
                       .push(MaterialPageRoute(builder: (_) => ChangesScreen(store: widget.store, taskId: id))),
                 ),
               // A Flutter app: run the task's copy (or the folder it works in) on this phone, with hot reload (ADR 0017).
-              if ((t['worktree'] != null || t['folder'] != null) && widget.store.flutterProjects.contains(t['project']))
+              if (!onMac && (t['worktree'] != null || t['folder'] != null) && widget.store.flutterProjects.contains(t['project']))
                 OutlinedButton.icon(
                   icon: const Icon(Icons.phone_android),
                   label: const Text('Run on phone'),
@@ -1299,7 +1710,7 @@ class _TaskActionsState extends State<_TaskActions> {
                       builder: (_) => RunOnPhoneScreen(store: widget.store, project: t['project'] as String?, taskId: t['worktree'] != null ? id : null))),
                 ),
               // See the change running: the task's copy (or the folder it works in), in the phone's browser.
-              if (t['worktree'] != null || t['folder'] != null)
+              if (!onMac && (t['worktree'] != null || t['folder'] != null))
                 OutlinedButton.icon(
                   icon: const Icon(Icons.web),
                   label: const Text('Preview'),
@@ -1521,6 +1932,7 @@ class TaskProgress extends StatelessWidget {
           if (entries.isEmpty && running) const Text('Starting…', style: TextStyle(color: Colors.grey)),
           for (final e in entries) TaskEntry(e: e),
           if (running) store.background[taskId]?.isNotEmpty == true ? BackgroundNote(store: store, taskId: taskId) : workingLine(entries),
+          for (final n in store.needsFor(taskId).where((n) => n['status'] == 'open')) NeedCard(key: ValueKey('need-${n['id']}'), store: store, need: n),
           for (final a in store.pending(taskId)) ApprovalCard(key: ValueKey('approval-${a['id']}'), store: store, approval: a),
           if (!running) _TaskActions(store: store, task: t),
         ]),
@@ -1534,6 +1946,7 @@ List<Json> withoutRepeat(List<Json> entries) {
   final out = <Json>[];
   String? lastText;
   for (final e in entries) {
+    if (e['kind'] == 'options') continue;   // shown as buttons where they can be tapped
     final text = (e['data'] as Json?)?['text'];
     if (e['kind'] == 'result' && text != null && text == lastText) {
       out.add({...e, 'repeat': true});

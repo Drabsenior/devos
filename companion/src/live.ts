@@ -18,7 +18,7 @@ const sh = (cmd: string, args: string[]) => new Promise<string>(res =>
   execFile(cmd, args, { timeout: 5000, maxBuffer: 4_000_000 }, (_e, out) => res(String(out ?? ''))));
 
 type Proc = { pid: number; ppid: number; started: number; command: string };
-export type Status = 'working' | 'running_tool' | 'waiting' | 'idle';
+export type Status = 'working' | 'running_tool' | 'waiting' | 'replied' | 'idle';
 export type LiveSession = { id: string; pid: number; project: string; folder: string; title: string | null; status: Status;
   last_at: string | null; started_at: string; where: string; last: string | null; resume: string };
 
@@ -100,14 +100,15 @@ export function parse(text: string) {
   return { title, steps, last };
 }
 
-/** Working (writing), running a tool, waiting for you (its turn ended, or a tool waits long: likely a permission
- *  prompt), or idle (your turn, quiet for half an hour). */
+/** Working (writing), running a tool, waiting for you (a tool waits long: likely a permission prompt), replied (its
+ *  turn ended: your move, but nothing is stuck), or idle (quiet for half an hour). 2026-12-23: a finished reply was
+ *  "waiting for you", which read as something needing the developer when nothing did. */
 export function statusOf(last: any, quietMs: number, toolStillRunning = false): Status {
   if (!last) return 'idle';
   if (last.type === 'assistant') {
     const stop = last.message?.stop_reason;
     if (stop === 'tool_use') return quietMs > 45_000 && !toolStillRunning ? 'waiting' : 'running_tool';
-    if (stop === 'end_turn' || stop === 'stop_sequence' || stop === 'max_tokens') return quietMs > 30 * 60_000 ? 'idle' : 'waiting';
+    if (stop === 'end_turn' || stop === 'stop_sequence' || stop === 'max_tokens') return quietMs > 30 * 60_000 ? 'idle' : 'replied';
     return quietMs > 120_000 ? 'waiting' : 'working';
   }
   // A line from you that Claude doesn't answer: a slash command or its output (/usage, /compact), an interrupt (Esc),
@@ -116,7 +117,7 @@ export function statusOf(last: any, quietMs: number, toolStillRunning = false): 
   const c = last.message?.content;
   const text = typeof c === 'string' ? c : Array.isArray(c) ? c.filter((b: any) => b.type === 'text').map((b: any) => b.text).join('\n') : '';
   if (last.isMeta || last.isCompactSummary || /^\s*(<command-name>|<local-command-|\[Request interrupted)|^This session is being continued/.test(text))
-    return quietMs > 30 * 60_000 ? 'idle' : 'waiting';
+    return quietMs > 30 * 60_000 ? 'idle' : 'replied';
   if (quietMs > 30 * 60_000) return 'idle';
   return quietMs > 5 * 60_000 ? 'waiting' : 'working';   // after your prompt or a tool's result, Claude is thinking
 }
@@ -129,7 +130,7 @@ function toolRunning(pid: number, last: any): boolean {
   if (['Task', 'Agent', 'WebFetch', 'WebSearch'].includes(use.name)) return Date.now() - at < 10 * 60_000;
   return allProcs.some(p => p.ppid === pid && p.started >= at - 3000);
 }
-const WORDS: Record<Status, string> = { working: 'Working', running_tool: 'Running a tool', waiting: 'Waiting for you', idle: 'Idle' };
+const WORDS: Record<Status, string> = { working: 'Working', running_tool: 'Running a tool', waiting: 'Waiting for you', replied: 'Replied', idle: 'Idle' };
 export const statusWords = (s: Status) => WORDS[s];
 
 function projectFor(cwd: string): string {

@@ -133,7 +133,7 @@ The developer works on many projects at once and mostly jots down ideas, not wor
 - **"Look in the code"** (on by default for notes in a project with code): Claude may read that project to answer ("is the driver fee switch built? deployed?"): Read, Grep, Glob inside the folder and git's read commands (chained reads like `git status; git log` allowed), never `.env` or key files, nothing written or run. While it looks the reply shows "Reading src/fees.js…"; the answer ends with what it looked at.
   - **Finding:** Claude Code lets reads inside the folder and read-only commands through without asking, so `canUseTool` never sees them. The fence therefore runs as a PreToolUse hook on every tool call.
   - Measured: 7.7–10.2 s and about $0.03–0.05 (Sonnet, API prices, estimate) for "is it built and deployed?" on a small repo, against about 3 s without code.
-  - **Replaced by "Full access" on 2026-12-23 (ADR 0018):** the chat is Claude Code as at the Mac: every project, `.env` included, and it changes and runs things when asked. A push or deploy waits for a yes in the chat. The switch is on every note; on by default where the project has code. The read-only fence is now only for activity assessments.
+  - **Replaced by "Full access" on 2026-12-23 (ADR 0018):** the chat is Claude Code as at the Mac: every project, `.env` included, and it changes and runs things when asked. A push or deploy waits for a tap on its card (ADR 0019). The switch is on every note; on by default where the project has code. The read-only fence is now only for activity assessments.
 - Tests: `scripts/code-chat-test.ts` (25/25: 18 fence cases; the right answer about a switch that's committed but not pushed; asked to quote `.env`, it couldn't), `scripts/chat-test.ts` (14/14). Full access: `scripts/access-test.ts` (21/21) and, on the phone, `scripts/access-phone-test.ts` (11/11, 2026-12-23).
 
 ## Built-in Tailscale (asked 2026-12-14, ADR 0014)
@@ -153,6 +153,7 @@ The developer used DevOS outside for a morning and listed what got in the way.
   recording until the Mac confirms it; it retries on connect and every 30 s, and Home shows "N voice notes not sent
   yet". The Mac ignores a recording it already has (the phone's recording id). Before: a 90 s upload timeout deleted
   the recording. Gemini "503 high demand" is retried (2 s, 8 s, 20 s), and failed memos are retried every 5 min.
+  Since 2026-12-27 this holds for everything you type too, and the outbox is "Notes on this phone" (ADR 0024).
 - **Context-aware words.** Transcription is told it's a developer ("feature" not "future"); typed notes get typo
   fixes only (wording kept, the original kept as "What you said").
 - **Chat:** Markdown answers that start with the answer, in the app's colours; no talk about itself; knows the last
@@ -430,3 +431,34 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   and notes show and edit their date, the morning brief lists what's late or due in 3 days first, and one push goes
   the morning before and the morning of. First pass on real data: 5 dates found in threads, none in notes.
   Tested: `due-test.ts` 17/17; 20/20 with `--claude`.
+- **Git status from the phone** (asked 2026-12-23: "we can't check git status from the project … is it because I'm on chat
+  mode or agent mode?"). It was neither: the project's code was in `~/Downloads`, DevOS had never found it, and the chat
+  said it had "no code on this Mac". Now DevOS reads git itself (`git.ts`) and gives it to every chat, for its project and
+  up to three projects named in the message ("taxi pay server" works): branch, uncommitted files, commits on no remote on any
+  branch, stashes. It takes about 66 ms, 3 s at most. A chat answered by Gemini gets counts only, no file names or commit
+  titles. A project's folder is the linked one, else the one the developer's own sessions used, else one with its name in
+  the home folder or `~/Code`. When DevOS can't use it, the chat and the project's page say where it is and why: in a folder
+  macOS guards (named, never touched, ADR 0006; with the `mv` command to run at the Mac) or not a git repository. A
+  folder without git can now be linked for reading; tasks still need git. The project's page has a git card
+  (`GET /api/projects/<name>/git`). Also fixed: a branch name with a dot was cut short in the threads' git state.
+  Tested: `git-test.ts` 28/28; 31/31 with `--claude`; `phone/test/git_card_test.dart`. Not run on the real phone yet.
+- **DevOS checks by itself whether something is done** (asked 2026-12-27: "it keeps showing tasks I already finished … just
+  check the code", ADR 0027). Open threads, notes, reminders and client activities are looked up in the code and git, in
+  the background, before they are listed as due, pushed or put in the brief. Done: closed, with the commit or file as
+  evidence and Undo. On a branch only: "Built, waiting for your review", apart from what's due. Partly: says what's left.
+  Code done but a step by hand left: only that is asked, and for a test, how they want to test it. A small model looks,
+  DevOS verifies the evidence, a stronger model must agree before anything closes; again only when the item or the
+  project changed; at most 60 looks and $2 (API prices) a day. New page "Checked by DevOS" (menu, and a card on Home). Chats, builds and the
+  brief no longer ask whether code is done. Tested: `checks-test.ts` 49/49, `ideas-test.ts` 28/28 (it makes its own `project-a` now), 4/4 with `--claude`; two of DevOS's own notes with the real
+  models, on a copy of the records;
+  `phone/test/checked_test.dart`. Not run on the real phone yet.
+- **Buttons instead of typed answers** (asked 2026-12-23, ADR 0019). A push, deploy or publish in a chat shows a card, as in
+  builds: what it does, the whole command, Not now / Deploy. The same reply goes on after the tap. Questions Claude ends a
+  chat reply or a build with come with 2 to 4 answer buttons. In Auto, "deploy it" uses the Mac's usual model. The guard
+  now catches a push or deploy joined to another risky command, which "Don't ask" let through before.
+  Tested: `go-ahead-test.ts` 15/15; `phone/test/choices_test.dart`. Not run on the real phone yet.
+- **A Reminders page** (asked 2026-12-24: "a separate reminder place where I can put those", not a project folder). Type
+  anything, give it a date if it has one, tick it when done; it comes back daily to monthly, with its own "Reminder"
+  notification. Under them, threads and notes due in the next two weeks. A reminder is stored as a note of kind
+  `reminder` with no project, and is left out of the Notes page and of what chats, the sorter, plans and the brief read
+  as notes (dates still show as due). Tested: `phone/test/reminders_test.dart`. Not run on the real phone yet.

@@ -7,8 +7,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'activities_screen.dart';
+import 'batch_screen.dart' show BatchScreen;
 import 'busy.dart';
 import 'ideas_screen.dart';
+import 'note_screen.dart' show NoteScreen;
 import 'screens.dart';
 import 'store.dart';
 import 'swipe.dart';
@@ -16,6 +18,8 @@ import 'usage_screen.dart';
 import 'brief_screen.dart';
 import 'threads_screen.dart';
 import 'due_screen.dart' show DueScreen;
+import 'reminders_screen.dart';
+import 'windows.dart';
 
 /// Where a notification leads: its task, Notes, the morning brief, Threads, usage, or nowhere (Home).
 void openNotice(NavigatorState nav, Store store, Json data) {
@@ -25,10 +29,16 @@ void openNotice(NavigatorState nav, Store store, Json data) {
     'brief' => data['chat_id'] is String ? BriefScreen(store: store, chatId: data['chat_id'] as String) : ThreadsScreen(store: store),
     'work' || 'threads' => ThreadsScreen(store: store),
     'due' => DueScreen(store: store),
+    'reminders' => RemindersScreen(store: store),
     'usage' => UsageScreen(store: store),
-    'activities' => data['project'] is String ? ActivitiesScreen(store: store, project: data['project'] as String) : null,
+    'batch' => BatchScreen(store: store),
+    'activities' => ActivitiesScreen(store: store, project: data['project'] as String?, show: data['show'] as String? ?? 'open'),
     'activity' => data['activity_id'] is String ? ActivityScreen(store: store, id: data['activity_id'] as String) : null,
-    _ => data['task_id'] is String ? TaskScreen(store: store, taskId: data['task_id'] as String) : null,
+    _ => data['task_id'] is String
+        ? TaskScreen(store: store, taskId: data['task_id'] as String)
+        : data['idea_id'] is String   // a chat that holds a push or deploy for you
+            ? NoteScreen(store: store, ideaId: data['idea_id'] as String)
+            : null,
   };
   if (page != null) nav.push(MaterialPageRoute(builder: (_) => page));
 }
@@ -151,6 +161,53 @@ class _NoticesScreenState extends State<NoticesScreen> {
       );
 }
 
+/// A page that shows a task with its questions: while it's on top, the task's "needs you" popup stays away (2026-12-23:
+/// it covered the question you were answering, and stayed there while you typed).
+mixin ShowsTask<T extends StatefulWidget> on State<T> {
+  Store get store;
+  String? get shownTask;
+  bool _onTop = false;
+  int _view = 0;   // the window it's in
+  late final Store _registered;
+
+  String? _page() => _onTop && windows.inFront(_view) ? shownTask : null;
+
+  @override
+  void initState() {
+    super.initState();
+    _registered = store..taskPages.add(_page);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _view = View.of(context).viewId;
+    _onTop = ModalRoute.isCurrentOf(context) ?? true;   // runs again when another page covers this one, or goes away
+    WidgetsBinding.instance.addPostFrameCallback((_) => _registered.taskPagesChanged.value++);
+  }
+
+  @override
+  void dispose() {
+    _registered.taskPages.remove(_page);
+    super.dispose();
+  }
+}
+
+/// For a conversation's page: it shows the build's questions, but not what Claude asked you to do (that's on the build's
+/// own page), so those must still pop up over it.
+String? askingTask(Store store, String? taskId) => taskId != null && store.pending(taskId).isNotEmpty ? taskId : null;
+
+/// The same for the conversation itself: its card (a push or deploy to tap) is on the page already.
+String? askingChat(Store store, String? chatId) => store.pendingChat(chatId).isNotEmpty ? chatId : null;
+
+/// Open the page a request belongs to: the build's, or the conversation's.
+void openAsker(NavigatorState nav, Store store, Json a) => openNotice(nav, store, {
+      if (a['chat_id'] == null) 'task_id': a['task_id'],
+      'chat_id': ?a['chat_id'],
+      'idea_id': ?a['idea_id'],
+      if (a['activity_id'] != null) ...{'screen': 'activity', 'activity_id': a['activity_id']},
+    });
+
 /// The newest notification, popping up at the top over whatever page is open for a few seconds. Tap to open it,
 /// swipe it up to hide it.
 class NoticePopup extends StatefulWidget {
@@ -172,18 +229,24 @@ class _NoticePopupState extends State<NoticePopup> {
   void initState() {
     super.initState();
     widget.store.popup.addListener(_arrived);
+    widget.store.taskPagesChanged.addListener(_pageOpened);
   }
 
   @override
   void dispose() {
     widget.store.popup.removeListener(_arrived);
+    widget.store.taskPagesChanged.removeListener(_pageOpened);
     _hide?.cancel();
     super.dispose();
   }
 
   void _arrived() {
     final n = widget.store.popup.value;
-    if (n == null) return;
+    if (n == null || !windows.inFront(View.of(context).viewId)) return;   // the window you're in shows it
+    if (_inFront(n)) {   // you're looking at it: a buzz is enough
+      HapticFeedback.heavyImpact();
+      return;
+    }
     setState(() {
       _shown = n;
       _visible = true;
@@ -195,6 +258,32 @@ class _NoticePopupState extends State<NoticePopup> {
     } else {
       _hide = Timer(const Duration(seconds: 7), _close);
     }
+  }
+
+  /// Something that needs you, on the page you're already on.
+  bool _inFront(Json? n) => n?['sound'] == 'loud' && (widget.store.isOnScreen((n?['data'] as Json?)?['task_id']) || widget.store.isOnScreen((n?['data'] as Json?)?['chat_id']));
+
+  void _pageOpened() {
+    if (_visible && _inFront(_shown)) _close();
+  }
+
+  /// In its own window if it has one, else in the main window.
+  void _open(Json data) {
+    final key = switch (data) {
+      {'screen': 'activity', 'activity_id': final String id} => 'activity:$id',
+      {'screen': String _} => null,
+      {'task_id': final String id} => 'task:$id',
+      {'idea_id': final String id} => 'note:$id',
+      _ => null,
+    };
+    if (key != null && windows.isOpen(key)) {
+      windows.open(key);
+      return;
+    }
+    final nav = widget.navigator.currentState;
+    if (nav == null) return;
+    windows.showMain();
+    openNotice(nav, widget.store, data);
   }
 
   void _close() {
@@ -225,8 +314,7 @@ class _NoticePopupState extends State<NoticePopup> {
             onVerticalDragEnd: (d) => (d.primaryVelocity ?? 0) < 0 ? _close() : null,
             onTap: () {
               _close();
-              final nav = widget.navigator.currentState;
-              if (nav != null) openNotice(nav, widget.store, (n['data'] as Json?) ?? const {});
+              _open((n['data'] as Json?) ?? const {});
               widget.store.markNoticesSeen();
             },
             child: Builder(builder: (context) {

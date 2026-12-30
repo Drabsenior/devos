@@ -24,7 +24,7 @@ const MIN = 60_000;
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const note = (id: string) => db.prepare('select * from ideas where id = ?').get(id) as Note | undefined;
 /** Notes that can still be planned or merged: not started, not finished, not merged already. */
-const openNotes = () => db.prepare("select * from ideas where status = 'idea' and merged_into is null order by project, created_at").all() as Note[];
+const openNotes = () => db.prepare("select * from ideas where status = 'idea' and merged_into is null and coalesce(kind, '') != 'reminder' order by project, created_at").all() as Note[];
 const mergeable = (n: Note | undefined): n is Note => !!n && n.status === 'idea' && !n.merged_into;
 
 async function ask(model: 'haiku' | 'sonnet', system: string, prompt: string, schema: object): Promise<{ out: any; cost: number }> {

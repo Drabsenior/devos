@@ -1,7 +1,7 @@
 # ADR 0018: Claude on the phone has the access Claude Code has at the Mac
 
 ## Status
-Proposed (2026-12-23). Replaces the "Look in the code" fence (milestone 10) and the rules on secrets and pushing of milestone 12. Follows ADR 0015 (work as at the Mac).
+Proposed (2026-12-23). Replaces the "Look in the code" fence (milestone 10) and the rules on secrets and pushing of milestone 12. Follows ADR 0015 (work as at the Mac). Point 3 is replaced for chats by ADR 0019: a card with a button, not a typed yes.
 
 ## Context
 Working on a frontend from the phone, the developer was told Claude couldn't see their other projects: "I want access to everything." A first version opened every project for reading but kept secrets and some folders closed. The answer to that: "give it all access the mac claude have."
@@ -22,7 +22,7 @@ What still differed from the Mac:
 ## Alternatives considered
 - **Keep secrets closed to chats:** rejected by the developer, and at the Mac they aren't.
 - **Push without asking:** rejected. Asking before each push and deploy is the developer's own choice of 2026-12-22.
-- **Approval cards in chats, as builds have:** better than a yes in the next message, but a bigger change. Revisit if saying yes gets in the way.
+- **Approval cards in chats, as builds have:** better than a yes in the next message, but a bigger change. Revisit if saying yes gets in the way. (It did, the same day: ADR 0019.)
 - **Full access for assessments too:** rejected, see 7.
 
 ## Consequences

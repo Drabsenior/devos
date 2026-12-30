@@ -4,12 +4,14 @@
 // small Haiku pass here. A date found this way is unconfirmed: the phone asks "Right? / No deadline / Change date"
 // (the developer would rather be asked than have it assumed). Their own date, or "no deadline", stands. CRM deadlines
 // come from the CRM and are changed there. A push the morning before and the morning of; the brief lists what's late.
+// Nothing is listed or pushed before DevOS looked whether it's already done (asked 2026-12-27, checks.ts, checker.ts).
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { CLAUDE_BIN, PROJECTS_DIR, agentEnv } from './config.ts';
 import { db, now } from './db.ts';
 import { emit } from './events.ts';
 import { notify } from './push.ts';
 import { GENERAL, dueDate, outOfQuiet, getIdea } from './ideas.ts';
+import { held, keyOf, settle, standing, type Standing } from './checks.ts';
 
 db.exec('create table if not exists due_pushes (key text primary key, at text not null)');
 
@@ -22,38 +24,40 @@ const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…`
 export const withDay = (iso: string) => { const d = new Date(Date.parse(iso)); return `${d.toLocaleDateString('en-GB', { weekday: 'short' })} ${d.toLocaleDateString('en-CA')}`; };
 const hasTable = (t: string) => !!db.prepare("select 1 from sqlite_master where type = 'table' and name = ?").get(t);
 
-export type DueItem = { source: 'thread' | 'note' | 'activity'; id: string; project: string; title: string; what: string; due: string; days: number;
-  sure: boolean; by: 'you' | 'found' | 'crm' };
+export type DueItem = { kind?: 'reminder'; source: 'thread' | 'note' | 'activity'; id: string; project: string; title: string; what: string; due: string; days: number;
+  sure: boolean; by: 'you' | 'found' | 'crm'; check: Standing | null; held: boolean };
 
 /** Everything not done that has a date, soonest (or latest) first. */
 export function dueItems(nowMs = Date.now()): DueItem[] {
   const out: DueItem[] = [];
+  const look = (source: DueItem['source'], r: any) => ({ check: standing(source, r), held: held(source, r) });
   const mine = (r: any, source: 'thread' | 'note') => out.push({ source, id: r.id, project: r.project, title: r.title, what: r.due_text ?? '', due: r.due_at,
-    days: daysTo(r.due_at, nowMs), sure: r.due_by === 'you' || r.due_ok === 'yes', by: r.due_by === 'you' ? 'you' : 'found' });
+    days: daysTo(r.due_at, nowMs), ...(r.kind === 'reminder' ? { kind: 'reminder' as const } : {}), sure: r.due_by === 'you' || r.due_ok === 'yes', by: r.due_by === 'you' ? 'you' : 'found', ...look(source, r) });
   if (hasTable('threads')) for (const r of db.prepare("select * from threads where status in ('open', 'later') and due_at is not null").all()) mine(r, 'thread');
   for (const r of db.prepare("select * from ideas where status in ('idea', 'building', 'built') and merged_into is null and due_at is not null").all()) mine(r, 'note');
   if (hasTable('activities'))
-    for (const a of db.prepare("select id, project, title, deadline from activities where status != 'done' and coalesce(deadline, '') != ''").all() as any[]) {
+    for (const a of db.prepare("select * from activities where status != 'done' and coalesce(deadline, '') != ''").all() as any[]) {
       const ms = Date.parse(a.deadline); if (!Number.isFinite(ms)) continue;
       const due = /^\d{4}-\d{2}-\d{2}$/.test(a.deadline) ? a.deadline : localDay(ms);
-      out.push({ source: 'activity', id: a.id, project: a.project, title: a.title, what: '', due, days: daysTo(due, nowMs), sure: true, by: 'crm' });
+      out.push({ source: 'activity', id: a.id, project: a.project, title: a.title, what: '', due, days: daysTo(due, nowMs), sure: true, by: 'crm', ...look('activity', a) });
     }
   return out.sort((x, y) => x.due.localeCompare(y.due) || x.source.localeCompare(y.source));
 }
 
+/** items: still to do. review: built, waiting for them to merge. checking: not listed yet, DevOS is looking first (an hour at most). */
 export function dueView(nowMs = Date.now()) {
-  const items = dueItems(nowMs);
-  return { items, today: localDay(nowMs), counts: { late: items.filter(i => i.days < 0).length, today: items.filter(i => i.days === 0).length,
+  const all = dueItems(nowMs), shown = all.filter(i => !i.held), items = shown.filter(i => i.check?.state !== 'review');
+  return { items, review: shown.filter(i => i.check?.state === 'review'), checking: all.length - shown.length, today: localDay(nowMs), counts: { late: items.filter(i => i.days < 0).length, today: items.filter(i => i.days === 0).length,
     week: items.filter(i => i.days > 0 && i.days <= 7).length, unsure: items.filter(i => !i.sure).length } };
 }
 
 /** For the morning brief: what's late or due within a week (the CRM's late ones as a count: they have their own page). */
 export function dueLines(nowMs = Date.now()) {
-  const items = dueItems(nowMs).filter(i => i.days <= 7);
+  const items = dueItems(nowMs).filter(i => i.days <= 7 && !i.held);
   const crmLate = items.filter(i => i.source === 'activity' && i.days < 0).length;
   const when = (d: number) => (d < 0 ? `${-d} day${d === -1 ? '' : 's'} late` : d === 0 ? 'due today' : d === 1 ? 'due tomorrow' : `due in ${d} days`);
   return [
-    ...items.filter(i => !(i.source === 'activity' && i.days < 0)).map(i => `- ${when(i.days)} · ${i.source} [${i.id}] ${i.project === GENERAL ? 'personal/other' : i.project} · ${i.what || i.title}${i.what ? ` (${i.title})` : ''} (${i.due}${i.sure ? '' : ', date found in their words, not confirmed'})`),
+    ...items.filter(i => !(i.source === 'activity' && i.days < 0)).map(i => `- ${when(i.days)} · ${i.source} [${i.id}] ${i.project === GENERAL ? 'personal/other' : i.project} · ${i.what || i.title}${i.what ? ` (${i.title})` : ''} (${i.due}${i.sure ? '' : ', date found in their words, not confirmed'})${i.check?.line ? ` [DevOS checked the code: ${i.check.line}]` : ''}`),
     ...(crmLate ? [`- CRM activities past their deadline: ${crmLate} (they have their own page)`] : []),
   ];
 }
@@ -127,14 +131,16 @@ export async function fillDues(batches = 2) {
 
 // ---- Pushes: the morning before, and the morning of ----
 
-/** Once per item and day: "Due today" / "Due tomorrow", together in one push, outside quiet hours. */
+/** Once per item and day: "Due today" / "Due tomorrow", together in one push, outside quiet hours. What isn't checked yet
+ *  is looked at first; what turns out done has left the list by then. */
 export async function dueTick(nowMs = Date.now()) {
   if (outOfQuiet(nowMs) !== nowMs) return 0;
   const key = (i: DueItem) => `${i.source}:${i.id}:${i.due}:${i.days === 0 ? 'today' : 'tomorrow'}`;
-  const fresh = dueItems(nowMs).filter(i => (i.days === 0 || i.days === 1) && !db.prepare('select 1 from due_pushes where key = ?').get(key(i)));
-  if (!fresh.length) return 0;
+  const pick = () => dueItems(nowMs).filter(i => (i.days === 0 || i.days === 1) && !db.prepare('select 1 from due_pushes where key = ?').get(key(i)));
+  await settle(pick().map(i => keyOf(i.source, i.id)), 5 * 60_000);
+  const fresh = pick(); if (!fresh.length) return 0;
   for (const i of fresh) db.prepare('insert or ignore into due_pushes (key, at) values (?, ?)').run(key(i), now());
-  const line = (i: DueItem) => `${i.project === GENERAL ? '' : `${i.project}: `}${i.what || i.title}${i.sure ? '' : ' (date not confirmed)'}`;
+  const line = (i: DueItem) => `${i.project === GENERAL ? '' : `${i.project}: `}${i.what || i.title}${i.sure ? '' : ' (date not confirmed)'}${i.check?.state === 'review' ? ' (built, waiting for your review)' : i.check?.state === 'step' ? ` (code done; left: ${i.check.step})` : i.check?.state === 'partly' ? ` (left: ${i.check.left})` : ''}`;
   const today = fresh.filter(i => i.days === 0), tomorrow = fresh.filter(i => i.days === 1);
   const title = today.length ? `Due today${tomorrow.length ? ' and tomorrow' : ''}` : 'Due tomorrow';
   const body = [today.length ? `Today: ${today.map(line).join('; ')}` : '', tomorrow.length ? `Tomorrow: ${tomorrow.map(line).join('; ')}` : ''].filter(Boolean).join(' · ');

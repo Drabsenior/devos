@@ -40,10 +40,10 @@ export function sessionBuild(kind: string, id: string, text: string): { how: 'st
   text = text.trim(); if (!text) throw new Error('say what to build');
   const o = owner(kind, id);
   const t = o.taskId ? getTask(o.taskId) : undefined;
-  if (!t || ['merged', 'discarded'].includes(t.status)) {
-    if (o.kind === 'activity') startBuild(id, false, text); else ideaToTask(id, false, false, 'leftover', text);
-    return { how: 'started' };
-  }
+  const fresh = () => { if (o.kind === 'activity') startBuild(id, false, text); else ideaToTask(id, false, false, 'leftover', text); return { how: 'started' as const }; };
+  if (!t || t.status === 'discarded') return fresh();
+  // Merged: the same build goes on, in a fresh copy of the merged code (2026-12-23: "it's still not fixed" after a merge).
+  if (t.status === 'merged') { try { followUp(t.id, o.chatId, text); return { how: 'sent' }; } catch { return fresh(); } }
   if (WORKING.includes(t.status)) {
     const queued = [t.next_message, text].filter(Boolean).join('\n\n');
     db.prepare('update tasks set next_message = ? where id = ?').run(queued, t.id);

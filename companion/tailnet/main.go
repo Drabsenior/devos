@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -126,6 +127,7 @@ func main() {
 			return
 		}
 		var last event
+		lastPeers := ""
 		for {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			st, err := lc.Status(ctx)
@@ -151,6 +153,26 @@ func main() {
 				if e != last {
 					emit(e)
 					last = e
+				}
+				// The other devices it sees, logged when that changes (2026-12-23: the phone was stuck on
+				// "Connecting" and there was no way to tell from the Mac whether the tailnet saw it at all).
+				var ps []string
+				for _, p := range st.Peer {
+					how := "offline"
+					if p.Online {
+						how = "online"
+					}
+					if p.CurAddr != "" {
+						how += ", direct"
+					} else if p.Active && p.Relay != "" {
+						how += ", through relay " + p.Relay
+					}
+					ps = append(ps, fmt.Sprintf("%s (%s): %s", p.HostName, p.OS, how))
+				}
+				sort.Strings(ps)
+				if j := strings.Join(ps, "; "); j != lastPeers {
+					emit(event{Kind: "log", Msg: "devices: " + j})
+					lastPeers = j
 				}
 			}
 			time.Sleep(2 * time.Second)

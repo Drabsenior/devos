@@ -1,0 +1,291 @@
+// The desktop app on the Mac: the same screens as the phone, laid out for a big window, like an editor. An icon bar
+// on the far left; first the workspace (projects, the chat, side panels, a terminal: workspace.dart), then lists with
+// what you open in them beside the list, and an Overview in columns. What only the phone needs (the Mac's power and
+// internet, Run on phone, Preview in the phone's browser, offline voice notes, pairing) isn't here.
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import 'activities_screen.dart';
+import 'autorun_screen.dart';
+import 'compose.dart';
+import 'checked.dart' show ChecksScreen;
+import 'due_screen.dart' show DueScreen;
+import 'reminders_screen.dart';
+import 'home.dart';
+import 'ideas_screen.dart';
+import 'jobs_screen.dart';
+import 'notices.dart';
+import 'prompts_screen.dart';
+import 'run_status.dart' show modelLabel, showClaudePicker;
+import 'store.dart';
+import 'threads_screen.dart';
+import 'usage_screen.dart';
+import 'workspace.dart';
+
+class _Section {
+  const _Section(this.icon, this.label, this.page, {this.split = true, this.empty = '', this.more = false});
+  final IconData icon;
+  final String label;
+  final Widget Function(Store) page;
+  /// A list, with what you open in it shown beside it.
+  final bool split;
+  /// What the empty side says before you pick something.
+  final String empty;
+  /// Below the line: settings-like pages.
+  final bool more;
+}
+
+final _sections = <_Section>[
+  _Section(Icons.code, 'Workspace', (s) => Workspace(store: s), split: false),
+  _Section(Icons.dashboard_outlined, 'Overview', (s) => HomeScreen(store: s), split: false),
+  // Builds and investigations, working and finished (asked 2026-12-24: "I'm not seeing active jobs going on").
+  _Section(Icons.work_outline, 'Jobs', (s) => JobsScreen(store: s), empty: 'Pick a job to see it'),
+  _Section(Icons.account_tree_outlined, 'Threads', (s) => ThreadsScreen(store: s), empty: 'Pick a thread to see where it stands'),
+  _Section(Icons.notes, 'Notes', (s) => NotesScreen(store: s), empty: 'Pick a note'),
+  _Section(Icons.checklist, 'Reminders', (s) => RemindersScreen(store: s), split: false),
+  _Section(Icons.alarm, 'Due', (s) => DueScreen(store: s), empty: 'Pick something due'),
+  _Section(Icons.verified_outlined, 'Checked', (s) => ChecksScreen(store: s), empty: 'Pick an item'),
+  _Section(Icons.inbox_outlined, 'Activities', (s) => ActivitiesScreen(store: s), empty: 'Pick an activity'),
+  _Section(Icons.history, 'Claude sessions', (s) => PromptsScreen(store: s), empty: 'Pick a session or a project'),
+  _Section(Icons.notifications_none, 'Notifications', (s) => NoticesScreen(store: s), empty: 'Pick a notification'),
+  _Section(Icons.folder_outlined, 'Projects', (s) => ProjectsListScreen(store: s), empty: 'Pick a project', more: true),
+  _Section(Icons.speed, 'Claude usage', (s) => UsageScreen(store: s), split: false, more: true),
+  _Section(Icons.schedule, 'Automatic runs', (s) => AutoRunScreen(store: s), split: false, more: true),
+];
+
+class DesktopShell extends StatefulWidget {
+  const DesktopShell({super.key, required this.store});
+  final Store store;
+
+  @override
+  State<DesktopShell> createState() => _DesktopShellState();
+}
+
+class _DesktopShellState extends State<DesktopShell> {
+  int _at = 0;
+  // A section is built the first time you open it (the notifications page marks them seen when it opens), then kept
+  // with its place, like tabs.
+  final _opened = <int>{0};
+  final _navs = List.generate(_sections.length, (_) => GlobalKey<NavigatorState>());
+  final _splits = List.generate(_sections.length, (_) => GlobalKey<_SplitPaneState>());
+  final _workspace = GlobalKey<WorkspaceState>();
+
+  void _go(int i) {
+    if (i == _at) {
+      // Again: back to the section's start.
+      _navs[i].currentState?.popUntil((r) => r.isFirst);
+      _splits[i].currentState?.clear();
+      return;
+    }
+    setState(() {
+      _at = i;
+      _opened.add(i);
+    });
+  }
+
+  void _inWorkspace(void Function(WorkspaceState) f) {
+    if (_at != 0) _go(0);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final w = _workspace.currentState;
+      if (w != null) f(w);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final store = widget.store;
+    return CallbackShortcuts(
+      bindings: {
+        for (var i = 0; i < 9 && i < _sections.length; i++)
+          SingleActivator(LogicalKeyboardKey(LogicalKeyboardKey.digit1.keyId + i), meta: true): () => _go(i),
+        const SingleActivator(LogicalKeyboardKey.keyN, meta: true): () => showCompose(context, store),
+        const SingleActivator(LogicalKeyboardKey.keyL, meta: true): () => _inWorkspace((w) => w.newChat()),
+        const SingleActivator(LogicalKeyboardKey.backquote, control: true): () => _inWorkspace((w) => w.toggleTerminal()),
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
+          body: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            ListenableBuilder(listenable: store, builder: (context, _) => _Rail(store: store, at: _at, onPick: _go)),
+            const VerticalDivider(width: 1),
+            Expanded(
+              child: IndexedStack(
+                index: _at,
+                children: [
+                  for (final (i, s) in _sections.indexed)
+                    !_opened.contains(i)
+                        ? const SizedBox.shrink()
+                        : i == 0
+                            ? Workspace(key: _workspace, store: store)
+                            : s.split
+                                ? SplitPane(key: _splits[i], list: s.page(store), empty: s.empty, listKey: _navs[i])
+                                : Navigator(key: _navs[i], onGenerateRoute: (_) => MaterialPageRoute(builder: (_) => s.page(store))),
+                ],
+              ),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+/// The far-left bar, as in an editor: the workspace, your other pages, and a few settings.
+class _Rail extends StatelessWidget {
+  const _Rail({required this.store, required this.at, required this.onPick});
+  final Store store;
+  final int at;
+  final void Function(int) onPick;
+
+  int _badge(String label) => switch (label) {
+        'Overview' => store.pending().length + store.openNeeds.length,
+        'Notifications' => store.unseenNotices,
+        'Jobs' => jobsWorking(store),
+        // Investigated and waiting for your word, and builds to review.
+        'Activities' => store.activities.values.where((a) => waitsForWord(a) || a['status'] == 'built').length,
+        _ => 0,
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    Widget item(IconData icon, String tip, bool on, VoidCallback onTap, {int badge = 0}) => Tooltip(
+          message: tip,
+          waitDuration: const Duration(milliseconds: 300),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            child: Material(
+              color: on ? theme.colorScheme.secondaryContainer : Colors.transparent,
+              borderRadius: BorderRadius.circular(10),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: onTap,
+                child: SizedBox(
+                  width: 44,
+                  height: 40,
+                  child: Center(
+                    child: Badge(
+                      isLabelVisible: badge > 0,
+                      label: Text('$badge'),
+                      child: Icon(icon, size: 22, color: on ? theme.colorScheme.onSecondaryContainer : theme.colorScheme.onSurfaceVariant),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+    Widget section(int i) {
+      final s = _sections[i];
+      return item(s.icon, i < 9 ? '${s.label}   ⌘${i + 1}' : s.label, i == at, () => onPick(i), badge: _badge(s.label));
+    }
+
+    final claude = store.claude;
+    return ColoredBox(
+      color: theme.colorScheme.surfaceContainerLow,
+      child: SizedBox(
+        width: 61,
+        child: Column(children: [
+          const SizedBox(height: 10),
+          item(Icons.add, 'New note or task   ⌘N', false, () => showCompose(context, store)),
+          const Padding(padding: EdgeInsets.symmetric(horizontal: 14, vertical: 6), child: Divider(height: 1)),
+          for (var i = 0; i < _sections.length; i++)
+            if (!_sections[i].more) section(i),
+          const Spacer(),
+          for (var i = 0; i < _sections.length; i++)
+            if (_sections[i].more) section(i),
+          item(
+            Icons.tune,
+            claude == null ? 'Claude for builds' : 'Claude for builds: ${modelLabel(claude['model'] as String?)}${claude['effort'] != null ? ' · ${claude['effort']}' : ''}',
+            false,
+            () => showClaudePicker(context, store),
+          ),
+          // Only when the companion isn't answering: on the Mac itself there's nothing else to know about the connection.
+          if (!store.live)
+            Tooltip(
+              message: store.lostSince != null ? "DevOS's companion isn't answering" : 'Connecting…',
+              child: Padding(
+                padding: const EdgeInsets.all(10),
+                child: Icon(Icons.circle, size: 10, color: store.lostSince != null ? Colors.red : Colors.amber),
+              ),
+            ),
+          const SizedBox(height: 10),
+        ]),
+      ),
+    );
+  }
+}
+
+/// A list on the left; what you open from it on the right. Any page the list opens goes to the right side, which
+/// keeps its own Back (a task opened from a project, then its changes); dialogs and sheets stay where they are.
+class SplitPane extends StatefulWidget {
+  const SplitPane({super.key, required this.list, required this.empty, required this.listKey});
+  final Widget list;
+  final String empty;
+  final GlobalKey<NavigatorState> listKey;
+
+  @override
+  State<SplitPane> createState() => _SplitPaneState();
+}
+
+class _SplitPaneState extends State<SplitPane> {
+  final _detail = GlobalKey<NavigatorState>();
+
+  void clear() => _detail.currentState?.popUntil((r) => r.isFirst);
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(builder: (context, box) {
+        final listWidth = box.maxWidth >= 1100 ? 420.0 : 360.0;
+        return Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          SizedBox(
+            width: listWidth,
+            child: _ListNavigator(
+              key: widget.listKey,
+              detail: _detail,
+              onGenerateRoute: (_) => MaterialPageRoute(builder: (_) => widget.list),
+            ),
+          ),
+          const VerticalDivider(width: 1),
+          Expanded(
+            child: Navigator(
+              key: _detail,
+              onGenerateRoute: (_) => PageRouteBuilder(pageBuilder: (context, _, _) => _Empty(text: widget.empty)),
+            ),
+          ),
+        ]);
+      });
+}
+
+class _Empty extends StatelessWidget {
+  const _Empty({required this.text});
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        body: Center(
+          child: Text(text, style: Theme.of(context).textTheme.titleMedium?.copyWith(color: Theme.of(context).colorScheme.outline)),
+        ),
+      );
+}
+
+/// The list's own Navigator: a page it opens goes to the pane beside it instead (replacing what was there);
+/// sheets and dialogs open over the list as before.
+class _ListNavigator extends Navigator {
+  const _ListNavigator({super.key, required this.detail, super.onGenerateRoute});
+  final GlobalKey<NavigatorState> detail;
+
+  @override
+  NavigatorState createState() => _ListNavigatorState();
+}
+
+class _ListNavigatorState extends NavigatorState {
+  @override
+  Future<T?> push<T extends Object?>(Route<T> route) {
+    final d = (widget as _ListNavigator).detail.currentState;
+    if (route is PageRoute && d != null) {
+      d.popUntil((r) => r.isFirst);
+      return d.push(route);
+    }
+    return super.push(route);
+  }
+}

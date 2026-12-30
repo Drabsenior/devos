@@ -54,6 +54,15 @@ export async function findRepos(fresh = false): Promise<{ path: string; name: st
 }
 
 /** Link (or with null, unlink) a project to a folder on the Mac: a git repository inside the home folder. */
+/** A folder under ~/Desktop, ~/Documents or ~/Downloads: macOS asks on the Mac's screen before anyone reads there,
+ *  so DevOS doesn't (no git, no shell). Returns the guarded folder's name, or null. */
+export function guardedTop(dir: string): string | null {
+  const home = homedir();
+  if (!dir.startsWith(home + sep)) return null;
+  const top = dir.slice(home.length + 1).split(sep)[0];
+  return PROTECTED.test(top) ? top : null;
+}
+
 export function linkFolder(project: string, path: string | null, work = false) {
   if (!db.prepare('select 1 from projects where name = ?').get(project)) {
     db.prepare("insert into projects (name, description, updated_at, kind) values (?, '', ?, 'ideas')").run(project, now());
@@ -67,7 +76,9 @@ export function linkFolder(project: string, path: string | null, work = false) {
   const parts = real.slice(HOME.length + 1).split(sep);
   if (parts.some(part => OFF.test(part))) throw new Error('that folder can\'t be linked');
   if (PROTECTED.test(parts[0])) throw new Error(`macOS guards ~/${parts[0]}: DevOS doesn't read there. Move the project out of it to link it.`);
-  if (!statSync(real).isDirectory() || !existsSync(join(real, '.git'))) throw new Error('pick a project folder (a git repository)');
+  if (!statSync(real).isDirectory()) throw new Error('pick a project folder');
+  // Without git a folder can still be read (2026-12-23: two of the developer's apps have none); a task needs its own branch.
+  if (work && !existsSync(join(real, '.git'))) throw new Error(`${short(real)} isn't a git repository: Claude can read it, but tasks need git, for a branch of their own`);
   if (work && existsSync(join(PROJECTS_DIR, project, '.git'))) throw new Error(`${project} already has a sandbox copy that tasks work in`);
   db.prepare('update projects set folder = ?, works = ?, updated_at = ? where name = ?').run(real, work ? 1 : 0, now(), project);
   emit(null, 'projects', {});
@@ -79,6 +90,12 @@ export function linkedFolder(project: string): string | null {
   const r = db.prepare('select folder from projects where name = ?').get(project) as { folder: string | null } | undefined;
   if (!r?.folder) return null;
   try { return realpathSync(r.folder); } catch { return null; }
+}
+/** Every other project's linked folder: what a code chat may read besides its own project. */
+export function otherFolders(except: string | null): { name: string; folder: string }[] {
+  return (db.prepare('select name from projects where folder is not null order by name').all() as { name: string }[])
+    .filter(p => p.name !== except).map(p => ({ name: p.name, folder: linkedFolder(p.name) }))
+    .filter((p): p is { name: string; folder: string } => !!p.folder);
 }
 export const linkedShort = (project: string) => { const f = linkedFolder(project); return f ? short(f) : null; };
 
@@ -122,6 +139,14 @@ export function setEnvAll(on: boolean) {
 }
 
 export const worksHere = (project: string) => !!(db.prepare('select works from projects where name = ?').get(project) as { works: number } | undefined)?.works;
+
+/** Why tasks can't work in a project's linked folder, and what fixes it. The switch alone can't without git. */
+export function whyNoTasks(project: string): string {
+  const folder = linkedFolder(project);
+  return folder && !existsSync(join(folder, '.git'))
+    ? `Tasks can't work in ${project}: its folder isn't a git repository, and each task needs a branch of its own. Ask Claude in this project's chat to set up git, then turn on "Tasks can work here" on its page.`
+    : `Tasks can't work in ${project} yet: turn on "Tasks can work here" on its page.`;
+}
 
 /** Projects whose real folder tasks may work in (linked, "Tasks can work here" on, folder still there). */
 export function workingProjects(): string[] {

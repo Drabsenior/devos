@@ -2,8 +2,10 @@
 // (`merge-tree` + `commit-tree`), so no checkout is touched while it is made. The user's checkout of the base branch
 // then only moves by a fast-forward, which git refuses if it would overwrite uncommitted changes.
 import { execFileSync } from 'node:child_process';
-import { repoDir } from './folders.ts';
-import { getTask, updateTask, type Task } from './db.ts';
+import { readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { repoDir, SECRET, guardedTop } from './folders.ts';
+import { db, getTask, updateTask, type Task } from './db.ts';
 import { emit } from './events.ts';
 
 type Run = { ok: boolean; out: string; err: string; code: number };
@@ -19,6 +21,55 @@ function git(cwd: string, args: string[], extraEnv: Record<string, string> = {})
   const r = run(cwd, args, extraEnv);
   if (!r.ok) throw new Error(`git ${args[0]}: ${r.err.slice(0, 400)}`);
   return r.out;
+}
+
+/** What's uncommitted in a project's own folder (where a session in your folder works, on no branch of its own):
+ *  files changed since the last commit with their diffs, new files with their lines, and commits not pushed yet.
+ *  Secret files (.env, keys) are listed without their contents. Read-only. */
+export function folderChanges(dir: string) {
+  const top = guardedTop(dir);
+  if (top) throw new Error(`This project is in ~/${top}, which macOS guards: DevOS doesn't read there.`);
+  if (!run(dir, ['rev-parse', '--is-inside-work-tree']).ok) throw new Error('not a git repository');
+  const head = run(dir, ['rev-parse', '--verify', '-q', 'HEAD']).ok;
+  const branch = head ? run(dir, ['rev-parse', '--abbrev-ref', 'HEAD']).out.trim() || null : null;   // none before the first commit
+  const up = run(dir, ['rev-list', '--count', '@{u}..HEAD']);
+  const statuses = new Map<string, string>(), stats = new Map<string, [number | null, number | null]>(), patches = new Map<string, string>();
+  if (head) {
+    for (const l of git(dir, ['diff', 'HEAD', '--name-status', '-M']).split('\n').filter(Boolean)) {
+      const [s, ...paths] = l.split('\t'); statuses.set(paths[paths.length - 1], s[0]);
+    }
+    for (const l of git(dir, ['diff', 'HEAD', '--numstat', '-M']).split('\n').filter(Boolean)) {
+      const [a, d, ...rest] = l.split('\t'); const p = rest.join('\t').replace(/^.*\{(.*) => (.*)\}.*$/, (_m, _a, b) => b).replace(/^.* => /, '');
+      stats.set(p, [a === '-' ? null : Number(a), d === '-' ? null : Number(d)]);
+    }
+    for (const chunk of git(dir, ['diff', 'HEAD', '--no-color', '--no-ext-diff', '-M']).split(/^(?=diff --git )/m).filter(Boolean)) {
+      const m = chunk.match(/^\+\+\+ b\/(.*)$/m) ?? chunk.match(/^diff --git a\/.* b\/(.*)$/m);
+      if (m) patches.set(m[1], chunk);
+    }
+  }
+  const fresh = git(dir, ['ls-files', '--others', '--exclude-standard']).split('\n').filter(Boolean).slice(0, 200);
+  let total = 0;
+  const cut = (lines: string[]) => {
+    const room = Math.max(0, Math.min(MAX_FILE_LINES, MAX_TOTAL_LINES - total));
+    const over = Math.max(0, lines.length - room); const body = lines.slice(0, room); total += body.length;
+    return { patch: body.join('\n'), truncated_lines: over };
+  };
+  const files: (FileChange & { secret?: boolean })[] = [];
+  for (const [path, status] of statuses) {
+    const [additions, deletions] = stats.get(path) ?? [null, null];
+    if (SECRET.test(path)) { files.push({ path, status, additions, deletions, patch: '', truncated_lines: 0, secret: true }); continue; }
+    const lines = (patches.get(path) ?? '').split('\n'); const at = lines.findIndex(l => l.startsWith('@@'));
+    files.push({ path, status, additions, deletions, ...cut(at < 0 ? [] : lines.slice(at)) });
+  }
+  for (const path of fresh) {
+    if (SECRET.test(path)) { files.push({ path, status: 'A', additions: null, deletions: 0, patch: '', truncated_lines: 0, secret: true }); continue; }
+    let text = '';
+    try { if (statSync(join(dir, path)).size <= 512 << 10) text = readFileSync(join(dir, path), 'utf8'); } catch { /* gone, or unreadable */ }
+    if (text.includes('\0')) text = '';   // binary
+    const lines = text ? text.replace(/\n$/, '').split('\n') : [];
+    files.push({ path, status: 'A', additions: text ? lines.length : null, deletions: 0, ...cut(lines.length ? [`@@ -0,0 +1,${lines.length} @@`, ...lines.map(l => '+' + l)] : []) });
+  }
+  return { folder: dir, branch, unpushed: up.ok ? Number(up.out.trim()) : null, files };
 }
 
 export const repoOf = (t: Task) => { const r = repoDir(t.project); if (!r) throw new Error(`${t.project} has no folder tasks work in any more`); return r; };
@@ -143,6 +194,31 @@ export const discard = (id: string) => serial(() => {
   emit(t.id, 'task', done);
   return done;
 });
+
+/** Builds merged outside DevOS (by hand at the Mac): every commit they made is in the base branch now. They are marked
+ *  merged, so their note reads built instead of "Building" for days (2026-12-23: one did, for five). A build that made
+ *  no commits isn't touched. Its copy and branch stay where they are; nothing is deleted. */
+export function reconcileMerged(): string[] {
+  const found: string[] = [];
+  const rows = db.prepare("select * from tasks where status in ('done', 'failed', 'interrupted') and branch is not null and base_commit is not null").all() as Task[];
+  for (const t of rows) {
+    let repo: string | null = null;
+    try { repo = repoOf(t); } catch {
+      if (t.worktree) { const r = run(t.worktree, ['rev-parse', '--path-format=absolute', '--git-common-dir']); if (r.ok) repo = r.out.trim().replace(/\/\.git$/, ''); }
+    }
+    if (!repo) continue;
+    const base = t.base_branch ?? currentBranch(repo).branch;
+    if (!base) continue;
+    const made = run(repo, ['rev-list', '--count', `${t.base_commit}..${t.branch}`]);
+    const left = run(repo, ['rev-list', '--count', `${base}..${t.branch}`]);
+    if (!made.ok || !left.ok || Number(made.out) === 0 || Number(left.out) !== 0) continue;
+    const tip = run(repo, ['rev-parse', t.branch!]).out.trim();
+    emit(t.id, 'merged', { base, commit: tip, kind: 'by hand', files: 0 });
+    emit(t.id, 'task', updateTask(t.id, { status: 'merged', merged_commit: tip }));
+    found.push(t.id);
+  }
+  return found;
+}
 
 /** Remove the task's worktree and branch (its work is either merged or deliberately thrown away). */
 function cleanup(t: Task) {

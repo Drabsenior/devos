@@ -15,6 +15,7 @@ import { randomBytes } from 'node:crypto';
 import { CLAUDE_BIN, DATA, PROJECTS_DIR, agentEnv } from './config.ts';
 import { claudeChoice, learnModel, modelLabel, AUTO } from './claude.ts';
 import { chatPick, deployPick } from './auto.ts';
+import { replyRule, readStyle, STYLES } from './reply.ts';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, resolve, relative } from 'node:path';
@@ -72,20 +73,6 @@ function setSetting(k: string, v: string | null) {
   else db.prepare('insert into settings (key, value) values (?, ?) on conflict(key) do update set value = excluded.value').run(k, v);
 }
 
-/** Ready-made answer styles; any mix, plus their own words. */
-export const STYLES: Record<string, string> = {
-  'Short': 'Keep it short: the answer first, then only what they need.',
-  'Plain language': 'Explain in plain, everyday words; avoid jargon, or explain a term in a few words when it is needed.',
-  'Step by step': 'Lay out reasoning or instructions as numbered steps.',
-  'With examples': 'Give a concrete example for each main point.',
-  'Technical': 'Go into technical detail: names, APIs, trade-offs and edge cases.',
-  'Challenge me': 'Push back on weak ideas and point out risks they may be missing.',
-};
-type Style = { presets: string[]; text: string };
-function readStyle(key: string): Style | null {
-  const v = getSetting(key); if (!v) return null;
-  try { const j = JSON.parse(v); return { presets: (j.presets ?? []).filter((p: string) => p in STYLES), text: String(j.text ?? '') }; } catch { return null; }
-}
 export type Engine = 'claude' | 'gemini';
 /** Whether Gemini may use Google Search now (off for a day after a quota refusal). */
 const geminiSearch = () => (getSetting('gemini_search_off_until') ?? '') < new Date().toISOString();
@@ -108,13 +95,6 @@ export function setChatPrefs(b: { engine?: string; scope?: string; project?: str
     setSetting(key, presets.length || text ? JSON.stringify({ presets, text }) : null);
   }
   return chatPrefs(b.project ?? null);
-}
-
-/** The style for a chat: everywhere, then the project's on top. */
-function styleFor(project: string | null): string {
-  const parts = [readStyle('chat_style'), project && project !== GENERAL ? readStyle(`chat_style:${project}`) : null]
-    .flatMap(s => s ? [...s.presets.map(p => STYLES[p]), ...(s.text ? [s.text] : [])] : []);
-  return parts.length ? `\nHow they want answers (follow this):\n${parts.map(p => `- ${p}`).join('\n')}` : '';
 }
 
 /** What they've been doing lately, so a question like "the thing I noted this morning" makes sense. */
@@ -149,11 +129,12 @@ They talk to you from their phone, often by voice, so a message may ramble, repe
 ("future" for "feature"): work out what they mean and answer that.
 ${gitNote(!(web && engine() === 'gemini'))}
 
-How to answer:
-- Start with the answer itself, in one bold line. No preamble. Don't describe yourself, how you read their message or
-  what you can't do, unless it changes the answer.
-- Use Markdown so it's easy to scan on a phone: short paragraphs, "- " bullets, numbered steps, **bold** for the key
-  words, \`code\` for names and commands, "### " headings only in longer answers, fenced code blocks for code.
+${replyRule(project)}
+
+In this chat:
+- The first sentence, the answer, is in bold. Don't describe yourself, how you read their message or what you can't do,
+  unless it changes the answer. Answer only their latest message, not again what was answered before.
+- Markdown shows: "- " bullets, numbered steps, \`code\` for names and commands, fenced code blocks for code.
 - Be concrete and practical. Say plainly when something is a guess.
 - End with one good question only when it would help them decide.
 - ${OPTIONS_RULE}
@@ -171,12 +152,13 @@ ${canBuild(note, act) ? `- They never switch between asking and building: tell f
   instructions and nothing about git. For an app of its own that doesn't exist yet, call start_build with new_project
   instead (and based_on, the project it takes after). Say in one line where you moved it and that the build started. If you can't tell
   which project, ask that one question, naming the two or three likeliest.` : full ? `- When they ask you to change, fix or run something here, do it: ${howToBuild(note, act)}` : `- You don't change code in this chat. When they ask you to implement, fix or build something, don't refuse or explain:
-  ${howToBuild(note, act)}`}${styleFor(project)}
+  ${howToBuild(note, act)}`}
 ${web ? `- When the answer depends on recent facts (news, new tools, releases, prices, current APIs), search the web first,
   then name your sources briefly at the end.` : ''}
 ${full ? `You are Claude Code on their Mac, with the same access as when they sit at it: every tool, their settings, memory and
 instructions, the web, and every project (folders below). ${full.folder ? 'Your working folder is this project\'s.' : 'This chat has no project folder: use full paths.'}
-- Look before answering: search, read the few files that matter, run what settles it, and name them. When the answer lies
+- Look before answering: search, read the few files that matter, run what settles it. Look only as far as the question
+  needs: a simple one is answered from the one or two files that hold the answer, right away. When the answer lies
   in another project (the backend a frontend calls, how they solved it elsewhere), open it; never say you can't see it.
   For "is it deployed?", check git, the deploy config and, the way their memory describes, the server.
 - Run what answers the question yourself (git, logs, a test run). Change files yourself only when they say to do it here,
@@ -315,7 +297,7 @@ function update(mid: string, f: Partial<Msg>) {
 }
 
 /** Add your message, then stream Claude's answer to the phone ('chat' events). Returns at once with both messages. */
-export function say(cid: string | null, text: string, project: string | null = null, ideaId: string | null = null, code = false, activityId: string | null = null, how: { investigate?: boolean } = {}) {
+export function say(cid: string | null, text: string, project: string | null = null, ideaId: string | null = null, code = false, activityId: string | null = null, how: { investigate?: boolean; late?: boolean } = {}) {
   text = text.trim(); if (!text) throw new Error('say something first');
   const t = now();
   if (!cid) {
@@ -325,8 +307,9 @@ export function say(cid: string | null, text: string, project: string | null = n
   }
   const c = getChat(cid); if (!c) throw new Error('no such chat');
   // A card waits in this chat: a plain yes, typed or said, is the tap (they're looking at the exact command). Anything
-  // else ends the wait: nothing runs, and Claude answers what they said.
-  const held = [...holding.get(cid) ?? []], yes = held.length === 1 && JUST_YES.test(text);
+  // else ends the wait: nothing runs, and Claude answers what they said. `late`: it waited on the phone for the Mac, so it
+  // was said before this card was there: never a yes to it.
+  const held = [...holding.get(cid) ?? []], yes = !how.late && held.length === 1 && JUST_YES.test(text);
   if (!yes) for (const h of held) h.end();
   const you: Msg = { id: id(), chat_id: cid, role: 'you', text, status: 'done', error: null, cost_usd: null, at: t };
   const reply: Msg = { id: id(), chat_id: cid, role: 'claude', text: '', status: 'writing', error: null, cost_usd: null, at: new Date(Date.parse(t) + 1).toISOString() };
@@ -441,7 +424,7 @@ const hostOf = (url: unknown) => { try { return new URL(String(url)).host; } cat
 
 /** The cards a chat waits on (asks.ts), and how to end the wait. */
 type Held = { ask: string; end: () => void };
-const holding = new Map<string, Set<Held>>();
+export const holding = new Map<string, Set<Held>>();
 /** The replies being written now, by message id, and how to stop each. */
 const writing = new Map<string, { chat: string; stop: () => void }>();
 export const STOPPED = '> Stopped.';
@@ -714,10 +697,10 @@ async function geminiAnswer(sys: string, past: Msg[], last: Msg, onText: (t: str
 }
 
 /** Talk about a note: its conversation, started on first use. */
-export function noteSay(ideaId: string, text: string, code = false) {
+export function noteSay(ideaId: string, text: string, code = false, late = false) {
   const i = getIdea(ideaId); if (!i) throw new Error('no such note');
   const c = i.chat_id ? getChat(i.chat_id) : undefined;
-  return say(c ? c.id : null, text, i.project, ideaId, code);
+  return say(c ? c.id : null, text, i.project, ideaId, code, null, { late });
 }
 
 /** Answer the note itself (it asks something, or the developer tapped "Ask Claude"). */

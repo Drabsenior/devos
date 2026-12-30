@@ -153,6 +153,7 @@ The developer used DevOS outside for a morning and listed what got in the way.
   recording until the Mac confirms it; it retries on connect and every 30 s, and Home shows "N voice notes not sent
   yet". The Mac ignores a recording it already has (the phone's recording id). Before: a 90 s upload timeout deleted
   the recording. Gemini "503 high demand" is retried (2 s, 8 s, 20 s), and failed memos are retried every 5 min.
+  Since 2026-12-27 this holds for everything you type too, and the outbox is "Notes on this phone" (ADR 0024).
 - **Context-aware words.** Transcription is told it's a developer ("feature" not "future"); typed notes get typo
   fixes only (wording kept, the original kept as "What you said").
 - **Chat:** Markdown answers that start with the answer, in the app's colours; no talk about itself; knows the last
@@ -441,6 +442,16 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   folder without git can now be linked for reading; tasks still need git. The project's page has a git card
   (`GET /api/projects/<name>/git`). Also fixed: a branch name with a dot was cut short in the threads' git state.
   Tested: `git-test.ts` 28/28; 31/31 with `--claude`; `phone/test/git_card_test.dart`. Not run on the real phone yet.
+- **DevOS checks by itself whether something is done** (asked 2026-12-27: "it keeps showing tasks I already finished … just
+  check the code", ADR 0027). Open threads, notes, reminders and client activities are looked up in the code and git, in
+  the background, before they are listed as due, pushed or put in the brief. Done: closed, with the commit or file as
+  evidence and Undo. On a branch only: "Built, waiting for your review", apart from what's due. Partly: says what's left.
+  Code done but a step by hand left: only that is asked, and for a test, how they want to test it. A small model looks,
+  DevOS verifies the evidence, a stronger model must agree before anything closes; again only when the item or the
+  project changed; at most 60 looks and $2 (API prices) a day. New page "Checked by DevOS" (menu, and a card on Home). Chats, builds and the
+  brief no longer ask whether code is done. Tested: `checks-test.ts` 49/49, `ideas-test.ts` 28/28 (it makes its own `project-a` now), 4/4 with `--claude`; two of DevOS's own notes with the real
+  models, on a copy of the records;
+  `phone/test/checked_test.dart`. Not run on the real phone yet.
 - **Buttons instead of typed answers** (asked 2026-12-23, ADR 0019). A push, deploy or publish in a chat shows a card, as in
   builds: what it does, the whole command, Not now / Deploy. The same reply goes on after the tap. Questions Claude ends a
   chat reply or a build with come with 2 to 4 answer buttons. In Auto, "deploy it" uses the Mac's usual model. The guard
@@ -451,7 +462,7 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   notification. Under them, threads and notes due in the next two weeks. A reminder is stored as a note of kind
   `reminder` with no project, and is left out of the Notes page and of what chats, the sorter, plans and the brief read
   as notes (dates still show as due). Tested: `phone/test/reminders_test.dart`. Not run on the real phone yet.
-- **The end-of-day summary** (asked 2026-12-26: "I don't know what task I did, what I didn't", ADR 0024). At 9 pm, with a
+- **The end-of-day summary** (asked 2026-12-26: "I don't know what task I did, what I didn't", ADR 0038). At 9 pm, with a
   notification, a chat Claude starts: finished, started and not finished (that day's only), anything else, from the
   records DevOS has. Code sorts the records, Claude only words them, so an unmerged build is never "finished" and nothing
   finished or started is left out. A correction typed or spoken rewrites the summary and marks the record. On Home once

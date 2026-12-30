@@ -13,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import 'kept.dart';
 import 'offline_stt.dart';
 
 class Pairing {
@@ -83,6 +84,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Json? daySummary;                      // today's end-of-day summary: its chat, the counts and the unfinished threads (null until 9 pm)
   Json? threadsReading;                  // how many sessions the Mac has read for threads
   Json? due;                             // due and overdue across threads, notes and CRM activities (items, counts)
+  Json? checks;                          // what DevOS found out itself: closed as done, your steps, waiting for review (checked.dart)
   Timer? _dueTimer;
   List<Json> planMerges = const [];      // notes DevOS thinks are one plan, waiting for you to merge them or keep them apart
   bool plansScanning = false;
@@ -191,6 +193,9 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
     seenNotice = prefs.getInt('seen_notice') ?? 0;
+    try {   // before any box is shown: what was left in it, and what the Mac doesn't have yet
+      keeper = Keeper(await home());
+    } catch (_) {}   // the boxes then say so, and keep their words
     checkSpeech().catchError((_) {});
     for (final id in prefs.getStringList('pending_stops') ?? const <String>[]) {
       stopState[id] = 'pending';
@@ -242,7 +247,6 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     WidgetsBinding.instance.addObserver(this);
     _timer ??= Timer.periodic(const Duration(seconds: 1), (_) => _tick());
-    _countOutbox();
     _connect();
   }
 
@@ -291,7 +295,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       notifyListeners();
       refreshProjects();
       _sendPushToken();
-      flushVoice();
+      sendKept();
       _sendPendingStops();
     }, onError: lost);
     _sub = ch.stream.listen(_onMessage, onDone: lost, onError: lost);
@@ -324,7 +328,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       final wait = Duration(seconds: [1, 2, 4, 8, 15][min(_failures, 4)]);
       if (!_connecting && sinceTry > wait) _connect();
     }
-    if (voicePending > 0 && live && DateTime.now().difference(_lastFlush ?? DateTime(2000)) > const Duration(seconds: 30)) flushVoice();
+    if (keeper.items.isNotEmpty && live && DateTime.now().difference(_keptTried) > const Duration(seconds: 30)) sendKept();
     if (live && stopState.containsValue('pending')) _sendPendingStops();
     // Redraw when the status chip would change, and every 10 s for "x min ago" texts; never mid-replay (old states).
     if (_replaying && _open) return;
@@ -385,7 +389,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _hydrate() async {
     await Future.wait([
       refreshNotices(), refreshUsage(), refreshIdeas(), refreshInbox(), refreshAutorun(), refreshPrompts(), refreshChats(),
-      refreshThreads(), refreshPlans(), refreshDue(), refreshLive(), refreshTasks(), refreshActivities(), refreshMac(), refreshClaude(), refreshFlutterProjects(), refreshBatch(),
+      refreshThreads(), refreshPlans(), refreshDue(), refreshChecks(), refreshLive(), refreshTasks(), refreshActivities(), refreshMac(), refreshClaude(), refreshFlutterProjects(), refreshBatch(),
     ].map((f) => f.catchError((_) {})));
     synced = true;
     notifyListeners();
@@ -393,7 +397,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> refreshMac() async {
     final r = await http.get(Uri.parse('${pairing!.base}/api/status'), headers: _headers).timeout(const Duration(seconds: 15));
-    if (r.statusCode != 200) return;
+    if (r.statusCode != 200) throw Exception(r.statusCode == 403 ? _unpaired : 'HTTP ${r.statusCode}');
     mac = jsonDecode(r.body) as Json;
     _followTailnet(mac!);
   }
@@ -539,6 +543,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
         _dueSoon();
       case 'due':
         _dueSoon();
+      case 'checks':
+        _checksSoon();
       case 'projects':
         refreshProjects();
       case 'threads':
@@ -641,20 +647,10 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     } catch (_) {}
   }
 
-  /// Returns the new task's id, or throws with the companion's error message. `queue`: wait for "before you leave".
+  /// Start a task (the reply has it). `queue`: wait for "before you leave".
   /// `inFolder`: a Claude Code session in your own checkout, as at the Mac; otherwise a build in its own copy.
-  Future<String> startTask(String project, String prompt, {bool queue = false, bool inFolder = false}) async {
-    final r = await http
-        .post(Uri.parse('${pairing!.base}/api/tasks'), headers: _headers,
-            body: jsonEncode({'project': project, 'prompt': prompt, 'queue': queue, if (inFolder && !queue) 'where': 'folder'}))
-        .timeout(const Duration(seconds: 20));
-    final j = jsonDecode(r.body) as Json;
-    if (r.statusCode != 201) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
-    final task = j['task'] as Json;
-    tasks[task['id'] as String] = task;
-    notifyListeners();
-    return task['id'] as String;
-  }
+  Sent startTask(String project, String prompt, {bool queue = false, bool inFolder = false}) =>
+      _keep('new-task', '/api/tasks', {'project': project, 'prompt': prompt, 'queue': queue, if (inFolder && !queue) 'where': 'folder'}, text: prompt, where: 'New task in $project');
 
   Future<Json> changes(String taskId) async {
     final r = await http.get(Uri.parse('${pairing!.base}/api/tasks/$taskId/changes'), headers: _headers).timeout(const Duration(seconds: 30));
@@ -671,6 +667,16 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     final task = j['task'] as Json;
     tasks[task['id'] as String] = task;
     notifyListeners();
+  }
+
+  /// Move a stopped or queued build to the project it belongs to. A stopped one starts again there (`inFolder`: in your
+  /// own checkout). Returns the build in the new project, and whether the old copy was kept because it has work in it.
+  Future<({String id, bool kept})> moveTask(String taskId, String project, {required bool inFolder}) async {
+    final j = await _post('/api/tasks/$taskId/move', {'project': project, 'where': inFolder ? 'folder' : 'copy'});
+    final task = j['task'] as Json;
+    tasks[task['id'] as String] = task;
+    notifyListeners();
+    return (id: task['id'] as String, kept: j['kept'] == true);
   }
 
   DateTime? _moveTried;
@@ -772,12 +778,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  /// Jot a note. `ask`: Claude answers it right away (the conversation joins the note once it's filed). Returns the item's id.
-  Future<String> addThought(String text, {bool ask = false, bool hold = false}) async {
-    final j = await _post('/api/inbox', {'text': text, 'ask': ask, 'hold': hold});
-    _upsertInbox(j);
-    return (j['item'] as Json)['id'] as String;
-  }
+  /// Jot a note (the reply has its inbox item).
+  Sent addThought(String text) => _keep('notes', '/api/inbox', {'text': text}, text: text);
 
   /// `choice`: {action: start|queue|follow_up|new_project|note|dismiss, project?, task_id?, queue?}
   Future<void> actOnThought(String id, Json choice) async =>
@@ -845,7 +847,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<Json> reloadRun({bool full = false}) async => (await _postLong('/api/phone-run/reload', {'full': full}, 130))['result'] as Json;
   Future<void> stopRun() async => _postLong('/api/phone-run/stop', {}, 30);
   Future<void> runReloadOnSave(bool on) async => _post('/api/phone-run/settings', {'reload_on_save': on});
-  Future<void> askAboutRun(String text) async => _post('/api/phone-run/ask', {'text': text});
+  Sent askAboutRun(String text) => _keep('run', '/api/phone-run/ask', {'text': text}, text: text.isEmpty ? 'Look at the log' : text);
 
   // ---- Preview (2026-12-18): web apps running on the Mac, opened in the phone's browser as on localhost. ----
   Future<Json> previews({bool projects = false}) async {
@@ -872,111 +874,213 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// Corrected words. `route` false: you pick what it becomes now, so no new suggestion is needed.
-  Future<void> editThought(String id, String text, {bool route = true}) async =>
-      _upsertInbox(await _post('/api/inbox/$id/edit', {'text': text, 'route': route}));
+  Sent editThought(String id, String text, {bool route = true}) => _keep('memo:$id', '/api/inbox/$id/edit', {'text': text, 'route': route}, text: text);
 
-  // ---- Recordings: kept on the phone until the Mac confirms it has them. A memo is never lost to a slow upload, a
-  // dropped connection or a busy speech service: it waits in the outbox and is sent again by itself. ----
+  // ---- Everything you send is kept on this phone until the Mac has it (kept.dart, ADR 0024): a note, a message, an
+  // answer, a task, a recording. Saved first, before the box is cleared and before any network; then sent, again and again
+  // if need be, always with the same id, which the Mac takes once; removed only when the Mac answers that id "received". ----
 
-  /// Where a new recording is written while it's being made (compressed AAC, about 240 KB a minute).
-  Future<String> recordingPath() async {
-    final d = await Directory('${(await getApplicationDocumentsDirectory()).path}/voice-recording').create(recursive: true);
-    return '${d.path}/${DateTime.now().millisecondsSinceEpoch}${Random().nextInt(1 << 24).toRadixString(16)}.m4a';
+  /// The app's own folder on this phone (a test gives its own).
+  static Future<Directory> Function() home = getApplicationDocumentsDirectory;
+  Keeper keeper = Keeper();
+  /// What the Mac doesn't have yet, oldest first; for one place only, with [to].
+  List<Kept> waiting([String? to]) => to == null ? keeper.items : keeper.items.where((k) => k.to == to).toList();
+  DateTime _keptTried = DateTime(2000), _refusedTried = DateTime(2000);
+  final _due = <String>{};      // to try now, by id
+  final _sendingTo = <String>{};   // places being sent to: one thing at a time each, so messages stay in order
+  final _told = <String, Completer<Went>>{};
+  static const _unpaired = "This phone isn't paired with your Mac any more. Pair it again and this goes by itself.";
+
+  /// A box whose words are kept as you type (kept.dart). [key]: which box; the place it sends to, when it has one.
+  DraftText draftText(String key, {String original = ''}) => DraftText(keeper, key, whereOf(key), original: original);
+
+  /// A place things are sent to, or a box, in words.
+  String whereOf(String to) {
+    final i = to.indexOf(':'), kind = i < 0 ? to : to.substring(0, i), id = i < 0 ? '' : to.substring(i + 1).split('/').first;
+    String named(String what, Object? name, String other) {
+      final t = '${name ?? ''}'.trim().split('\n').first;
+      return '$what ${t.isEmpty ? other : '"${t.length > 60 ? '${t.substring(0, 60)}…' : t}"'}';
+    }
+    return switch (kind) {
+      'notes' => 'Note',
+      'note' => named('Message about', ideas[id]?['title'], 'a note'),
+      'activity' => named('Message about', activities[id]?['title'], 'an activity'),
+      'chat' => named('Message in', chats[id]?['title'], 'a chat'),
+      'new-chat' => id.isEmpty ? 'New chat' : 'New chat in $id',
+      'task' => named('Message to', tasks[id]?['prompt'], 'a task'),
+      'new-task' => id.isEmpty ? 'New task' : 'New task in $id',
+      'session' => 'To a Claude Code session',
+      'run' => 'About the app running on this phone',
+      'ask' => named('Answer to', to.contains('/') ? to.substring(to.indexOf('/') + 1) : null, 'Claude'),
+      'need' => named('Answer to', needs[id]?['title'], 'Claude'),
+      'thread' => named('About', threads.where((t) => t['id'] == id).firstOrNull?['title'], 'a thread'),
+      'memo' => 'Corrected words of a voice note',
+      'edit' => named('Edit of', (ideas[id] ?? reminders[id])?['title'], 'a note'),
+      'say' => named('Answer to', to.substring(i + 1), 'Claude'),
+      'reminder' => 'Reminder',
+      'compose' => 'New note',
+      _ => to,
+    };
   }
 
-  Future<Directory> _outbox() async =>
-      Directory('${(await getApplicationDocumentsDirectory()).path}/voice-outbox').create(recursive: true);
+  /// Save it on this phone, then send it. When this returns it's saved; it throws when it couldn't be (a full phone), and
+  /// then the box it came from keeps it. [audio]: a recording to go with it; without [text], its words are made first.
+  Sent _keep(String to, String path, Json body, {String text = '', String textKey = 'text', String? where, String? audio, bool upload = false}) {
+    final k = Kept(
+      cid: audio == null ? newCid() : File(audio).uri.pathSegments.last.split('.').first, at: DateTime.now(), to: to, where: where ?? whereOf(to), path: path,
+      body: body, text: text, textKey: textKey, audio: audio == null ? null : keeper.placeOf(audio), upload: upload,
+    );
+    keeper.add(k);
+    return Sent(k, _send(k));
+  }
 
-  /// Recordings on this phone the Mac doesn't have yet, and why the last try failed.
-  int voicePending = 0;
-  String? voiceError;
-  bool _flushing = false;
-  DateTime? _lastFlush;
+  /// Send this now, after what already waits for the same place.
+  Future<Went> _send(Kept k) {
+    final told = _told.putIfAbsent(k.cid, Completer<Went>.new);
+    _due.addAll([for (final x in waiting(k.to)) if (!x.refused || x == k) x.cid]);
+    _sendTo(k.to);
+    notifyListeners();
+    return told.future;
+  }
 
-  /// A finished recording: into the outbox, then sent now if the Mac answers. `to` is 'note' (a new voice note) or an
-  /// idea id (a spoken message in that note's chat). Returns the new inbox item's id for a voice note, '' for a chat
-  /// message, or null when it stays on the phone to be sent later.
-  Future<String?> sendRecording(String recPath, {String? toNote, bool ask = false, bool code = false, bool add = false, bool hold = false}) async {
-    final cid = File(recPath).uri.pathSegments.last.split('.').first;
-    final ext = recPath.endsWith('.wav') ? 'wav' : 'm4a';   // a streamed memo whose stream broke is a WAV
-    final name = [cid, toNote ?? 'note', if (ask) 'ask', if (code) 'code', if (add) 'add', if (hold) 'hold', ext].join('.');
-    final f = await File(recPath).rename('${(await _outbox()).path}/$name');
-    await _countOutbox();
-    if (!live) {   // the Mac isn't answering now: keep it, and send it when it's back (no waiting here)
-      voiceError = 'Your Mac isn\'t reachable right now';
-      notifyListeners();
-      return null;
+  /// Send everything that waits. By itself on every connect and every 30 s; what the Mac refused only once an hour, unless
+  /// you ask ([all], or [only] one).
+  Future<void> sendKept({bool all = false, Kept? only}) async {
+    if (pairing == null) return;
+    _keptTried = DateTime.now();
+    if (!all && _keptTried.difference(_refusedTried) > const Duration(hours: 1)) {
+      all = true;
+      _refusedTried = _keptTried;
     }
+    final go = keeper.items.where((k) => only != null ? k == only : all || !k.refused).toList();
+    _due.addAll(go.map((k) => k.cid));
+    await Future.wait(go.map((k) => k.to).toSet().map(_sendTo));
+  }
+
+  Future<void> _sendTo(String to) async {
+    if (!_sendingTo.add(to)) return;   // the round under way takes it along
     try {
-      return await _sendOne(f);
+      for (;;) {
+        final k = keeper.items.where((k) => k.to == to && _due.contains(k.cid) && !k.editing).firstOrNull;
+        if (k == null) break;
+        _due.remove(k.cid);
+        final went = await _deliver(k);
+        _told.remove(k.cid)?.complete(went);
+        if (went.reply == null && went.refused == null) break;   // the Mac isn't answering: the rest would fail the same way
+      }
+    } finally {
+      _sendingTo.remove(to);
+      for (final k in waiting(to)) {
+        _due.remove(k.cid);
+        _told.remove(k.cid)?.complete(const Went());
+      }
+      notifyListeners();
+    }
+  }
+
+  /// One try. The Mac has it only when it answers with this item's own id; anything else (no answer, half an answer,
+  /// someone else's page, an error) leaves it here.
+  Future<Went> _deliver(Kept k) async {
+    final p = pairing;
+    if (p == null) return const Went();
+    k.sending = true;
+    notifyListeners();
+    final client = IOClient(HttpClient()..connectionTimeout = const Duration(seconds: 10));   // a Mac that's off doesn't answer at all
+    String? refused;
+    try {
+      final late = k.tries > 0 || DateTime.now().difference(k.at) > const Duration(seconds: 30);
+      k.tries++;
+      if (mac?['receipts'] != true) await refreshMac();
+      if (mac?['receipts'] != true) throw Exception('DevOS on your Mac is older than this app: restart it there, and this goes by itself.');
+      final audio = keeper.audioOf(k);
+      if (audio != null && !k.upload && k.text.isEmpty) {   // its words first; saved, so they're made once
+        k.text = await transcribe(audio.path);
+        k.body = {...k.body, k.textKey: k.text};
+        keeper.save(k);
+      }
+      // "late": what it says was said earlier, so a "yes" doesn't approve something that came up since.
+      final uri = Uri.parse('${p.base}${late ? k.path.replaceFirst('&hold=1', '') : k.path}${late && k.upload ? '&late=1' : ''}');
+      final r = k.upload
+          ? await client.post(uri, headers: {
+              ..._headers, 'content-type': 'application/octet-stream', 'x-devos-cid': k.cid,
+              if (k.text.isNotEmpty) 'x-devos-text': base64Encode(utf8.encode(k.text)),
+              if (k.text.isNotEmpty && k.edited) 'x-devos-text-edited': '1',
+            }, body: await audio!.readAsBytes()).timeout(const Duration(minutes: 5))
+          : await client.post(uri, headers: {..._headers, 'x-devos-cid': k.cid}, body: jsonEncode({...k.body, if (late) 'late': true})).timeout(const Duration(seconds: 90));
+      Json? j;
+      try {
+        j = jsonDecode(r.body) as Json;
+      } catch (_) {}
+      if (r.statusCode ~/ 100 == 2 && j?['received'] == k.cid) {
+        keeper.remove(k);
+        // An answer to a second try can be days old: ask for how things are now instead.
+        try {
+          k.tries > 1 ? _hydrate().ignore() : _show(j!);
+        } catch (_) {}   // the Mac has it, whatever this screen makes of the answer
+        return Went(reply: j);
+      }
+      if (r.statusCode == 403) throw Exception(_unpaired);
+      if (r.statusCode ~/ 100 == 4 && j?['error'] is String) refused = j!['error'] as String;
+      if (refused == null) throw Exception("Your Mac's answer didn't say it has this (HTTP ${r.statusCode})");
+      k.error = refused;
+    } on _Refused catch (e) {
+      k.error = refused = e.message;
     } catch (e) {
-      voiceError = e.toString().replaceFirst('Exception: ', '');
-      notifyListeners();
-      if (e is _Refused) rethrow;   // the Mac can never use this one (silent, empty): say so now
-      return null;
-    }
-  }
-
-  Future<String?> _sendOne(File f) async {
-    final parts = f.uri.pathSegments.last.split('.');
-    // Words this phone made of it offline. Corrected by you (<cid>.edited), the Mac uses them as they are; otherwise it
-    // transcribes the recording again with its larger model and keeps these only as a fallback.
-    final side = File('${f.parent.path}/${parts[0]}.txt');
-    final phoneText = await side.exists() ? (await side.readAsString()).trim() : '';
-    final edited = await File('${f.parent.path}/${parts[0]}.edited').exists();
-    final cid = parts[0], to = parts[1], ask = parts.contains('ask'), code = parts.contains('code'), add = parts.contains('add'), hold = parts.contains('hold');
-    final ext = parts.last;
-    final path = to == 'note'
-        ? '/api/inbox/voice?ext=$ext&cid=$cid${ask ? '&ask=1' : ''}${hold ? '&hold=1' : ''}'
-        : '/api/ideas/$to/voice?ext=$ext&cid=$cid${code ? '&code=1' : ''}${add ? '&add=1' : ''}';
-    // Connecting gives up after 10 s (an unreachable Mac doesn't answer at all); a long memo may take minutes to upload.
-    final client = IOClient(HttpClient()..connectionTimeout = const Duration(seconds: 10));
-    final http.Response r;
-    try {
-      r = await client
-          .post(Uri.parse('${pairing!.base}$path'),
-              headers: {
-                'authorization': 'Bearer ${pairing!.token}',
-                'content-type': 'application/octet-stream',
-                if (phoneText.isNotEmpty) 'x-devos-text': base64Encode(utf8.encode(phoneText)),
-                if (phoneText.isNotEmpty && edited) 'x-devos-text-edited': '1',
-              },
-              body: await f.readAsBytes())
-          .timeout(const Duration(minutes: 5));
+      final s = '$e'.replaceFirst('Exception: ', '');
+      k.error = e is TimeoutException || e is SocketException || e is http.ClientException ? "Your Mac didn't answer" : s;
     } finally {
       client.close();
+      k.sending = false;
     }
-    final j = jsonDecode(r.body) as Json;
-    if (r.statusCode == 422 || r.statusCode == 404) {   // this recording can never work: drop it, and say why
-      if (phoneText.isNotEmpty) await addThought(phoneText);   // its words, made here, still make the note
-      await _drop(f);
-      throw _Refused(j['error'] as String? ?? 'The Mac could not use this recording');
-    }
-    if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
-    await _drop(f);
-    voiceError = null;
-    if (to == 'note') {
-      _upsertInbox(j);
-      return (j['item'] as Json)['id'] as String;
-    }
-    if (j['idea'] is Json) {
-      ideas[to] = j['idea'] as Json;   // added to the note itself
-    } else {
-      _applyChat(j);
-    }
-    notifyListeners();
-    return '';
+    k.refused = refused != null;
+    try {
+      keeper.save(k);
+    } catch (_) {}   // it's still there as it was
+    return Went(refused: refused);
   }
 
-  Future<void> _drop(File f) async {
-    try {
-      await f.delete();
-      final cid = f.uri.pathSegments.last.split('.').first;
-      for (final side in [File('${f.parent.path}/$cid.txt'), File('${f.parent.path}/$cid.edited')]) {
-        if (await side.exists()) await side.delete();
-      }
-    } catch (_) {}
-    await _countOutbox();
+  /// What the Mac answered with, shown without waiting for its event.
+  void _show(Json j) {
+    if (j['item'] is Json) _upsertInbox(j);
+    if (j['idea'] is Json) _putIdea(j['idea'] as Json);
+    if (j['task'] is Json) tasks[(j['task'] as Json)['id'] as String] = j['task'] as Json;
+    if (j['activity'] is Json) activities[(j['activity'] as Json)['id'] as String] = j['activity'] as Json;
+    if (j['approval'] is Json) approvals[(j['approval'] as Json)['id'] as String] = j['approval'] as Json;
+    _applyChat(j);
+    notifyListeners();
+  }
+
+  /// Your word that it can go. The Mac never gets it.
+  void deleteKept(Kept k) {
+    keeper.remove(k);
+    notifyListeners();
+  }
+
+  /// What the Mac wouldn't take where it was meant to go (a deleted chat, a task that's over): as a new note instead.
+  Sent sendAsNote(Kept k) {
+    final audio = keeper.audioOf(k);
+    final n = audio == null ? addThought(k.text) : sendRecording(audio.path);
+    audio == null ? keeper.remove(k) : keeper.items.remove(k);   // a recording keeps its id: the new entry is in place of the old
+    notifyListeners();
+    return n;
+  }
+
+  /// A finished recording: a voice note, or a message in a note's chat. `hold`: the sheet it came from asks what to do with it.
+  Sent sendRecording(String path, {String? toNote, bool code = false, bool hold = false}) => _keep(toNote == null ? 'notes' : 'note:$toNote',
+      voicePath(path, toNote: toNote, code: code, hold: hold), const {}, where: toNote == null ? 'Voice note' : null, audio: path, upload: true);
+
+  /// A recording from before this app kept track of them (Keeper.found): its words, to see what it is, or to a voice note.
+  Future<String> wordsOf(File f) => live ? transcribe(f.path) : OfflineSpeech.transcribe(f.path);
+  Sent sendFound(File f) {
+    final to = f.renameSync('${keeper.recordings.path}/${f.uri.pathSegments.last}');
+    keeper.found.remove(f);
+    return sendRecording(to.path);
+  }
+
+  void deleteFound(File f) {
+    f.deleteSync();
+    keeper.found.remove(f);
+    notifyListeners();
   }
 
   // ---- Voice notes while the Mac can't be reached (2026-12-18): the phone's own speech model, and the words it made
@@ -1015,85 +1119,17 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  File? _outboxFile(Directory d, String cid) =>
-      d.listSync().whereType<File>().where((f) => f.uri.pathSegments.last.startsWith('$cid.') && !f.path.endsWith('.txt') && !f.path.endsWith('.edited')).firstOrNull;
+  /// The words of a recording waiting on this phone, made here.
+  Future<String> transcribeHere(Kept k) => OfflineSpeech.transcribe(keeper.audioOf(k)!.path);
 
-  /// Turn a memo waiting on this phone into words, here.
-  Future<String> transcribeHere(String cid) async {
-    final f = _outboxFile(await _outbox(), cid);
-    if (f == null) throw Exception('This memo is no longer on the phone');
-    return OfflineSpeech.transcribe(f.path);
-  }
-
-  /// Keep these words with a memo waiting on this phone. Saved here, it's a note: when it reaches the Mac it is filed as
-  /// usual (no longer held for a choice on a sheet that's gone).
-  /// `edited`: you changed the words the phone made; the Mac then uses them as they are instead of transcribing again.
-  Future<void> setPhoneText(String cid, String text, {bool edited = false}) async {
-    final d = await _outbox();
-    final f = _outboxFile(d, cid);
-    if (f != null && f.uri.pathSegments.last.contains('.hold.')) await f.rename('${d.path}/${f.uri.pathSegments.last.replaceFirst('.hold.', '.')}');
-    await File('${d.path}/$cid.txt').writeAsString(text.trim());
-    final mark = File('${d.path}/$cid.edited');
-    if (edited) {
-      await mark.writeAsString('1');
-    } else if (await mark.exists()) {
-      await mark.delete();
-    }
+  /// Keep these words with a recording waiting on this phone; they go with it.
+  /// `edited`: you changed the words the phone made; the Mac then uses them as they are instead of making its own.
+  void setPhoneText(Kept k, String text, {bool edited = false}) {
+    k
+      ..text = text.trim()
+      ..edited = edited;
+    keeper.save(k);
     notifyListeners();
-  }
-
-  Future<void> deletePhoneNote(String cid) async {
-    final f = _outboxFile(await _outbox(), cid);
-    if (f != null) await _drop(f);
-    notifyListeners();
-  }
-
-  /// Memos waiting on this phone, newest first: id, when, and the words made here (null if none yet).
-  Future<List<Json>> phoneNotes() async {
-    final d = await _outbox();
-    final out = <Json>[];
-    for (final f in d.listSync().whereType<File>().where((f) => f.path.endsWith('.m4a') || f.path.endsWith('.wav'))) {
-      final cid = f.uri.pathSegments.last.split('.').first;
-      final side = File('${d.path}/$cid.txt');
-      final ms = int.tryParse(cid.length > 13 ? cid.substring(0, 13) : cid);
-      out.add({
-        'cid': cid,
-        'at': (ms == null ? f.statSync().modified : DateTime.fromMillisecondsSinceEpoch(ms)).toIso8601String(),
-        'text': side.existsSync() ? side.readAsStringSync() : null,
-        'for_note': f.uri.pathSegments.last.split('.')[1] == 'note',
-      });
-    }
-    out.sort((a, b) => (b['at'] as String).compareTo(a['at'] as String));
-    return out;
-  }
-
-  Future<void> _countOutbox() async {
-    voicePending = (await _outbox()).listSync().whereType<File>().where((f) => f.path.endsWith('.m4a') || f.path.endsWith('.wav')).length;
-    notifyListeners();
-  }
-
-  /// Send everything still waiting, oldest first. Runs on connect and every 30 s while something waits.
-  Future<void> flushVoice() async {
-    if (_flushing || pairing == null) return;
-    _flushing = true;
-    _lastFlush = DateTime.now();
-    try {
-      final files = (await _outbox()).listSync().whereType<File>().where((f) => f.path.endsWith('.m4a') || f.path.endsWith('.wav')).toList()
-        ..sort((a, b) => a.path.compareTo(b.path));
-      for (final f in files) {
-        try {
-          await _sendOne(f);
-        } on _Refused catch (e) {
-          voiceError = e.message;
-        } catch (e) {
-          voiceError = e.toString().replaceFirst('Exception: ', '');
-          break;   // the Mac isn't answering: try the rest later
-        }
-      }
-    } finally {
-      _flushing = false;
-      await _countOutbox();
-    }
   }
 
   /// The inbox as the Mac lists it now (filed thoughts drop off after an hour; live events only add and change).
@@ -1214,10 +1250,12 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<Json> addIdea(String project, String text, String urgency) async =>
       _upsertIdea(await _post('/api/ideas', {'project': project, 'text': text, 'urgency': urgency}));
   /// `urgency`: how often it comes back (today: daily, week: every 2 days, month: weekly, someday: monthly).
-  Future<void> addReminder(String text, {String urgency = 'week', String? due}) async {
-    final i = _upsertIdea(await _post('/api/ideas', {'kind': 'reminder', 'text': text, 'urgency': urgency}));
-    if (due != null) await updateIdea(i['id'] as String, {'due_at': due});
-  }
+  Sent addReminder(String text, {String urgency = 'week', String? due}) =>
+      _keep('reminder', '/api/ideas', {'kind': 'reminder', 'text': text, 'urgency': urgency, 'due_at': ?due}, text: text);
+  /// New words for a note or reminder. An edit that has to wait never overwrites what the note became meanwhile (the Mac
+  /// checks it against what it [was]).
+  Sent editNote(Json idea, {required String title, required String text}) =>
+      _keep('edit:${idea['id']}', '/api/ideas/${idea['id']}', {'title': title, 'text': text, 'was': idea['text']}, text: text);
   /// `changes`: any of urgency, status, project, title, text, snooze_days.
   Future<Json> updateIdea(String id, Json changes) async => _upsertIdea(await _post('/api/ideas/$id', changes));
   /// Delete a note for good (and its conversation). Gone here at once; put back if the Mac refuses.
@@ -1239,6 +1277,27 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   void _dueSoon() {
     _dueTimer?.cancel();
     _dueTimer = Timer(const Duration(milliseconds: 800), () => refreshDue().catchError((_) {}));
+  }
+
+  Timer? _checksTimer;
+  void _checksSoon() {
+    _checksTimer?.cancel();
+    _checksTimer = Timer(const Duration(milliseconds: 800), () => refreshChecks().catchError((_) {}));
+  }
+
+  Future<void> refreshChecks() async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/checks'), headers: _headers).timeout(const Duration(seconds: 15));
+    if (r.statusCode != 200) return;
+    checks = jsonDecode(r.body) as Json;
+    notifyListeners();
+  }
+
+  /// 'undo' (put back what DevOS closed), 'yes' / 'no' (a step only you can do), 'way' with [way] (how to test it), or
+  /// 'again' (look again). [kind]: thread, note or activity.
+  Future<void> checkAct(String kind, String id, String answer, {int? way}) async {
+    checks = await _post('/api/checks/$kind/${Uri.encodeComponent(id)}', {'answer': answer, 'way': ?way});
+    notifyListeners();
+    await (kind == 'thread' ? refreshThreads() : kind == 'note' ? refreshIdeas() : refreshActivities()).catchError((_) {});
   }
 
   Future<void> refreshDue() async {
@@ -1425,12 +1484,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<Json> pullSource(String id) => _post('/api/sources/$id/pull');
 
   /// Talk about an activity: more detail, or disagreeing with its assessment. Claude's answer streams in.
-  Future<void> activitySay(String id, String text) async {
-    final j = await _post('/api/activities/${Uri.encodeComponent(id)}/say', {'text': text});
-    _applyChat(j);
-    if (j['activity'] is Json) activities[id] = j['activity'] as Json;
-    notifyListeners();
-  }
+  /// [audio]: said, not typed.
+  Sent activitySay(String id, String text, {String? audio}) => _keep('activity:$id', '/api/activities/${Uri.encodeComponent(id)}/say', {'text': text}, text: text, audio: audio);
 
   Future<void> refreshLive() async {
     final r = await http.get(Uri.parse('${pairing!.base}/api/live'), headers: _headers).timeout(const Duration(seconds: 15));
@@ -1439,14 +1494,9 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  /// One Claude Code session's recent activity: your prompts, Claude's answers, its tool calls and their results.
-  /// Continue one of your Claude Code sessions from the phone: it runs as a task in that session's folder. Returns the task id.
-  Future<String> continueSession(String sessionId, String message) async {
-    final task = (await _post('/api/live/$sessionId/continue', {'message': message}))['task'] as Json;
-    tasks[task['id'] as String] = task;
-    notifyListeners();
-    return task['id'] as String;
-  }
+  /// Continue one of your Claude Code sessions from the phone: it runs as a task in that session's folder (the reply has it).
+  Sent continueSession(String sessionId, String message, {String? audio}) =>
+      _keep('session:$sessionId', '/api/live/$sessionId/continue', {'message': message}, text: message, textKey: 'message', audio: audio);
 
   /// Put the Mac to sleep or shut it down ('sleep' | 'shutdown'). The phone can't reach it afterwards.
   Future<void> powerAction(String what) => _post('/api/power', {'what': what});
@@ -1458,6 +1508,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     return (j['linked'] as List).length;
   }
 
+  /// One Claude Code session's recent activity: your prompts, Claude's answers, its tool calls and their results.
   Future<Json> sessionActivity(String id) async {
     final r = await http.get(Uri.parse('${pairing!.base}/api/live/$id'), headers: _headers).timeout(const Duration(seconds: 15));
     if (r.statusCode != 200) throw Exception(r.statusCode == 404 ? 'session not found' : 'HTTP ${r.statusCode}');
@@ -1505,6 +1556,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     needs[id] = {...?needs[id], ...n};
     notifyListeners();
   }
+  /// The same in your words, kept on this phone until the Mac has them. Never a variable's value: that isn't stored here.
+  Sent sayNeed(String id, String action, String note) => _keep('need:$id', '/api/needs/$id', {'action': action, 'note': note}, text: note);
 
   /// Every project to move a note or thread to: linked ones, ones only known from your Claude Code sessions (with the
   /// folder they ran in) and ideas-only ones. Each: name, folder, kind (linked, sessions, ideas, general), more.
@@ -1533,17 +1586,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Answer a thread's quick question: 'yes' (finished), 'no' (not yet; asked again in a few days) or 'other' with
   /// [text], your own words (the Mac reads them and updates where it stands).
-  Future<Json> answerThread(String id, String answer, {String text = ''}) async {
-    final r = await http
-        .post(Uri.parse('${pairing!.base}/api/threads/$id/answer'), headers: _headers, body: jsonEncode({'answer': answer, 'text': text}))
-        .timeout(const Duration(seconds: 90));
-    final j = jsonDecode(r.body) as Json;
-    if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
-    threads = [for (final x in threads) if (x['id'] == id) j else x];
-    notifyListeners();
-    await refreshThreads().catchError((_) {});
-    return j;
-  }
+  Sent answerThread(String id, String answer, {String text = ''}) =>
+      _keep('thread:$id', '/api/threads/$id/answer', {'answer': answer, 'text': text}, text: answer == 'other' ? text : answer == 'yes' ? 'Yes, finished' : 'Not yet');
 
   /// The same action on several threads (drop all the old ones).
   Future<void> threadsBulk(List<String> ids, String action) async {
@@ -1551,13 +1595,9 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     await refreshThreads();
   }
 
-  /// Start a build of a thread in its project. Returns the task.
-  Future<Json> buildThread(String id, {String instructions = ''}) async {
-    final j = await _post('/api/threads/$id/build', {'instructions': instructions});
-    await refreshTasks().catchError((_) {});
-    refreshThreads().catchError((_) {});
-    return j['task'] as Json;
-  }
+  /// Start a build of a thread in its project (the reply has the task).
+  Sent buildThread(String id, {String instructions = ''}) =>
+      _keep('thread:$id', '/api/threads/$id/build', {'instructions': instructions}, text: instructions.trim().isEmpty ? 'Build it' : 'Build it: $instructions');
 
   /// Write this morning's brief now (or [again]: another one). Returns its chat id, or null when there's nothing open.
   Future<String?> makeBrief({bool again = false}) async {
@@ -1589,20 +1629,6 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     final r = await http.get(Uri.parse('${pairing!.base}/api/days'), headers: _headers).timeout(const Duration(seconds: 20));
     if (r.statusCode != 200) throw Exception('HTTP ${r.statusCode}');
     return List<Json>.from((jsonDecode(r.body) as Json)['days'] as List);
-  }
-
-  /// A recording (m4a or wav) as your message in a chat: the Mac turns it into words.
-  Future<void> chatVoiceFile(String id, String path) async {
-    final ext = path.endsWith('.wav') ? 'wav' : 'm4a';
-    final r = await http
-        .post(Uri.parse('${pairing!.base}/api/chats/$id/voice?ext=$ext'),
-            headers: {'authorization': 'Bearer ${pairing!.token}', 'content-type': 'application/octet-stream'}, body: await File(path).readAsBytes())
-        .timeout(const Duration(seconds: 90));
-    final j = jsonDecode(r.body) as Json;
-    if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
-    _applyChat(j);
-    notifyListeners();
-    File(path).delete().catchError((_) => File(path));
   }
 
   Future<void> refreshPrompts() async {
@@ -1672,17 +1698,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Talk about a note (its conversation starts on first use); Claude's answer streams in.
   /// [code]: full access, Claude as at the Mac.
-  Future<void> noteSay(String ideaId, String text, {bool code = false}) async {
-    _applyChat(await _post('/api/ideas/$ideaId/say', {'text': text, 'code': code}));
-    notifyListeners();
-  }
-
-  /// Add more words to a note (still writing it): no reply, the note just grows.
-  Future<void> noteAdd(String ideaId, String text) async {
-    final j = await _post('/api/ideas/$ideaId/add', {'text': text});
-    ideas[ideaId] = j['idea'] as Json;
-    notifyListeners();
-  }
+  Sent noteSay(String ideaId, String text, {bool code = false}) => _keep('note:$ideaId', '/api/ideas/$ideaId/say', {'text': text, 'code': code}, text: text);
 
   /// Have Claude answer the note itself.
   Future<void> noteAsk(String ideaId, {bool code = false}) async {
@@ -1690,39 +1706,20 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  /// Talk instead of typing, about a note.
-
-
-  /// Send a message (a new chat when `id` is null); Claude's answer streams in. Returns the chat's id.
-  Future<String> chatSay(String? id, String text, {String? project}) async {
-    final j = await _post(id == null ? '/api/chats' : '/api/chats/$id/say', {'text': text, 'project': ?project});
-    _applyChat(j);
-    notifyListeners();
-    return (j['chat'] as Json)['id'] as String;
-  }
-
-  /// Talk instead of typing: the Mac turns the recording into words and sends them as your message.
-  Future<String> chatVoice(String? id, List<int> wav, {String? project}) async {
-    final q = project == null ? '' : '&project=${Uri.encodeQueryComponent(project)}';
-    final r = await http
-        .post(Uri.parse('${pairing!.base}/api/chats${id == null ? '' : '/$id'}/voice?ext=wav$q'),
-            headers: {'authorization': 'Bearer ${pairing!.token}', 'content-type': 'application/octet-stream'}, body: wav)
-        .timeout(const Duration(seconds: 90));
-    final j = jsonDecode(r.body) as Json;
-    if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
-    _applyChat(j);
-    notifyListeners();
-    return (j['chat'] as Json)['id'] as String;
-  }
+  /// Send a message (a new chat when `id` is null; the reply has it); Claude's answer streams in.
+  Sent chatSay(String? id, String text, {String? project, String? audio}) =>
+      _keep(id == null ? 'new-chat' : 'chat:$id', id == null ? '/api/chats' : '/api/chats/$id/say', {'text': text, 'project': ?project}, text: text, audio: audio,
+          where: id == null && project != null ? whereOf('new-chat:$project') : null);
 
   /// A recording turned into words on the Mac (Whisper), for a spoken task to check before it starts.
   Future<String> transcribe(String path) async {
     final r = await http
-        .post(Uri.parse('${pairing!.base}/api/transcribe?ext=m4a'),
+        .post(Uri.parse('${pairing!.base}/api/transcribe?ext=${path.split('.').last}'),
             headers: {'authorization': 'Bearer ${pairing!.token}', 'content-type': 'application/octet-stream'},
             body: await File(path).readAsBytes())
         .timeout(const Duration(minutes: 3));
     final j = jsonDecode(r.body) as Json;
+    if (r.statusCode == 422) throw _Refused('${j['error']}');
     if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
     return j['text'] as String;
   }
@@ -1828,7 +1825,14 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  Future<void> resume(String taskId, [String message = 'continue']) => _post('/api/tasks/$taskId/resume', {'message': message});
+  /// Go on where it stopped.
+  Future<void> resume(String taskId) => _post('/api/tasks/$taskId/resume', {'message': 'continue'});
+  /// Tell a finished or stopped task what to do next.
+  Sent taskSay(String taskId, String message) => _keep('task:$taskId', '/api/tasks/$taskId/resume', {'message': message}, text: message);
+  /// Your answers to Claude's questions, in words or picked. (Allow, Deny and Deploy are never kept to go later: those go
+  /// now, through [answer], or not at all.)
+  Sent sayAnswers(String approvalId, Map<String, String> answers) =>
+      _keep('ask:$approvalId', '/api/approvals/$approvalId', {'decision': 'allow', 'answers': answers}, text: answers.values.join('\n'));
   Future<void> keepWaiting(String taskId) => _post('/api/tasks/$taskId/keep-waiting');
 
   /// `answers`: for Claude's questions (AskUserQuestion), question text → the chosen label(s) or your own words.
@@ -1841,7 +1845,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   }
 }
 
-/// The Mac answered that a recording can never be used (silent, empty, or its note was deleted).
+/// The Mac heard a recording and found no words in it.
 class _Refused implements Exception {
   _Refused(this.message);
   final String message;

@@ -1,5 +1,5 @@
 // The end-of-day summary (asked 2026-12-26: "a summary of what I did on the day … the things I implemented, what I started
-// but did not finish, anything else … my mind gets overloaded, I can't remember which tasks I did", ADR 0024). At 9 pm
+// but did not finish, anything else … my mind gets overloaded, I can't remember which tasks I did", ADR 0038). At 9 pm
 // Claude starts a chat, as in the morning (threads.ts), and pushes it. Their answers: only what DevOS has recorded, only
 // that day's work, corrected by talking in the chat.
 //
@@ -11,8 +11,9 @@ import { z } from 'zod';
 import { randomBytes } from 'node:crypto';
 import { CLAUDE_BIN, PROJECTS_DIR, agentEnv } from './config.ts';
 import { db, getTask, now } from './db.ts';
+import { getCheck } from './checks.ts';
 import { emit } from './events.ts';
-import { GENERAL, getIdea, outOfQuiet, updateIdea } from './ideas.ts';
+import { GENERAL, finishIdea, getIdea, outOfQuiet, reopenIdea, updateIdea } from './ideas.ts';
 import { getActivity, markDone } from './ingest.ts';
 import { records, recordsRule } from './knowledge.ts';
 import { OPTIONS_RULE } from './options.ts';
@@ -60,16 +61,19 @@ export function dayItems(since: string, until: string): Item[] {
     and kind in ('session', 'resumed', 'continued', 'result', 'merged', 'discarded')`).all(since, until) as { task_id: string; kind: string }[])
     ran.set(e.task_id, (ran.get(e.task_id) ?? new Set()).add(e.kind));
   const talked = new Set((db.prepare("select distinct chat_id from chat_messages where role = 'you' and at >= ? and at < ?").all(since, until) as { chat_id: string }[]).map(c => c.chat_id));
-  /** A note's status was set in that time: it wasn't this one in the last event before. */
-  const became = (id: string, status: string) => {
-    if (!db.prepare("select 1 from events where kind = 'idea' and at >= ? and at < ? and json_extract(data, '$.id') = ? and json_extract(data, '$.status') = ? limit 1").get(since, until, id, status)) return false;
+  /** A note was given one of these statuses in that time: it had none of them in the last event before. */
+  const became = (id: string, ...statuses: string[]) => {
+    const set = db.prepare("select distinct json_extract(data, '$.status') s from events where kind = 'idea' and at >= ? and at < ? and json_extract(data, '$.id') = ?").all(since, until, id) as { s: string }[];
+    if (!set.some(e => statuses.includes(e.s))) return false;
     const was = db.prepare("select json_extract(data, '$.status') s from events where kind = 'idea' and at < ? and json_extract(data, '$.id') = ? order by id desc limit 1").get(since, id) as { s: string } | undefined;
-    return was?.s !== status;
+    return !statuses.includes(was?.s ?? '');
   };
+  // Closed by DevOS itself, having found it in the code (checker.ts): nothing they did that day, unless it was also worked on.
+  const selfClosed = (key: string) => !!getCheck(key)?.closed_at;
   /** Where a build that ran then puts its note, activity or itself; null when it had no part in that time. */
   const build = (tid: string | null, says: string): Pick<Item, 'section' | 'sure' | 'says' | 'detail'> | null => {
     const t = tid ? getTask(tid) : undefined, did = t && ran.get(t.id);
-    if (!t) return null;
+    if (!t || t.moved_to) return null;   // moved to the project it belongs to: told by the build there
     const detail = [`asked: ${clip(t.prompt, 200)}`, t.result && `its last report: ${clip(t.result, 350)}`].filter(Boolean).join(' — ');
     if (!did) return within(t.created_at) && t.status === 'queued' ? { section: 'other', sure: true, says: 'Queued to be built: not started yet', detail } : null;
     if (t.status === 'merged') return { section: 'finished', sure: true, says, detail };
@@ -95,13 +99,15 @@ export function dayItems(since: string, until: string): Item[] {
     } else if (r.kind === 'activity') {
       const a = getActivity(key)!, b = build(a.task_id, r.says);
       if (b) add(b.section, b.says, b.detail, b.sure);
-      else if (a.status === 'done' && within(a.done_at)) add(a.crm_open || a.crm_done_at ? 'finished' : 'other', r.says);
+      else if (a.status === 'done' && within(a.done_at) && !selfClosed(r.id)) add(a.crm_open || a.crm_done_at ? 'finished' : 'other', r.says);
       else if (talked.has(a.chat_id ?? '')) add('other', `Looked into with Claude. ${r.says}`);
     } else {
       const i = getIdea(key)!, b = build(i.task_id, r.says), what = r.kind === 'reminder' ? 'reminder' : 'note';
-      if (i.status === 'deployed' && became(key, 'deployed')) add('finished', what === 'reminder' ? 'A reminder they ticked off' : 'They marked it done and deployed', b?.detail);
+      if ((i.status === 'deployed' || i.status === 'done') && became(key, 'deployed', 'done') && !selfClosed(r.id))
+        add('finished', what === 'reminder' ? 'A reminder they ticked off' : i.status === 'done' ? 'They marked it done' : 'They marked it done and deployed', b?.detail);
       // Its own mark outranks its build: built is built, also when the build ran in their checkout and never "merged".
-      else if (b) add(r.state === 'built' || r.state === 'done' ? 'finished' : r.state === 'dropped' ? 'other' : b.section, b.says, b.detail, b.sure || r.state !== 'in_progress');
+      // Not when what DevOS found is that a step is still left for them to do by hand.
+      else if (b) add((r.state === 'built' && getCheck(r.id)?.outcome !== 'step') || r.state === 'done' ? 'finished' : r.state === 'dropped' ? 'other' : b.section, b.says, b.detail, b.sure || r.state !== 'in_progress');
       else if (i.status === 'built' && became(key, 'built')) add('finished', 'They marked it built; not marked deployed');
       else if (i.status === 'dropped' && became(key, 'dropped')) add('other', `They dropped this ${what}`);
       else if (within(i.created_at)) add('other', `A new ${what}${talked.has(i.chat_id ?? '') ? ', talked through with Claude' : ''}: written down, nothing started`);
@@ -310,7 +316,10 @@ export function markRecord(id: string, status: 'done' | 'open' | 'dropped') {
   }
   const i = kind === 'note' || kind === 'reminder' ? getIdea(key) : undefined;
   if (!i) throw new Error('give the id of a note, a reminder or an activity, e.g. note:1a2b3c4d');
-  return updateIdea(key, { status: status === 'done' ? 'deployed' : status === 'dropped' ? 'dropped' : i.task_id ? 'building' : 'idea' }).title;
+  // Done is what the Done button does; a reminder's tick is "deployed", as on its page.
+  if (status === 'done') return (i.kind === 'reminder' ? updateIdea(key, { status: 'deployed' }) : finishIdea(key, null)).title;
+  if (status === 'open' && i.status === 'done') return reopenIdea(key).title;
+  return updateIdea(key, { status: status === 'dropped' ? 'dropped' : i.task_id ? 'building' : 'idea' }).title;
 }
 
 export const DAY_TOOLS = ['mcp__day__fix_summary', 'mcp__day__mark_record'];

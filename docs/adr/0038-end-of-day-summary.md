@@ -1,4 +1,4 @@
-# ADR 0024: The end-of-day summary is sorted by code and worded by Claude
+# ADR 0038: The end-of-day summary is sorted by code and worded by Claude
 
 ## Status
 Proposed (2026-12-26). Builds on ADR 0021 (one set of records) and the morning brief (`threads.ts`).

@@ -1,4 +1,4 @@
-// The end-of-day summary (daysummary.ts, ADR 0024): what a day held and where each thing goes, what the model may and may
+// The end-of-day summary (daysummary.ts, ADR 0038): what a day held and where each thing goes, what the model may and may
 // not say, when it is written, and corrections. A throwaway database; nothing of the developer's.
 // Without --claude: no Claude at all. With --claude: one Haiku reading, one Sonnet summary and one reply in its chat (the Claude chosen for chats).
 // Usage: npx tsx scripts/daysummary-test.ts <scratch dir> [--claude]
@@ -59,6 +59,18 @@ const act = (id: string, o: any) => insert('activities', { id, source: 'crm', ex
 act('crm:mine', { status: 'done', done_at: D, crm_open: 1 }); act('crm:theirs', { status: 'done', done_at: D, crm_open: 0 }); act('crm:new', { status: 'new', created_at: D });
 insert('chats', { id: 'c-loose', project: P, title: 'Which bank API', created_at: D, updated_at: D }); insert('chat_messages', { id: 'm1', chat_id: 'c-loose', role: 'you', text: 'hi', at: D });
 insert('chats', { id: 'c-brief', title: 'Morning brief · Mon 1 Jan', created_at: D, updated_at: D }); insert('chat_messages', { id: 'm2', chat_id: 'c-brief', role: 'you', text: 'done', at: D });
+
+// The Done button, what DevOS closes itself after looking in the code, and builds moved to another project.
+const { saveCheck } = await import('../src/checks.ts');
+const pressed = note('Invoice page', [['idea', Y], ['done', D]]), tidied = note('Old banner', [['idea', D], ['done', D]]);
+db.prepare("update events set at = ? where kind = 'idea' and json_extract(data, '$.id') = ? and json_extract(data, '$.status') = 'idea'").run(Y, tidied);
+const doneBefore = note('Old footer', [['idea', Y], ['deployed', Y], ['done', D]]);
+saveCheck(`note:${tidied}`, { closed_at: D, outcome: 'done' });
+act('crm:found', { status: 'done', done_at: D, crm_open: 1 }); saveCheck('activity:crm:found', { closed_at: D, outcome: 'done' });
+task('b-step', 'done', D, ['session', 'result', 'snapshot'], { worktree: '/gone/8' });
+const stepped = note('Store upload', [['idea', Y], ['building', D]]); db.prepare("update ideas set task_id = 'b-step' where id = ?").run(stepped);
+saveCheck(`note:${stepped}`, { outcome: 'step', step: 'Upload it to the store', checked_at: D });
+task('b-moved', 'interrupted', D, ['session'], { worktree: '/gone/9', moved_to: 'other-shop' });
 
 const items = dayItems(T(0), T(21)), where = (id: string) => items.find(i => i.id === id)?.section ?? '-';
 const is = (want: Record<string, string>) => [Object.entries(want).every(([id, s]) => where(id) === s), Object.keys(want).map(id => `${id}: ${where(id)}`).join(', ')] as const;
@@ -126,6 +138,10 @@ let empty = ''; try { fixSummary(eve!.chat_id, { finished: [], started: [], othe
 check("it can't be emptied by mistake", /every line/.test(empty));
 markRecord(`note:${written}`, 'dropped'); markRecord('activity:crm:new', 'done');
 check('their word on a note and an activity is kept', (db.prepare('select status from ideas where id = ?').get(written) as any).status === 'dropped' && (db.prepare("select status from activities where id = 'crm:new'").get() as any).status === 'done');
+const status = (id: string) => (db.prepare('select status from ideas where id = ?').get(id) as any).status;
+markRecord(`note:${written}`, 'open'); markRecord(`note:${written}`, 'done'); const wasDone = status(written);
+markRecord(`note:${written}`, 'open');
+check('done is what the Done button does, and can be taken back', wasDone === 'done' && status(written) === 'idea', `${wasDone} → ${status(written)}`);
 check('its chat knows the lines and the records', daySystem(eve!.chat_id).includes('Called the bank.') && daySystem(eve!.chat_id).includes('[thread:t-open]'));
 
 // ---- The phone's way in ----

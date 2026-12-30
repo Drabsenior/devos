@@ -49,6 +49,7 @@ const acols = new Set((db.prepare('pragma table_info(approvals)').all() as any[]
 // chat_id: a chat asks, not a task (task_id is then ''). note_id: asked about a note before its batch starts (batch.ts). action: the button of a push or deploy ("Deploy").
 for (const c of ['suggested', 'reason', 'chat_id', 'action', 'note_id']) if (!acols.has(c)) db.exec(`alter table approvals add column ${c} text`);
 if (!cols.has('folder')) db.exec('alter table tasks add column folder text');   // a Claude Code session continued from the phone: its own folder (never a worktree)
+if (!cols.has('moved_to')) db.exec('alter table tasks add column moved_to text');   // started in the wrong project, then moved: the project it went to (movetask.ts)
 if (!cols.has('resume_failures')) db.exec('alter table tasks add column resume_failures integer not null default 0');
 for (const f of readdirSync(DATA)) if (f.startsWith('devos.sqlite')) chmodSync(`${DATA}${f}`, 0o600);
 
@@ -63,7 +64,7 @@ if (!new Set((db.prepare('pragma table_info(tasks)').all() as { name: string }[]
 export type Task = { id: string; project: string; prompt: string; status: string; branch: string | null; worktree: string | null;
   session_id: string | null; result: string | null; cost_usd: number | null; created_at: string; updated_at: string;
   base_branch: string | null; base_commit: string | null; merged_commit: string | null; resume_failures: number; allowed_rules: string | null;
-  auto_run: number; auto_started_at: string | null; auto_when: 'leftover' | 'reset'; auto_added_at: string | null; folder: string | null; next_message?: string | null;
+  auto_run: number; auto_started_at: string | null; auto_when: 'leftover' | 'reset'; auto_added_at: string | null; folder: string | null; moved_to?: string | null; next_message?: string | null;
   run_model?: string | null; run_effort?: string | null; run_mode?: string | null;
   run_request?: string | null; wait_reason?: string | null; wait_since?: string | null };
 export type Approval = { id: string; task_id: string; tool: string; input: string; title: string; status: string;

@@ -148,7 +148,7 @@ class _BriefScreenState extends State<BriefScreen> {
                       key: ValueKey('options-${msgs.last['id']}'),
                       options: replyOptions(msgs.last),
                       onSend: (t) async {
-                        await store.chatSay(widget.chatId, t);
+                        store.chatSay(widget.chatId, t);
                         _toEnd();
                       },
                     ),
@@ -157,15 +157,10 @@ class _BriefScreenState extends State<BriefScreen> {
               CaptureBar(
                 store: store,
                 hint: writing ? 'Claude is writing…' : widget.day ? 'Correct it, or add what you did…' : 'Answer, or tell it what you did…',
-                onText: (t) async {
-                  await store.chatSay(widget.chatId, t);
-                  _toEnd();
-                },
-                onVoice: (path) async {
-                  await store.chatVoiceFile(widget.chatId, path);
-                  _toEnd();
-                  return '';
-                },
+                to: 'chat:${widget.chatId}',
+                onText: (t) => store.chatSay(widget.chatId, t),
+                onVoice: (path) => store.chatSay(widget.chatId, '', audio: path),
+                onWent: (_) => _toEnd(),
               ),
             ]),
           );

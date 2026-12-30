@@ -26,10 +26,12 @@ require('readline').createInterface({ input: process.stdin }).on('line', l => {
 }).on('close', () => process.exit(0));
 `);
 chmodSync(`${scratch}/claude`, 0o755);
-Object.assign(process.env, { DEVOS_DATA: `${scratch}/data/`, DEVOS_PROJECTS: home, DEVOS_CLAUDE: `${scratch}/claude`, DEVOS_CLAUDE_PROJECTS: `${scratch}/claude-projects` });
+Object.assign(process.env, { DEVOS_DATA: `${scratch}/data/`, DEVOS_PROJECTS: home, DEVOS_CLAUDE: `${scratch}/claude`, DEVOS_CLAUDE_PROJECTS: `${scratch}/claude-projects`, DEVOS_MAX_TASKS: '8' });
 
 const checks: string[] = []; const check = (n: string, ok: boolean, d = '') => { checks.push(`${ok ? 'PASS' : 'FAIL'}  ${n}${d ? ` (${d})` : ''}`); console.log(checks.at(-1)); };
 const until = async (ok: () => boolean, ms = 15_000) => { const end = Date.now() + ms; while (Date.now() < end && !ok()) await new Promise(r => setTimeout(r, 100)); return ok(); };
+// Several stand-in builds are left running: room for all of them, whatever this Mac is doing (waiting is capacity-test.ts's).
+(await import('../src/capacity.ts')).setReadings(() => ({ pressure: 1, free_pct: 70, segments_pct: 12, load: 2 }));
 const { startTask, startInFolder, stop } = await import('../src/agent.ts');
 const { alsoOf, db, getTask, now } = await import('../src/db.ts');
 const { createIdea, ideaToTask, getIdea, updateIdea, startIdeas } = await import('../src/ideas.ts');

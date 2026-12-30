@@ -8,7 +8,7 @@ import { resolve } from 'node:path';
 if (!process.argv[2] || process.argv[2].startsWith('--')) throw new Error('scratch dir required');
 const scratch = resolve(process.argv[2]), real = process.argv.includes('--claude');
 rmSync(scratch, { recursive: true, force: true }); mkdirSync(`${scratch}/projects/demo`, { recursive: true });
-Object.assign(process.env, { DEVOS_DATA: `${scratch}/data/`, DEVOS_PROJECTS: `${scratch}/projects`, DEVOS_CLAUDE_PROJECTS: `${scratch}/claude-projects` });
+Object.assign(process.env, { DEVOS_DATA: `${scratch}/data/`, DEVOS_PROJECTS: `${scratch}/projects`, DEVOS_CLAUDE_PROJECTS: `${scratch}/claude-projects`, DEVOS_MAX_TASKS: '8' });
 const checks: string[] = []; const check = (n: string, ok: boolean, d = '') => { checks.push(`${ok ? 'PASS' : 'FAIL'}  ${n}${d && !ok ? ` (${d.replace(/\s+/g, ' ').slice(0, 400)})` : ''}`); console.log(checks.at(-1)); };
 const end = (): never => { const ok = checks.filter(c => c.startsWith('PASS')).length; console.log(`\n${ok}/${checks.length} passed`); process.exit(ok === checks.length ? 0 : 1); };
 
@@ -89,6 +89,8 @@ check('what is worth reading: a question or an offer, not code or links', ['Top 
   && !['Done, tests pass.', 'Uses `a ? b : c` now.', '```ts\nx ? 1 : 2\n```\nDone.', 'See https://x.test/?a=1'].some(mayAsk));
 
 // ---- The end of a build ----
+// Seven stand-in builds at once: room for all of them, whatever this Mac is doing (waiting is capacity-test.ts's).
+(await import('../src/capacity.ts')).setReadings(() => ({ pressure: 1, free_pct: 70, segments_pct: 12, load: 2 }));
 const start = (kind: string) => startTask('demo', `KIND-${kind}`).id;
 const id = Object.fromEntries(['FORGOT', 'PLAIN', 'OFFERED', 'SLOW', 'BROKEN', 'NOTHING', 'WAITS'].map(k => [k, start(k)]));
 const rested = (k: string) => until(() => ['done', 'waiting_you'].includes(getTask(id[k])!.status));

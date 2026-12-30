@@ -46,8 +46,8 @@ function followUp(taskId: string, chatId: string | null, text: string) {
 export function moreFor(t: Task, chatId: string | null, text: string): Built {
   if (t.status === 'merged') {
     followUp(t.id, chatId, text);
-    const at = getTask(t.id)!.base_commit;
-    return { how: 'sent', task_id: t.id, point: at ? { head: at, snap: at } : null, event: lastMessage(t.id) };
+    const now = getTask(t.id)!, waited = !!now.run_request, at = waited ? null : now.base_commit;   // waiting: no new copy yet
+    return { how: 'sent', task_id: t.id, point: at ? { head: at, snap: at } : null, event: lastMessage(t.id), waited };
   }
   if (WORKING.includes(t.status)) {
     const queued = [t.next_message, text].filter(Boolean).join('\n\n');
@@ -59,7 +59,7 @@ export function moreFor(t: Task, chatId: string | null, text: string): Built {
   }
   const point = checkpoint(t);
   followUp(t.id, chatId, text);
-  return { how: 'sent', task_id: t.id, point, event: lastMessage(t.id) };
+  return { how: 'sent', task_id: t.id, point, event: lastMessage(t.id), waited: !!getTask(t.id)!.run_request };
 }
 
 /** "Build" from the one box. Returns how it went: started, sent, or waiting for the build to finish. */

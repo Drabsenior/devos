@@ -13,7 +13,7 @@ import { startQueued } from './agent.ts';
 
 export type Check = { id: string; level: 'ok' | 'warn' | 'fail'; title: string; detail?: string };
 const plannedWorktree = (t: Task) => t.worktree ?? `${WORKTREES_DIR}/${t.project}-${t.id}`;
-const queued = () => db.prepare("select * from tasks where status = 'queued' order by created_at").all() as Task[];
+const queued = () => db.prepare("select * from tasks where status = 'queued' and run_request is null order by created_at").all() as Task[];
 
 export async function leaveCheck(): Promise<{ checks: Check[]; tasks: { task: Task; allow: Proposed[]; denied_before: Refused[] }[] }> {
   const tasks = queued();
@@ -43,7 +43,7 @@ export async function approveLeave(body: { tasks?: { id: string; rules?: string[
   const started: Task[] = [];
   if (body.away) setAway(true, 'before you leave');
   for (const { id, rules = [] } of body.tasks ?? []) {
-    const t = db.prepare("select * from tasks where id = ? and status = 'queued'").get(id) as Task | undefined;
+    const t = db.prepare("select * from tasks where id = ? and status = 'queued' and run_request is null").get(id) as Task | undefined;
     if (!t) throw new Error(`task ${id} is not queued`);
     const proposed = new Set(proposeRules(plannedWorktree(t)).allow.map(p => p.rule));
     const ok = rules.filter(r => proposed.has(r) && !danger(r));

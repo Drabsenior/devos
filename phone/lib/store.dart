@@ -2140,6 +2140,12 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  /// How many tasks work at once on the Mac; null: as many as suit it.
+  Future<void> setMaxTasks(int? max) async {
+    mac = await _post('/api/capacity', {'max': max});
+    notifyListeners();
+  }
+
   /// Go on where it stopped.
   Future<void> resume(String taskId) => _post('/api/tasks/$taskId/resume', {'message': 'continue'});
   /// Something for after what a build is doing now, typed or recorded: it waits on the Mac, which starts on it by itself when

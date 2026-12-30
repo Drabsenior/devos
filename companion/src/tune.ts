@@ -197,7 +197,8 @@ function copyOf(t: Pick<Tuning, 'chat_id' | 'task_id'>): Task | undefined {
   const own = t.task_id ?? (db.prepare('select coalesce(i.task_id, a.task_id) task from chats c left join ideas i on i.id = c.idea_id left join activities a on a.id = c.activity_id where c.id = ?')
     .get(t.chat_id) as { task: string | null } | undefined)?.task;
   const task = own ? getTask(own) : undefined;
-  return task?.worktree && !['merged', 'discarded', 'queued'].includes(task.status) && existsSync(task.worktree) ? task : undefined;
+  // 'queued' too: one that never started has no copy, and one waiting for room to take a follow-up still has its own (ADR 0041).
+  return task?.worktree && !['merged', 'discarded'].includes(task.status) && existsSync(task.worktree) ? task : undefined;
 }
 export function tuneFolder(chatId: string, project: string | null): string | null {
   return copyOf({ chat_id: chatId, task_id: null })?.worktree ?? (project ? repoDir(project) ?? linkedFolder(project) : null);

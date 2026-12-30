@@ -20,7 +20,7 @@ import { approvalView, dropAsk, queueAsk } from './asks.ts';
 import { activeTasks, noRoom as noRoomOnMac, waitingTasks } from './capacity.ts';
 import { db, alsoOf, now, getApproval, getTask, updateTask, type Approval, type Task } from './db.ts';
 import { emit, subscribe } from './events.ts';
-import { endIdleRun, resume, runStates, startQueued, stop } from './agent.ts';
+import { cancelWaiting, endIdleRun, resume, runStates, startQueued, stop } from './agent.ts';
 import { CONTINUE, hitLimit, setAutoRun, usedUp } from './autorun.ts';
 import { codeGuard } from './chat.ts';
 import { projectKnowledge } from './context.ts';
@@ -401,6 +401,7 @@ export function stopBatch(batchId: unknown) {
     if (n.carry_on) setNote(n, { ...(n.carry_on === 'limit' ? { state: 'cut_off' } : {}), carry_on: null, why: 'You stopped the batch before it could go on.' });
     if (t.status === 'paused_offline') emit(t.id, 'task', updateTask(t.id, { status: 'interrupted', result: 'Stopped from the phone' }));
     else if (t.status === 'running') stop(t.id);
+    else if (t.status === 'queued' && t.run_request) cancelWaiting(t.id);   // waiting for room: it must not start later
   }
   pumpSoon(); publish();
   return batchView();
@@ -850,10 +851,10 @@ async function afterRestart() {
   setBatchRow(b.id, { log: JSON.stringify([...log, { kind: 'restart', from: at, to: at, why: 'DevOS restarted' }]) });
   for (const n of cut) {
     const t = getTask(n.task_id!)!;
+    if (t.status === 'queued' && t.run_request) continue;   // the queue of ADR 0041 starts it, with what it was about to be told
     if (n.restarts >= MAX_RESTARTS) { setNote(n, { state: 'parked', why: `DevOS restarted ${n.restarts + 1} times while it worked, so it was set aside.` }); continue; }
     setNote(n, { restarts: n.restarts + 1 });
     if (t.session_id) { setNote(n, { carry_on: 'restart' }); continue; }
-    if (t.status === 'queued' && (t as any).run_request) continue;   // the queue of ADR 0020 starts it
     // Cut off before Claude had begun: nothing to go on from, so it starts afresh in a new copy.
     try { await discard(t.id); setNote(n, { state: 'queued', task_id: null, quiet: 0 }); }
     catch (e) { setNote(n, { state: 'failed', why: `It couldn't start again after a restart: ${(e as Error).message.slice(0, 200)}` }); }

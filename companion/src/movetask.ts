@@ -5,7 +5,7 @@
 import { repoDir, whyNoTasks } from './folders.ts';
 import { alsoOf, batchGoing, db, getTask, now, updateTask, type Task } from './db.ts';
 import { emit } from './events.ts';
-import { listProjects, startInFolder, startTask } from './agent.ts';
+import { listProjects, startInFolder, startTask, whyNotContinue } from './agent.ts';
 import { ownPick } from './claude.ts';
 import { changes, discard } from './review.ts';
 import { getIdea, updateIdea } from './ideas.ts';
@@ -76,9 +76,21 @@ export async function moveTask(id: string, project: string, where?: string): Pro
   if (project === t.project) return { task: t, kept: false };
   if (!listProjects().includes(project)) throw new Error(whyNoTasks(project));
 
-  if (t.status === 'queued') {   // no copy, no conversation yet
+  if (t.status === 'queued') {
+    // Waiting for room on the Mac (ADR 0041) with a message for a build that has its copy and conversation: not movable yet.
+    const waits = t.run_request ? (JSON.parse(t.run_request) as { kind: string }).kind : null;
+    if (waits === 'resume' || waits === 'fresh') throw new Error("a message is waiting to be sent to it: take that back first (Don't send), then move it");
+    // No copy, no conversation yet. One that will work in the developer's folder takes the new project's folder.
+    let folder = t.folder;
+    if (folder) {
+      folder = repoDir(project)!;
+      const why = whyNotContinue(folder);
+      if (why) throw new Error(why.replace('this session works', 'it is'));
+      if (db.prepare("select 1 from tasks where folder = ? and status in ('running', 'waiting_approval', 'queued')").get(folder))
+        throw new Error('A session from the phone is already working in that folder. Move it once that one has finished.');
+    }
     const others = othersOf(t, project);
-    const task = updateTask(id, { project, prompt: renamed(t.prompt, t, project), also: others.length ? JSON.stringify(others) : null });
+    const task = updateTask(id, { project, folder, prompt: renamed(t.prompt, t, project), also: others.length ? JSON.stringify(others) : null });
     bringAlong(task, task);
     emit(id, 'note', { text: `Moved here from ${t.project}.` });
     emit(id, 'task', task);

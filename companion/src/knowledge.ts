@@ -43,7 +43,9 @@ export function buildStands(t: Task): Stand {
   const on = day(t.updated_at);
   if (t.moved_to) return { state: 'dropped', says: `Started in the wrong project, stopped, and moved to ${t.moved_to} (${on}): its build is there` };
   switch (t.status) {
-    case 'queued': return { state: 'not_started', says: 'Queued to be built: not started yet' };
+    case 'queued': return t.run_request && ['resume', 'fresh'].includes(JSON.parse(t.run_request).kind)
+      ? { state: 'in_progress', says: 'A follow-up on it waits for room on the Mac: not finished' }
+      : { state: 'not_started', says: 'Queued to be built: not started yet' };
     case 'running': case 'waiting_approval': return { state: 'in_progress', says: 'Being worked on right now: not finished' };
     case 'waiting_you': case 'needs_you': return { state: 'in_progress', says: 'Started, not finished: it waits for something from the developer' };
     case 'paused_offline': return { state: 'in_progress', says: 'Started, not finished: paused while the Mac is offline' };

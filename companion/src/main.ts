@@ -7,7 +7,8 @@ import { PORT, bindHost, embeddedTailnet, token } from './config.ts';
 import { startTailnet } from './tailnet.ts';
 import { markInterrupted } from './db.ts';
 import { makeServer } from './server.ts';
-import { startWatchdog } from './agent.ts';
+import { startLine, startWatchdog } from './agent.ts';
+import { startMemguard, stopMemguard } from './memguard.ts';
 import { startPowerMonitor, publish, setOnline } from './power.ts';
 import { canReachApi } from './net.ts';
 import { startPush } from './push.ts';
@@ -36,6 +37,8 @@ markInterrupted();
 console.log(`${new Date().toISOString()} DevOS companion starting (pid ${process.pid})`);
 startPowerMonitor();
 startWatchdog();
+startMemguard();   // pauses test runs before the Mac runs out of memory (ADR 0041)
+startLine();       // tasks waiting for room on the Mac
 startPush();
 startAudioCleanup();
 void recoverUnfinished().catch(e => console.error('[voice] unfinished memos:', e));   // what a restart cut off
@@ -83,5 +86,5 @@ function listen() {
   });
 }
 listen();
-const stop = () => { console.log('stopping'); try { saveLives(); } catch (e) { console.error('[voice] saving a memo:', e); } stopAllDev(); killRun(); server.close(); process.exit(0); };
+const stop = () => { console.log('stopping'); stopMemguard(); try { saveLives(); } catch (e) { console.error('[voice] saving a memo:', e); } stopAllDev(); killRun(); server.close(); process.exit(0); };
 process.on('SIGINT', stop); process.on('SIGTERM', stop);

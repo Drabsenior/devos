@@ -12,8 +12,8 @@ import { claudeChoice, checkPick, movePick, setOwnPick, learnModel, modelLabel, 
 import { buildPick, deployPick, quickPick, LIGHT_RULE } from './auto.ts';
 import { replyRule } from './reply.ts';
 import { db, now, getTask, pendingApprovals, updateTask, alsoOf, copiesOf, type Task } from './db.ts';
-import { emit } from './events.ts';
-import { bringIn, changes, currentBranch, snapshot, takeBack, type startPoint } from './review.ts';
+import { emit, subscribe } from './events.ts';
+import { bringIn, changes, checkpoint, currentBranch, snapshot, takeBack, type Point, type startPoint } from './review.ts';
 import { canReachApi, looksOffline } from './net.ts';
 import { setBusy, setOnline, asleepMsSince } from './power.ts';
 import { guardFor, label, danger, withoutExclusions, remote, OUTWARD } from './memory.ts';
@@ -28,6 +28,7 @@ import { needTools, NEED_TOOLS, NEEDS_RULES, deliverHook, openNeeds, undelivered
 import { overview, recordsRule } from './knowledge.ts';
 import { projectKnowledge } from './context.ts';
 import { notify } from './push.ts';
+import { activeTasks, noRoom, waitingTasks } from './capacity.ts';
 import { homedir, tmpdir } from 'node:os';
 import { resolve, relative, isAbsolute, dirname } from 'node:path';
 import { batchGoing, inBatch, refusedRules } from './db.ts';
@@ -62,6 +63,92 @@ export function listProjects(): string[] {
 type Picked = string | { model?: unknown; effort?: unknown } | null;
 function takePick(tid: string, pick: Picked) { if (typeof pick === 'string') movePick(pick, `build:${tid}`); else if (checkPick(pick)) setOwnPick(`build:${tid}`, pick); }
 
+// ---- Room on the Mac (ADR 0041) ----
+// Every start goes through admit(): it runs now when the Mac has room, otherwise it waits its turn as a 'queued' task
+// that carries what to start (run_request). The oldest goes first; it survives a restart of the companion.
+type From = ReturnType<typeof startPoint>;
+/** What a follow-up's 'resumed' event also says (takeback.ts). A pick without a point gets one when it starts. */
+type Mark = { pick?: string; point?: Point | null; change?: string };
+type RunRequest = { kind: 'new'; from?: From } | { kind: 'folder' } | { kind: 'continue'; session: string; message: string }
+  | { kind: 'resume'; message: string; auto: boolean; from: string; mark?: Mark } | { kind: 'fresh'; message: string; from: string };
+
+function admit(taskId: string, req: RunRequest, force = false): Task {
+  const why = force ? null : waitingTasks() ? 'other tasks are ahead of it' : noRoom(activeTasks());
+  if (!why) return launch(taskId, req);
+  const task = updateTask(taskId, { status: 'queued', run_request: JSON.stringify(req), wait_reason: why, wait_since: now() });
+  emit(taskId, 'note', { text: `Waiting for room on the Mac: ${why}. It starts by itself.` });
+  emit(taskId, 'task', task); refreshBusy();
+  return task;
+}
+
+function launch(taskId: string, req: RunRequest): Task {
+  const waited = !!getTask(taskId)!.run_request;
+  const clear = { run_request: null, wait_reason: null, wait_since: null };
+  let task: Task;
+  if (req.kind === 'new') task = makeCopy(taskId, req.from);
+  else if (req.kind === 'resume' || req.kind === 'fresh') {
+    if (req.kind === 'resume' && req.from === 'merged') reopenCopy(getTask(taskId)!);
+    task = getTask(taskId)!;
+    const dir = task.worktree ?? task.folder;
+    if (!dir || !existsSync(dir)) throw new Error(task.folder ? `the folder ${task.folder} is gone` : "the task's copy of the project is gone");
+  } else task = getTask(taskId)!;
+  // What was taken back since the last run is said with the next thing said to it (takeback.ts).
+  const taken = task.took_back, mark = req.kind === 'resume' ? req.mark : undefined;
+  const marked = mark?.pick !== undefined && mark.point === undefined ? { ...mark, point: checkpoint(task) } : mark;
+  const fresh = req.kind === 'fresh' ? [req.message, taken, handover(task)].filter(Boolean).join('\n\n') : '';   // before its 'resumed' below
+  task = updateTask(taskId, { status: 'running', ...clear, ...(req.kind === 'resume' || req.kind === 'fresh' ? { took_back: null } : {}) });
+  if (waited) emit(taskId, 'note', { text: 'There is room on the Mac now: starting.' });
+  if (req.kind === 'resume') emit(taskId, 'resumed', { message: req.message, auto: req.auto, ...marked });
+  if (req.kind === 'fresh') emit(taskId, 'resumed', { message: req.message, auto: false, fresh: true });
+  emit(taskId, 'task', task);
+  const rules = req.kind === 'new' ? JSON.parse(task.allowed_rules ?? '[]') as string[] : [];
+  if (rules.length) emit(taskId, 'preapproved', { rules, labels: rules.map(label) });
+  if (req.kind === 'new') go(task, task.prompt);
+  else if (req.kind === 'folder') go(task, task.prompt, undefined, true);
+  else if (req.kind === 'continue') go(task, req.message, req.session, true, true);
+  else if (req.kind === 'fresh') go(task, fresh, undefined, true, false, req.message);
+  else go(task, taken ? `${taken}\n\n${req.message}` : req.message, task.session_id!, !req.auto);
+  return task;
+}
+
+const waitingRow = () => db.prepare("select * from tasks where status = 'queued' and run_request is not null order by wait_since, rowid limit 1").get() as Task | undefined;
+/** Start the task that has waited longest, if there's room. One per call, so its load shows before the next. */
+export function startWaiting(): Task | null {
+  const t = waitingRow(); if (!t) return null;
+  const why = noRoom(activeTasks());
+  if (why) { if (why !== t.wait_reason) emit(t.id, 'task', updateTask(t.id, { wait_reason: why })); return null; }
+  const req = JSON.parse(t.run_request!) as RunRequest;
+  try { return launch(t.id, req); }
+  catch (e) {   // e.g. its folder is gone: say so, and let the next one start
+    emit(t.id, 'error', { message: `couldn't start: ${(e as Error).message.slice(0, 300)}` });
+    const from = req.kind === 'resume' || req.kind === 'fresh' ? req.from : null;
+    const back = updateTask(t.id, { ...(from ? { status: from } : { status: 'failed', result: (e as Error).message.slice(0, 300) }), run_request: null, wait_reason: null, wait_since: null });
+    emit(t.id, 'task', from ? { ...back, quiet: true } : back);
+    return null;
+  }
+}
+
+/** Take a waiting task out of the line. A follow-up goes back to how its build was: the build itself is never touched.
+ *  False when it wasn't waiting for room (or is a new build: discard() removes that). */
+export function cancelWaiting(taskId: string): Task | null {
+  const t = getTask(taskId);
+  if (!t?.run_request || t.status !== 'queued') return null;
+  const req = JSON.parse(t.run_request) as RunRequest;
+  if (req.kind === 'new') return null;
+  // Not sent, so nothing that was waiting to follow it is sent either.
+  const followUp = req.kind === 'resume' || req.kind === 'fresh' ? req : null;
+  const back = updateTask(taskId, { status: followUp ? followUp.from : 'discarded', run_request: null, wait_reason: null, wait_since: null, next_message: null });
+  emit(taskId, 'note', { text: followUp ? `Not sent: ${followUp.message.slice(0, 200)}` : 'Removed before it started.' });
+  emit(taskId, 'task', { ...back, quiet: true }); refreshBusy();   // quiet: back to 'done' is not a task that just finished (push.ts)
+  return back;
+}
+
+/** Look for room every 10 s, and as soon as a task stops working. */
+export function startLine() {
+  setInterval(() => void startWaiting(), 10_000).unref();
+  subscribe(e => { if (e.kind === 'task' && (e.data as Task | null)?.status !== 'running' && waitingTasks()) setTimeout(() => void startWaiting(), 1000).unref(); });
+}
+
 /** Start a task now, or queue it for the "before you leave" check (its worktree is made when it starts). */
 export function startTask(project: string, prompt: string, queue = false, also: string[] = [], pick: Picked = null): Task {
   for (const p of [project, ...also]) if (!listProjects().includes(p)) throw new Error(`unknown project: ${p}`);
@@ -79,12 +166,21 @@ export function startTask(project: string, prompt: string, queue = false, also: 
   return startQueued(tid, []);
 }
 
-/** Make the task's worktree from the project's current branch and run it, with `rules` allowed without asking (ADR 0008).
- *  `from`: start on top of finished builds that aren't merged yet (a batch, ADR 0025). */
-export function startQueued(taskId: string, rules: string[], from: ReturnType<typeof startPoint> = null): Task {
+/** Run a queued task in its own copy, with `rules` allowed without asking (ADR 0008), when the Mac has room. `from`: start on top
+ *  of finished builds that aren't merged yet (a batch, ADR 0025). `now`: the developer tapped "Start now" on one that was
+ *  waiting for room, so it starts regardless. */
+export function startQueued(taskId: string, rules: string[], from: From = null, now = false): Task {
   const q = getTask(taskId);
   if (!q || q.status !== 'queued') throw new Error('task is not queued');
-  // `from` is for the task's own project; its other copies start from their branch as it is.
+  if (q.run_request) return now ? launch(taskId, JSON.parse(q.run_request)) : q;
+  updateTask(taskId, { allowed_rules: JSON.stringify(rules) });
+  return admit(taskId, { kind: 'new', from });
+}
+
+/** The task's copy of each project it works in, from that project's current branch. `from` is for the task's own project;
+ *  its other copies start from their branch as it is. */
+function makeCopy(taskId: string, from: From = null): Task {
+  const q = getTask(taskId)!;
   // Every project's folder and branch looked at before any copy is made; a copy that fails takes the made ones with it.
   const copies = [q.project, ...alsoOf(q).map(c => c.project)].map(project => {
     const repo = repoDir(project);
@@ -106,12 +202,8 @@ export function startQueued(taskId: string, rules: string[], from: ReturnType<ty
     throw e;
   }
   const [own, ...others] = copies.map(c => ({ project: c.project, worktree: c.worktree, base_branch: c.base.branch, base_commit: c.base.commit }));
-  const task = updateTask(taskId, { status: 'running', worktree: own.worktree, base_branch: own.base_branch, base_commit: own.base_commit,
-    builds_on: JSON.stringify(from?.builds_on ?? []), allowed_rules: JSON.stringify(rules), ...(others.length ? { also: JSON.stringify(others) } : {}) });
-  emit(taskId, 'task', task);
-  if (rules.length) emit(taskId, 'preapproved', { rules, labels: rules.map(label) });
-  go(task, task.prompt);
-  return task;
+  return updateTask(taskId, { worktree: own.worktree, base_branch: own.base_branch, base_commit: own.base_commit,
+    builds_on: JSON.stringify(from?.builds_on ?? []), ...(others.length ? { also: JSON.stringify(others) } : {}) });
 }
 
 /** Continue one of the developer's own Claude Code sessions from the phone (asked 2026-12-16): a copy of the
@@ -154,16 +246,13 @@ export function startInFolder(project: string, prompt: string, pick: Picked = nu
   if (!folder) throw new Error(`${project} has no folder on the Mac`);
   const why = whyNotContinue(folder);
   if (why) throw new Error(why.replace('this session works', 'it is'));
-  const open = db.prepare("select id from tasks where folder = ? and status in ('running', 'waiting_approval')").get(folder) as { id: string } | undefined;
+  const open = db.prepare("select id from tasks where folder = ? and status in ('running', 'waiting_approval', 'queued')").get(folder) as { id: string } | undefined;
   if (open) throw new FolderBusy();
   const tid = id(); const t = now();
   db.prepare('insert into tasks (id, project, prompt, status, folder, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?)')
-    .run(tid, project, prompt, 'running', folder, t, t);
+    .run(tid, project, prompt, 'queued', folder, t, t);
   takePick(tid, pick);
-  const task = getTask(tid)!;
-  emit(tid, 'task', task);
-  go(task, prompt, undefined, true);
-  return task;
+  return admit(tid, { kind: 'folder' });
 }
 
 export async function continueSession(sessionId: string, message: string): Promise<Task> {
@@ -173,41 +262,32 @@ export async function continueSession(sessionId: string, message: string): Promi
   if (why) throw new Error(why);
   const busy = liveSessions().find(l => l.id === sessionId && (l.status === 'working' || l.status === 'running_tool'));
   if (busy) throw new Error("It's busy at the Mac right now. Wait until it stops, then continue it here.");
-  const open = db.prepare("select id from tasks where folder = ? and status in ('running', 'waiting_approval')").get(a.cwd) as { id: string } | undefined;
+  const open = db.prepare("select id from tasks where folder = ? and status in ('running', 'waiting_approval', 'queued')").get(a.cwd) as { id: string } | undefined;
   if (open) throw new Error('A session continued from the phone is already working in this folder. Follow up there instead.');
   const tid = id(); const t = now();
   db.prepare('insert into tasks (id, project, prompt, status, folder, session_id, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(tid, a.project ?? 'general', `${a.title ? `${a.title}: ` : ''}${message}`, 'running', a.cwd, sessionId, t, t);
-  const task = getTask(tid)!;
-  emit(tid, 'task', task);
+    .run(tid, a.project ?? 'general', `${a.title ? `${a.title}: ` : ''}${message}`, 'queued', a.cwd, sessionId, t, t);
   emit(tid, 'continued', { session: sessionId, folder: a.folder, title: a.title });
-  go(task, message, sessionId, true, true);
-  return task;
+  return admit(tid, { kind: 'continue', session: sessionId, message });
 }
 
 const RESUMABLE = ['paused_offline', 'needs_you', 'interrupted', 'failed', 'done', 'waiting_you', 'merged'];
 
 /** Continue a task's own session in its worktree: "continue" after a pause, or a follow-up from the phone. */
-export function resume(taskId: string, message = 'continue', auto = false, mark: Record<string, unknown> | ((t: Task) => Record<string, unknown>) = {}): Task {
-  let t = getTask(taskId);
+export function resume(taskId: string, message = 'continue', auto = false, mark?: Mark): Task {
+  const t = getTask(taskId);
   if (!t) throw new Error('unknown task');
   if (!RESUMABLE.includes(t.status)) throw new Error(`task is ${t.status}`);
-  const sessionId = t.session_id;
-  if (!sessionId) throw new Error('task has no session to resume');
+  if (!t.session_id) throw new Error('task has no session to resume');
   if (t.status === 'merged') {
     if (auto) throw new Error('a merged task only continues when you ask');
     if (!message.trim() || message.trim() === 'continue') throw new Error("Say what's still wrong or what to do next.");
-    t = reopenCopy(t);
+  } else {
+    const dir = t.worktree ?? t.folder;
+    if (!dir || !existsSync(dir)) throw new Error(t.folder ? `the folder ${t.folder} is gone` : "the task's copy of the project is gone");
   }
-  const dir = t.worktree ?? t.folder;
-  if (!dir || !existsSync(dir)) throw new Error(t.folder ? `the folder ${t.folder} is gone` : "the task's copy of the project is gone");
   if (!message.trim()) throw new Error('empty message');
-  const told = t.took_back ? `${t.took_back}\n\n${message}` : message;
-  const task = updateTask(taskId, { status: 'running', took_back: null });
-  emit(taskId, 'resumed', { message, auto, ...(typeof mark === 'function' ? mark(t) : mark) });
-  emit(taskId, 'task', task);
-  go(task, told, sessionId, !auto);
-  return task;
+  return admit(taskId, { kind: 'resume', message, auto, from: t.status, mark });
 }
 
 const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max).trimEnd()}…` : s);
@@ -239,12 +319,7 @@ export function startFresh(taskId: string, message: string): Task {
   if (!t.worktree) throw new Error('this task worked in your folder, not its own copy');
   if (!existsSync(t.worktree)) throw new Error("the task's copy of the project is gone");
   if (!message.trim()) throw new Error('empty message');
-  const prompt = [message, t.took_back, handover(t)].filter(Boolean).join('\n\n');
-  const task = updateTask(taskId, { status: 'running', took_back: null });
-  emit(taskId, 'resumed', { message, auto: false, fresh: true });
-  emit(taskId, 'task', task);
-  go(task, prompt, undefined, true, false, message);
-  return task;
+  return admit(taskId, { kind: 'fresh', message, from: t.status });
 }
 
 /** "Fit it in" (ADR 0025): a finished build that conflicts with its base branch. DevOS brings the branch into the build's copy,
@@ -339,7 +414,7 @@ export function keepWaiting(taskId: string) {
 
 function refreshBusy() {
   const paused = (db.prepare("select count(*) n from tasks where status = 'paused_offline'").get() as any).n;
-  setBusy(live.size > 0 || paused > 0);
+  setBusy(live.size > 0 || paused > 0 || waitingTasks() > 0);   // one waiting for room must not wait out a sleep
 }
 
 const UNATTENDED = `This task was started automatically while the developer is away (DevOS runs queued work before their

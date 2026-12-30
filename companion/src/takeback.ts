@@ -4,12 +4,13 @@
 // developer's own checkout is never reset: there Claude is told to undo what it changed.
 import { db, getApproval, getTask, updateTask, type Approval, type Task } from './db.ts';
 import { emit } from './events.ts';
-import { resume, stopAndWait } from './agent.ts';
-import { checkpoint, replaceCopy, restore, type Point } from './review.ts';
+import { cancelWaiting, resume, stopAndWait } from './agent.ts';
+import { replaceCopy, restore, type Point } from './review.ts';
 import { approvalView } from './asks.ts';
 
 /** What a pick set going, kept so it can be taken back. */
-export type Built = { how: 'started' | 'sent' | 'queued'; task_id: string; point?: Point | null; text?: string; event?: number };
+/** `waited`: sent while the Mac had no room, so its message was written down only when it started. */
+export type Built = { how: 'started' | 'sent' | 'queued'; task_id: string; point?: Point | null; text?: string; event?: number; waited?: boolean };
 
 const UNFINISHED = ['queued', 'running', 'waiting_approval', 'paused_offline', 'needs_you', 'waiting_you'];
 
@@ -17,6 +18,8 @@ const UNFINISHED = ['queued', 'running', 'waiting_approval', 'paused_offline', '
 export async function halt(id: string): Promise<Task> {
   db.prepare('update tasks set next_message = null, auto_run = 0 where id = ?').run(id);
   await stopAndWait(id);
+  // Waiting for room (ADR 0041): what it was about to be told isn't sent, and a new build doesn't start.
+  if (getTask(id)!.run_request && !cancelWaiting(id)) updateTask(id, { run_request: null, wait_reason: null, wait_since: null });
   const t = getTask(id)!;
   if (!UNFINISHED.includes(t.status)) return t;
   const stopped = updateTask(id, { status: 'interrupted' });
@@ -56,6 +59,10 @@ export async function takeBack(built: Built[]): Promise<string[]> {
       said.push(`Took back the message waiting for the build in ${t.project}.`);
       continue;
     }
+    if (b.waited && added(t.id, b.event) === 0 && cancelWaiting(t.id)) {   // still waiting for room: it just doesn't go
+      said.push(`Took back the message waiting for the build in ${t.project}.`);
+      continue;
+    }
     if (b.how === 'started') {
       const own = built.filter(x => x !== b && x.task_id === b.task_id).length;   // follow-ups from this same pick
       if (added(t.id) > own) { await halt(t.id); said.push(`Stopped the build in ${t.project}. You had added to it, so its work is kept.`); continue; }
@@ -65,7 +72,7 @@ export async function takeBack(built: Built[]): Promise<string[]> {
     }
     // More was said to it since, on its own page: putting the files back would take that work too.
     const later = built.filter(x => x !== b && x.task_id === b.task_id && (x.event ?? 0) > (b.event ?? 0)).length;
-    const mine = b.event === undefined || added(t.id, b.event) <= later;
+    const mine = b.event === undefined || added(t.id, b.event) <= later + (b.waited ? 1 : 0);
     const halted = await halt(t.id), undone = mine && putBack(halted, b.point);
     updateTask(t.id, { took_back: takenBack(undone) });
     said.push(undone ? `Stopped the build in ${t.project} and put its files back.` : `Stopped the build in ${t.project}. What it had changed is still there.`);
@@ -95,10 +102,14 @@ function lastPick(id: string): { pick: string; point: Point | null } | null {
 
 /** A pick from the buttons under a build's question. Another pick after it replaces it. */
 export const pickForBuild = (id: string, pick: string): Promise<Task> => inTurn(`task:${id}`, async () => {
-  const t = getTask(id);
+  let t = getTask(id);
   if (!t) throw new Error('unknown task');
+  if (t.run_request && t.status === 'queued') {   // the pick before is still waiting for room: it never ran
+    if ((JSON.parse(t.run_request) as { mark?: { pick?: string } }).mark?.pick === pick) return t;
+    if (cancelWaiting(id)) t = getTask(id)!;
+  }
   const first = lastPick(id);
-  if (!first) return resume(id, pick, false, copy => ({ pick, point: checkpoint(copy) }));   // a merged build gets its copy first
+  if (!first) return resume(id, pick, false, { pick });   // its point is taken when it starts (a merged build gets its copy first)
   if (first.pick === pick) return t;   // the same again
   if (t.status === 'merged') throw new Error('What you picked first is already merged: say what to change instead.');
   const undone = putBack(await halt(id), first.point);

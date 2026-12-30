@@ -206,7 +206,7 @@ class _AddSheet extends StatelessWidget {
     final theme = Theme.of(context);
     const unfinished = {'queued', 'interrupted', 'failed', 'needs_you'};
     final tasks = store.sortedTasks
-        .where((t) => unfinished.contains(t['status']) && t['auto_run'] != 1 && (t['status'] == 'queued' || t['session_id'] != null))
+        .where((t) => unfinished.contains(t['status']) && t['auto_run'] != 1 && !waitsForRoom(t) && (t['status'] == 'queued' || t['session_id'] != null))
         .toList();
     final notes = store.ideas.values.where((i) => i['status'] == 'idea' && i['has_code'] == true).toList()
       ..sort((a, b) => noteRank(a).compareTo(noteRank(b)));

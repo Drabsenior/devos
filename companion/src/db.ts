@@ -67,7 +67,7 @@ if (!new Set((db.prepare('pragma table_info(tasks)').all() as { name: string }[]
   // What the latest run used (asked 2026-12-18: show which Claude a build runs on): model id, effort, permission mode, and
   // run_why: Auto's reason when Auto picked, null when it didn't.
   for (const k of ['run_model', 'run_effort', 'run_mode', 'run_why']) if (!c.has(k)) db.exec(`alter table tasks add column ${k} text`); }
-// Waiting for room on the Mac (ADR 0020): status 'queued' plus what to start when there is room, why it waits, and since when.
+// Waiting for room on the Mac (ADR 0041): status 'queued' plus what to start when there is room, why it waits, and since when.
 { const c = new Set((db.prepare('pragma table_info(tasks)').all() as { name: string }[]).map(c => c.name));
   for (const k of ['run_request', 'wait_reason', 'wait_since', 'next_message', 'up_next'])   // next_message, up_next: session.ts
     if (!c.has(k)) db.exec(`alter table tasks add column ${k} text`); }

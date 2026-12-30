@@ -1,5 +1,10 @@
 import 'package:flutter/material.dart';
 
+/// At the end of a section's heading; cut short when large text leaves it too little room.
+Widget headLink(String words, VoidCallback onTap) => Expanded(
+      child: Align(alignment: Alignment.centerRight, child: TextButton(onPressed: onTap, child: Text(words, maxLines: 1, overflow: TextOverflow.ellipsis))),
+    );
+
 /// A long list on Home (asked 2026-12-22): only its first few items, so it doesn't push the rest of the page down.
 /// "Show more" opens all of it, "Show less" folds it again. Folded each time the app opens.
 class FoldedSection extends StatefulWidget {

@@ -16,6 +16,7 @@ import 'reminders_screen.dart';
 import 'home.dart';
 import 'ideas_screen.dart';
 import 'jobs_screen.dart';
+import 'look.dart';
 import 'manager_screen.dart';
 import 'notices.dart';
 import 'prompts_screen.dart';
@@ -235,9 +236,9 @@ class _Rail extends StatelessWidget {
 
   Widget _bar(BuildContext context, double height) {
     final theme = Theme.of(context);
-    // In a low window the icons sit closer together, so that all of them show: the sections, "+" and Claude for builds; 65 is
+    // In a low window the icons sit closer together, so that all of them show: the sections, "+", Claude for builds and Design; 65 is
     // the rest of the bar (its line, the dot, the space at both ends).
-    final each = ((height - 65) / (_sections.length + 2)).clamp(30.0, 46.0);
+    final each = ((height - 65) / (_sections.length + 3)).clamp(30.0, 46.0);
     Widget item(IconData icon, String tip, bool on, VoidCallback onTap, {int badge = 0}) => Tooltip(
           message: tip,
           waitDuration: const Duration(milliseconds: 300),
@@ -245,9 +246,9 @@ class _Rail extends StatelessWidget {
             padding: EdgeInsets.symmetric(horizontal: 8, vertical: each < 40 ? 1 : 3),
             child: Material(
               color: on ? theme.colorScheme.secondaryContainer : Colors.transparent,
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: rounded(context, 10),
               child: InkWell(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: rounded(context, 10),
                 onTap: onTap,
                 child: SizedBox(
                   width: 44,
@@ -289,6 +290,7 @@ class _Rail extends StatelessWidget {
             false,
             () => showClaudePicker(context, store),
           ),
+          item(Icons.palette_outlined, 'Design: corners, colors, text, spacing, sections', false, looks.show),
           // Only when the companion isn't answering: on the Mac itself there's nothing else to know about the connection.
           if (!store.live)
             Tooltip(

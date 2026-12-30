@@ -28,6 +28,7 @@ import 'activities_screen.dart';
 import 'due_screen.dart' show DueCard, DueScreen, daysUntil, dueWhen;
 import 'folded.dart';
 import 'jobs_screen.dart';
+import 'look.dart';
 import 'manager_screen.dart';
 import 'sessions.dart';
 import 'talking.dart';
@@ -124,9 +125,10 @@ class HomeScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: store,
+    listenable: Listenable.merge([store, looks]),
     builder: (context, _) {
       final theme = Theme.of(context);
+      final gaps = LookSizes.of(context).spacing;
       // Notes you put on your Today list, in your order.
       final todayNotes = store.ideas.values.where((i) => i['priority'] == 'today' && onList(i)).toList()
         ..sort((a, b) => ((a['priority_rank'] as num?) ?? 1e9).compareTo((b['priority_rank'] as num?) ?? 1e9));
@@ -182,7 +184,7 @@ class HomeScreen extends StatelessWidget {
 
       // The parts of Home: on the phone one list under the tiles; on the desktop, columns side by side.
       Widget section(String title, int n, String about) => Padding(
-            padding: const EdgeInsets.only(top: 24, bottom: 8),
+            padding: spaced(context, const EdgeInsets.only(top: 24, bottom: 8)),
             child: Semantics(
               container: true,
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -275,7 +277,7 @@ class HomeScreen extends StatelessWidget {
                     ),
                   for (final i in dueNotes)
                     Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
+                      padding: spaced(context, const EdgeInsets.only(bottom: 8)),
                       // One whose build has ended says what it needs you for, with the buttons for it (asked 2026-12-28).
                       child: swipeNote(context, store, i, radius: 20, nextStepOf(i) != null ? NextStepCard(store: store, idea: i, onHome: true) : Card(
                         margin: EdgeInsets.zero,
@@ -298,16 +300,15 @@ class HomeScreen extends StatelessWidget {
       final readyToStart = ready.isEmpty
           ? const <Widget>[]
           : [
-              const SizedBox(height: 24),
+              SizedBox(height: 24 * gaps),
               Row(children: [
                 Text('Ready to start', style: theme.textTheme.titleLarge),
-                const Spacer(),
-                if (ready.length > 2) TextButton(onPressed: () => onTab != null ? onTab!(1) : go(NotesScreen(store: store)), child: Text('See all ${ready.length}')),
+                if (ready.length > 2) headLink('See all ${ready.length}', () => onTab != null ? onTab!(1) : go(NotesScreen(store: store))),
               ]),
               const SizedBox(height: 8),
               for (final i in ready.take(2))
                 Card(
-                  margin: const EdgeInsets.only(bottom: 8),
+                  margin: spaced(context, const EdgeInsets.only(bottom: 8)),
                   child: ListTile(
                     leading: Icon(i['kind'] == 'fix' ? Icons.build_outlined : Icons.task_alt, color: theme.colorScheme.primary),
                     title: Text('${i['title']}', maxLines: 2, overflow: TextOverflow.ellipsis),
@@ -320,15 +321,11 @@ class HomeScreen extends StatelessWidget {
       final today = <Widget>[
             // Today: your own list for today (notes you marked), this morning's brief and its picks, then every thread.
             if (store.threads.isNotEmpty || store.brief != null || todayNotes.isNotEmpty || (store.due?['items'] as List? ?? const []).isNotEmpty) ...[
-              const SizedBox(height: 24),
+              SizedBox(height: 24 * gaps),
               Row(children: [
                 Text('Today', style: theme.textTheme.titleLarge),
-                const Spacer(),
-                TextButton(
-                  onPressed: () => go(ThreadsScreen(store: store)),
-                  // Open and moving (not the ones untouched for two weeks: those wait for a keep-or-drop on the Threads page).
-                  child: Text('All threads · ${store.threads.where((t) => t['status'] == 'open' && t['stale'] != true).length} open'),
-                ),
+                // Open and moving (not the ones untouched for two weeks: those wait for a keep-or-drop on the Threads page).
+                headLink('All threads · ${store.threads.where((t) => t['status'] == 'open' && t['stale'] != true).length} open', () => go(ThreadsScreen(store: store))),
               ]),
               const SizedBox(height: 4),
               DueCard(store: store),
@@ -352,6 +349,32 @@ class HomeScreen extends StatelessWidget {
                 ),
               BriefCard(store: store),
             ],
+      ];
+      // A new DevOS for this phone comes before everything: until it's installed, nothing below looks as it should.
+      final installFirst = !onMac && install?.button != null && (store.waits?['install'] as Json?)?['later'] != true;
+      // In the order you gave them, without those you hid (look.dart).
+      final parts = <String, List<Widget> Function()>{
+        'glance': () => [glance],
+        'batch': () => [BatchCard(store: store)],
+        'sessions': () => [SessionsSection(store: store)],
+        'waiting': () => [waitingLine],
+        'needs': () => [needs],
+        'reminders': () => [reminders],
+        'today': () => today,
+        'ready': () => readyToStart,
+      };
+      final order = shownSections(looks.now,
+          waits: approvals.isNotEmpty || asked.isNotEmpty || stuck.isNotEmpty, install: installFirst);
+      final page = [
+        for (final s in order) ...parts[s]!(),
+        if (order.isEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 48),
+            child: Column(children: [
+              const Text('Every section is hidden.', textAlign: TextAlign.center),
+              TextButton(onPressed: looks.show, child: const Text('Open Design to bring them back')),
+            ]),
+          ),
       ];
       return Scaffold(
         appBar: AppBar(
@@ -393,40 +416,21 @@ class HomeScreen extends StatelessWidget {
                 ),
               )
             : onMac
-            ? _columns([SessionsSection(store: store)], [BatchCard(store: store), waitingLine, needs, reminders], [...today, ...readyToStart])
-            : ListView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
-          children: [
-            glance,
-            // A new DevOS for this phone comes before everything: until it's installed, nothing below looks as it should.
-            if (install?.button != null && (store.waits?['install'] as Json?)?['later'] != true) waitingLine,
-            BatchCard(store: store),
-            SessionsSection(store: store),
-            if (install?.button == null || (store.waits?['install'] as Json?)?['later'] == true) waitingLine,
-            needs,
-            reminders,
-            ...today,
-            ...readyToStart,
-          ],
-        ),
+            ? _columns(order.isEmpty ? [page] : [for (final c in columnsFor(looks.now, order)) [for (final s in c) ...parts[s]!()]])
+            : ListView(padding: EdgeInsets.fromLTRB(16 * gaps, 8, 16 * gaps, 120), children: page),
       );
     },
   );
 
   /// The desktop's Overview: what needs you, what's working, and today, side by side when the window is wide.
-  Widget _columns(List<Widget> a, List<Widget> b, List<Widget> c) => LayoutBuilder(builder: (context, box) {
-        Widget col(List<Widget> kids) => ListView(padding: const EdgeInsets.fromLTRB(20, 0, 20, 40), children: kids);
-        if (box.maxWidth >= 1100) {
-          return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Expanded(child: col(a)),
-            Expanded(child: col(b)),
-            Expanded(child: col(c)),
-          ]);
-        }
-        if (box.maxWidth >= 720) {
-          return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [Expanded(child: col([...a, ...b])), Expanded(child: col(c))]);
-        }
-        return col([...a, ...b, ...c]);
+  Widget _columns(List<List<Widget>> cols) => LayoutBuilder(builder: (context, box) {
+        final gaps = LookSizes.of(context).spacing;
+        Widget col(List<Widget> kids) => ListView(padding: EdgeInsets.fromLTRB(20 * gaps, 0, 20 * gaps, 40), children: kids);
+        final fit = box.maxWidth >= 1100 ? 3 : box.maxWidth >= 720 ? 2 : 1;
+        // Too narrow for all: the first ones in one column.
+        final joined = cols.length <= fit ? cols : [[for (final c in cols.take(cols.length - fit + 1)) ...c], ...cols.skip(cols.length - fit + 1)];
+        if (joined.length == 1) return col(joined.single);
+        return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [for (final c in joined) Expanded(child: col(c))]);
       });
 
   Widget _usageChip(BuildContext context, String label, Json? w, VoidCallback onTap) {
@@ -480,7 +484,7 @@ class _Glance extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+          padding: spaced(context, const EdgeInsets.fromLTRB(12, 10, 10, 10)),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
               dot == null ? Icon(icon, size: 14, color: theme.colorScheme.onSurfaceVariant) : Icon(Icons.circle, size: 10, color: dot),
@@ -525,7 +529,7 @@ class _DueCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Card(
-    margin: const EdgeInsets.only(bottom: 8),
+    margin: spaced(context, const EdgeInsets.only(bottom: 8)),
     color: Theme.of(context).colorScheme.tertiaryContainer,
     child: ListTile(
       leading: Icon(icon),
@@ -707,6 +711,15 @@ class AppMenu extends StatelessWidget {
           'Projects',
           'Names and descriptions',
           () => go(ProjectsListScreen(store: store)),
+        ),
+        item(
+          Icons.palette_outlined,
+          'Design',
+          'Corners, colors, text, spacing, sections',
+          () {
+            Navigator.pop(context);
+            looks.show();
+          },
         ),
         const Divider(indent: 28, endIndent: 28),
         item(

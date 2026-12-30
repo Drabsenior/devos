@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import 'busy.dart';
 import 'ideas_screen.dart' show inDone, notMerged, projectLabel;
+import 'look.dart';
 import 'mac_attention.dart';
 import 'next_step.dart' show askClaudeToFix;
 import 'note_screen.dart' show showNote;
@@ -77,7 +78,7 @@ class WaitingBanner extends StatelessWidget {
             padding: rounded ? const EdgeInsets.only(top: 12) : EdgeInsets.zero,
             child: Material(
               color: theme.colorScheme.tertiaryContainer,
-              borderRadius: rounded ? BorderRadius.circular(20) : null,
+              borderRadius: rounded ? BorderRadius.circular(LookSizes.of(context).corner(20)) : null,
               clipBehavior: rounded ? Clip.antiAlias : Clip.none,
               child: InkWell(
                 onTap: open,
@@ -182,7 +183,7 @@ class _WaitingScreenState extends State<WaitingScreen> {
                           if (done.isEmpty) nothing('Nothing merged or done in the last month.'),
                           for (final d in done)
                             Card(
-                              margin: const EdgeInsets.only(bottom: 8),
+                              margin: spaced(context, const EdgeInsets.only(bottom: 8)),
                               child: ListTile(
                                 leading: Icon(d.task != null ? Icons.merge : Icons.task_alt, color: Colors.green),
                                 title: Text(d.title, maxLines: 2, overflow: TextOverflow.ellipsis),
@@ -245,7 +246,7 @@ class InstallCard extends StatelessWidget {
     if (step == null) return const SizedBox.shrink();
     final now = install['building'] as Json?;
     return Card(
-      margin: const EdgeInsets.only(top: 8, bottom: 4),
+      margin: spaced(context, const EdgeInsets.only(top: 8, bottom: 4)),
       color: theme.colorScheme.tertiaryContainer,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
@@ -311,7 +312,7 @@ class BuildStepCard extends StatelessWidget {
     void go(Widget w) => Navigator.push(context, MaterialPageRoute(builder: (_) => w));
     final files = List<String>.from((step['conflicts'] as List?) ?? const []);
     return Card(
-      margin: const EdgeInsets.only(bottom: 8),
+      margin: spaced(context, const EdgeInsets.only(bottom: 8)),
       child: InkWell(
         onTap: () => go(TaskScreen(store: store, taskId: id)),
         child: Padding(

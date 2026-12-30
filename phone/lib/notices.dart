@@ -20,6 +20,7 @@ import 'usage_screen.dart';
 import 'brief_screen.dart';
 import 'threads_screen.dart';
 import 'due_screen.dart' show DueScreen;
+import 'look.dart';
 import 'reminders_screen.dart';
 import 'waiting.dart' show WaitingScreen;
 import 'windows.dart';
@@ -342,7 +343,7 @@ class _NoticePopupState extends State<NoticePopup> {
                 elevation: 10,
                 shadowColor: Colors.black54,
                 color: bg,
-                borderRadius: BorderRadius.circular(24),
+                borderRadius: rounded(context, 24),
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
                   child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [

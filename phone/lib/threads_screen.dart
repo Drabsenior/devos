@@ -11,6 +11,7 @@ import 'live_screen.dart' show LiveSessionScreen;
 import 'prompts_screen.dart' show ago;
 import 'screens.dart' show HomeButton, TaskScreen;
 import 'due_screen.dart' show DueEditor, dueDay, daysUntil;
+import 'look.dart';
 import 'phone_notes.dart' show WaitingLines, closeSheet, tellSent;
 import 'project_picker.dart';
 import 'store.dart';
@@ -51,7 +52,7 @@ class ThreadRow extends StatelessWidget {
     final building = t['task_id'] != null && const ['running', 'waiting_approval', 'queued', 'paused_offline'].contains(store.tasks[t['task_id']]?['status']);
     final what = done ? '${t['done'] ?? ''}' : '${(t['left'] as String?)?.isNotEmpty == true ? t['left'] : t['next'] ?? ''}';
     return Card(
-      margin: const EdgeInsets.only(bottom: 8),
+      margin: spaced(context, const EdgeInsets.only(bottom: 8)),
       child: ListTile(
         leading: number != null
             ? CircleAvatar(radius: 14, child: Text('$number', style: const TextStyle(fontSize: 13)))
@@ -341,11 +342,15 @@ class _BriefCardState extends State<BriefCard> {
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Row(children: [
         Text("Today's picks", style: theme.textTheme.titleMedium),
-        const Spacer(),
-        TextButton.icon(
-          icon: const Icon(Icons.forum_outlined, size: 18),
-          label: const Text('Open the brief'),
-          onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => BriefScreen(store: widget.store, chatId: b['chat_id'] as String))),
+        Expanded(
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              icon: const Icon(Icons.forum_outlined, size: 18),
+              label: const Text('Open the brief', maxLines: 1, overflow: TextOverflow.ellipsis),
+              onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => BriefScreen(store: widget.store, chatId: b['chat_id'] as String))),
+            ),
+          ),
         ),
       ]),
       if (asks > 0)
@@ -581,7 +586,7 @@ class _QuestionCardState extends State<QuestionCard> {
               ? "Not yet: I'll ask again in a few days"
               : 'You said: "$a" · now ${threadStatus(t).toLowerCase()}';
       return Card(
-        margin: const EdgeInsets.only(bottom: 8),
+        margin: spaced(context, const EdgeInsets.only(bottom: 8)),
         child: ListTile(
           leading: Icon(a == 'no' ? Icons.schedule : Icons.check_circle_outline, color: a == 'no' ? null : Colors.green),
           title: Text(said, maxLines: 3, overflow: TextOverflow.ellipsis),
@@ -591,7 +596,7 @@ class _QuestionCardState extends State<QuestionCard> {
       );
     }
     return Card(
-      margin: const EdgeInsets.only(bottom: 8),
+      margin: spaced(context, const EdgeInsets.only(bottom: 8)),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 12, 12, 8),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [

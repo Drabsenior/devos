@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'choices.dart';
 import 'inbox_screen.dart' show CaptureBar;
 import 'kept.dart' show Sent;
+import 'look.dart';
 import 'note_screen.dart' show ChatBubble;
 import 'phone_notes.dart' show WaitingLines;
 import 'run_status.dart';
@@ -103,7 +104,7 @@ class _YouToBuild extends StatelessWidget {
                 padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
                 decoration: BoxDecoration(
                   color: waiting ? theme.colorScheme.surfaceContainerHighest : theme.colorScheme.tertiaryContainer,
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: rounded(context, 16),
                 ),
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Row(mainAxisSize: MainAxisSize.min, children: [

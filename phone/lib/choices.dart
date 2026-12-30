@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 
 import 'busy.dart';
 import 'ideas_screen.dart' show projectLabel;
+import 'look.dart';
 import 'screens.dart' show ChangesScreen;
 import 'store.dart';
 
@@ -90,7 +91,7 @@ class _GoAheadCardState extends State<GoAheadCard> {
             const SizedBox(height: 10),
             Container(
               padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(color: cs.surface.withValues(alpha: 0.6), borderRadius: BorderRadius.circular(10)),
+              decoration: BoxDecoration(color: cs.surface.withValues(alpha: 0.6), borderRadius: rounded(context, 10)),
               child: Text(command,
                   maxLines: long && !_all ? lines : null,
                   overflow: long && !_all ? TextOverflow.ellipsis : null,

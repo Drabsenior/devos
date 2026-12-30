@@ -10,6 +10,7 @@ import 'memo.dart' show dictate, kCutShort;
 import 'screens.dart' show TaskScreen, WhereChoice;
 import 'note_screen.dart';
 import 'start_where.dart';
+import 'look.dart';
 import 'talking.dart';
 import 'phone_notes.dart' show closeSheet, sayKept, tellSent;
 import 'run_status.dart' show ClaudeChip;
@@ -77,7 +78,7 @@ Future<void> showCompose(BuildContext context, Store store) => showModalBottomSh
         padding: EdgeInsets.fromLTRB(8, 0, 8, 8 + MediaQuery.of(ctx).viewInsets.bottom),
         child: Material(
           color: Theme.of(ctx).colorScheme.surfaceContainerLow,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+          shape: RoundedRectangleBorder(borderRadius: rounded(context, 28)),
           clipBehavior: Clip.antiAlias,
           child: Padding(padding: const EdgeInsets.only(top: 16), child: _Compose(store: store)),
         ),
@@ -664,7 +665,7 @@ class _ComposeState extends State<_Compose> {
             textCapitalization: TextCapitalization.sentences,
             decoration: InputDecoration(
               hintText: rec ? 'Listening… click stop (or ⌘⇧D) when done' : 'Type or talk…',
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+              border: OutlineInputBorder(borderRadius: rounded(context, 14)),
               contentPadding: const EdgeInsets.all(16),
             ),
           ),

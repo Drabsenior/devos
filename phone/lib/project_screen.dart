@@ -6,6 +6,7 @@ import 'ideas_screen.dart' show NoteTile, noteRank, projectLabel, statusLabels, 
 import 'screens.dart' as s show TaskScreen, statusLabel, taskStatusIcon, newTask, ConnectionChip, DontAskSwitch, EnvSwitch;
 import 'activities_screen.dart';
 import 'git_card.dart';
+import 'look.dart';
 import 'store.dart';
 
 void showProject(BuildContext context, Store store, String project) =>
@@ -44,7 +45,7 @@ class ProjectScreen extends StatelessWidget {
                 child: Text('$text · $n', style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.primary)),
               );
           Widget task(Json t) => Card(
-                margin: const EdgeInsets.only(bottom: 8),
+                margin: spaced(context, const EdgeInsets.only(bottom: 8)),
                 child: ListTile(
                   title: Text(t['prompt'] as String, maxLines: 2, overflow: TextOverflow.ellipsis),
                   subtitle: Text(s.statusLabel(t)),
@@ -101,7 +102,7 @@ class ProjectScreen extends StatelessWidget {
                   final waiting = acts.where((a) => a['status'] == 'new' || a['status'] == 'assessing').length;
                   final urgent = acts.where((a) => a['status'] != 'done' && a['priority'] == 1).length;
                   return Card(
-                    margin: const EdgeInsets.only(top: 12),
+                    margin: spaced(context, const EdgeInsets.only(top: 12)),
                     child: ListTile(
                       leading: const Icon(Icons.inbox_outlined),
                       title: Text('Activities · $open open'),
@@ -171,7 +172,7 @@ class _FolderRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Card(
-        margin: const EdgeInsets.only(top: 12),
+        margin: spaced(context, const EdgeInsets.only(top: 12)),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           ListTile(
           leading: const Icon(Icons.folder_open),

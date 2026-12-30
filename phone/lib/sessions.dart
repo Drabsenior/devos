@@ -12,6 +12,7 @@ import 'folded.dart';
 import 'ideas_screen.dart' show inDone, projectLabel;
 import 'jobs_screen.dart' show JobsScreen, investigationQueue, jobOrder;
 import 'live_screen.dart';
+import 'look.dart';
 import 'note_screen.dart' show showNote;
 import 'prompts_screen.dart' show ProjectPromptsScreen, ago;
 import 'screens.dart' show TaskScreen, statusLabel, taskStatusIcon;
@@ -67,7 +68,7 @@ class SessionRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Card(
-      margin: const EdgeInsets.only(bottom: 8),
+      margin: spaced(context, const EdgeInsets.only(bottom: 8)),
       child: ListTile(
         contentPadding: const EdgeInsets.fromLTRB(16, 2, 12, 2),
         minLeadingWidth: 24,
@@ -216,13 +217,12 @@ class SessionsSection extends StatelessWidget {
       total: rows.length,
       first: first,
       builder: (open) => [
-        const SizedBox(height: 16),
+        SizedBox(height: 16 * LookSizes.of(context).spacing),
         Semantics(
           container: true,
           child: Row(children: [
             Text('Sessions', style: theme.textTheme.titleLarge),
-            const Spacer(),
-            TextButton(onPressed: () => go(JobsScreen(store: store)), child: const Text('See all')),
+            headLink('See all', () => go(JobsScreen(store: store))),
           ]),
         ),
         if (going.isNotEmpty) head('Going on now · ${going.length}'),

@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 
 import 'busy.dart';
 import 'inbox_screen.dart' show showError;
+import 'look.dart';
 import 'phone_notes.dart' show tellSent;
 import 'store.dart';
 
@@ -274,7 +275,7 @@ class _RunOnPhoneScreenState extends State<RunOnPhoneScreen> {
           ]),
           Container(
             height: 300,
-            decoration: BoxDecoration(color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.5), borderRadius: BorderRadius.circular(8)),
+            decoration: BoxDecoration(color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.5), borderRadius: rounded(context, 8)),
             padding: const EdgeInsets.all(8),
             child: ListView.builder(
               controller: _scroll,

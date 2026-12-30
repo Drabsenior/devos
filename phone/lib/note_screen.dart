@@ -8,6 +8,7 @@ import 'busy.dart';
 import 'due_screen.dart' show DueEditor;
 import 'ideas_screen.dart';
 import 'inbox_screen.dart' show CaptureBar, ThoughtCard, showError;
+import 'look.dart';
 import 'session.dart';
 import 'screens.dart' show TaskScreen, HomeButton;
 import 'notices.dart' show ShowsTask, askingTask, askingChat;
@@ -603,7 +604,7 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
     ].join(' · ');
     return Material(
       color: theme.colorScheme.surfaceContainerHigh,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      shape: RoundedRectangleBorder(borderRadius: rounded(context, 20)),
       clipBehavior: Clip.antiAlias,
       child: AnimatedSize(
         duration: const Duration(milliseconds: 180),
@@ -749,7 +750,8 @@ MarkdownStyleSheet replyStyle(ThemeData theme) {
     listIndent: 20,
     code: body.copyWith(fontFamily: 'monospace', fontSize: (body.fontSize ?? 16) * 0.88, backgroundColor: cs.secondaryContainer, color: cs.onSecondaryContainer),
     codeblockPadding: const EdgeInsets.all(12),
-    codeblockDecoration: BoxDecoration(color: cs.surfaceContainerHighest, borderRadius: BorderRadius.circular(14)),
+    codeblockDecoration: BoxDecoration(
+        color: cs.surfaceContainerHighest, borderRadius: BorderRadius.circular((theme.extension<LookSizes>() ?? const LookSizes()).corner(14))),
     blockquoteDecoration: BoxDecoration(border: Border(left: BorderSide(color: cs.primary, width: 3))),
     blockquotePadding: const EdgeInsets.only(left: 12),
     a: body.copyWith(color: cs.primary, decoration: TextDecoration.underline),
@@ -803,7 +805,7 @@ class ChatBubble extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
         decoration: BoxDecoration(
           color: you ? theme.colorScheme.primaryContainer : theme.colorScheme.surfaceContainerHigh,
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: rounded(context, 20),
         ),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           if (writing && (m['doing'] as String? ?? '').isNotEmpty)
@@ -896,7 +898,7 @@ class _StyleLineState extends State<StyleLine> {
           List<String> pick(Json? s) => [...List<String>.from(s?['presets'] ?? const []), if ('${s?['text'] ?? ''}'.isNotEmpty) 'your words'];
           final styles = [...pick(p?['everywhere'] as Json?), ...pick(p?['project'] as Json?)];
           return InkWell(
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: rounded(context, 16),
             onTap: () => showModalBottomSheet(
               context: context,
               isScrollControlled: true,
@@ -1052,7 +1054,7 @@ class KindChip extends StatelessWidget {
     };
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(12)),
+      decoration: BoxDecoration(color: bg, borderRadius: rounded(context, 12)),
       child: Row(mainAxisSize: MainAxisSize.min, children: [
         Icon(_icons[kind] ?? Icons.notes, size: 14, color: fg),
         const SizedBox(width: 4),

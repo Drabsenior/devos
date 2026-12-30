@@ -5,7 +5,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
-import 'package:devos_phone/main.dart' show roundedTheme;
+import 'package:devos_phone/look.dart' show Look, lookTheme;
 import 'package:devos_phone/kept.dart';
 import 'package:devos_phone/screens.dart';
 import 'package:devos_phone/session.dart';
@@ -62,7 +62,7 @@ Future<_Mac> _open(WidgetTester tester, {String status = 'running', String? upNe
   s.tasks['b1'] = {'id': 'b1', 'project': 'card-api', 'status': status, 'prompt': 'Add a cart to the shop, with a page of its own', 'session_id': 's', 'branch': 'devos/b1', 'worktree': '/w',
     'run_model': 'claude-opus-5-5', 'created_at': '2026-12-29T10:00:00Z', 'updated_at': '2026-12-29T10:00:00Z', 'up_next': upNext};
   s.log['b1'] = [for (var i = 0; i < 14; i++) {'id': i, 'task_id': 'b1', 'kind': 'text', 'at': '2026-12-29T10:00:${10 + i}Z', 'data': {'text': 'Step $i of the work'}}];
-  await tester.pumpWidget(RepaintBoundary(child: MaterialApp(debugShowCheckedModeBanner: false, theme: roundedTheme(Brightness.light), home: TaskScreen(store: s, taskId: 'b1'))));
+  await tester.pumpWidget(RepaintBoundary(child: MaterialApp(debugShowCheckedModeBanner: false, theme: lookTheme(const Look(), Brightness.light), home: TaskScreen(store: s, taskId: 'b1'))));
   await _settle(tester);
   return s;
 }

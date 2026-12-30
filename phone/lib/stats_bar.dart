@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'clock.dart';
 import 'due_screen.dart' show DueScreen;
 import 'jobs_screen.dart' show JobsScreen, jobsWorking;
+import 'look.dart';
 import 'sessions.dart' show tokenLabel;
 import 'store.dart';
 import 'usage_screen.dart' show UsageScreen, usageColor;
@@ -88,7 +89,7 @@ class _Stat extends StatelessWidget {
     final theme = Theme.of(context);
     final quiet = theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant);
     return InkWell(
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: rounded(context, 8),
       onTap: onTap,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),

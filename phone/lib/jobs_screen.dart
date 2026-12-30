@@ -10,6 +10,7 @@ import 'choices.dart' show askerTitle;
 import 'folded.dart';
 import 'ideas_screen.dart' show projectLabel;
 import 'live_screen.dart';
+import 'look.dart';
 import 'needs_card.dart';
 import 'note_screen.dart' show showNote;
 import 'notices.dart' show openAsker;
@@ -152,7 +153,11 @@ class JobsScreen extends StatelessWidget {
 
           return Scaffold(
             appBar: AppBar(title: Text(onMac ? 'Now' : 'All sessions'), actions: [
-              TextButton(onPressed: () => go(TasksScreen(store: store)), child: const Text('All builds')),
+              // On the phone an icon: in words it reached over Back while the bar says "connecting", or with large text.
+              if (!onMac)
+                IconButton(tooltip: 'All builds', onPressed: () => go(TasksScreen(store: store)), icon: const Icon(Icons.folder_outlined))
+              else
+                TextButton(onPressed: () => go(TasksScreen(store: store)), child: const Text('All builds')),
               IconButton(tooltip: 'New task', onPressed: store.live ? () => newTask(context, store) : null, icon: const Icon(Icons.add)),
               ConnectionChip(store: store),
             ]),
@@ -198,7 +203,7 @@ class JobsScreen extends StatelessWidget {
               for (final l in liveWaiting) LiveRow(store: store, session: l),
               if (word > 0)
                 Card(
-                  margin: const EdgeInsets.only(bottom: 8),
+                  margin: spaced(context, const EdgeInsets.only(bottom: 8)),
                   color: theme.colorScheme.tertiaryContainer,
                   child: ListTile(
                     leading: const Icon(Icons.manage_search),
@@ -287,7 +292,7 @@ class _Row extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Card(
-      margin: const EdgeInsets.only(bottom: 8),
+      margin: spaced(context, const EdgeInsets.only(bottom: 8)),
       child: ListTile(
         leading: Icon(icon, color: failed ? theme.colorScheme.error : theme.colorScheme.primary),
         title: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis),

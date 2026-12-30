@@ -4,6 +4,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'look.dart';
+
 class SwipeToDelete extends StatefulWidget {
   const SwipeToDelete({required Key key, required this.child, required this.onDelete, this.confirm, this.radius = 16, this.label = 'Delete'})
       : super(key: key);
@@ -49,7 +51,7 @@ class _SwipeToDeleteState extends State<SwipeToDelete> {
       onDismissed: (_) => widget.onDelete(),
       background: const SizedBox.shrink(),
       secondaryBackground: ClipRRect(
-        borderRadius: BorderRadius.circular(widget.radius),
+        borderRadius: rounded(context, widget.radius),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 160),
           curve: Curves.easeOut,

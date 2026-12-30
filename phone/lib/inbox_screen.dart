@@ -9,6 +9,7 @@ import 'screens.dart';
 import 'note_screen.dart' show showNote, NoteScreen;
 import 'busy.dart';
 import 'kept.dart';
+import 'look.dart';
 import 'memo.dart' show kCutShort;
 import 'talking.dart';
 import 'phone_notes.dart' show WaitingLines, tellSent;
@@ -293,7 +294,7 @@ class _ThoughtCardState extends State<ThoughtCard> {
     final s = item['suggestion'] == null ? null : Store.decode(item['suggestion'] as String);
     final small = theme.textTheme.bodySmall;
     return Card(
-      margin: const EdgeInsets.only(bottom: 10),
+      margin: spaced(context, const EdgeInsets.only(bottom: 10)),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
         child: Column(

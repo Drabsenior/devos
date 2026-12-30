@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'busy.dart';
 import 'inbox_screen.dart' show showError;
+import 'look.dart';
 import 'store.dart';
 
 class PreviewScreen extends StatefulWidget {
@@ -135,7 +136,7 @@ class _PreviewScreenState extends State<PreviewScreen> {
           'Calls its backend at localhost:${c['port']}: on the phone that works in a copy started from here (Start below).',
     ];
     return Card(
-      margin: const EdgeInsets.only(bottom: 8),
+      margin: spaced(context, const EdgeInsets.only(bottom: 8)),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [

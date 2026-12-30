@@ -9,6 +9,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'clock.dart';
 import 'busy.dart';
 import 'kept.dart' show Sent;
+import 'look.dart';
 import 'session.dart';
 import 'note_screen.dart' show replyStyle;
 import 'screens.dart' show ConnectionChip, HomeButton, ChangesScreen;
@@ -197,7 +198,7 @@ class _ActivitiesScreenState extends State<ActivitiesScreen> {
                     for (final s in srcs) _SourceLine(source: s, assessing: assessing),
                     if (running.isNotEmpty || queued.isNotEmpty)
                       Card(
-                        margin: const EdgeInsets.only(top: 8),
+                        margin: spaced(context, const EdgeInsets.only(top: 8)),
                         color: theme.colorScheme.secondaryContainer,
                         child: Padding(
                           padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
@@ -367,7 +368,7 @@ class _ActivityTile extends StatelessWidget {
     // What the investigation found (its first line), or why it failed.
     final finding = const ['done', 'failed'].contains(a['investigate']) ? a['investigate_note'] as String? : null;
     return Card(
-      margin: const EdgeInsets.only(bottom: 8),
+      margin: spaced(context, const EdgeInsets.only(bottom: 8)),
       color: picked ? theme.colorScheme.secondaryContainer : null,
       child: InkWell(
         onTap: onTap,
@@ -615,7 +616,7 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
                   ]),
                   if (ts == 'done' || ts == 'merged')
                     Card(
-                      margin: const EdgeInsets.only(top: 8),
+                      margin: spaced(context, const EdgeInsets.only(top: 8)),
                       color: theme.colorScheme.secondaryContainer,
                       child: Padding(
                         padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),

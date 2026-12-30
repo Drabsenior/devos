@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'ideas_screen.dart' show projectLabel;
 import 'inbox_screen.dart' show CaptureBar;
+import 'look.dart';
 import 'note_screen.dart' show replyStyle;
 import 'screens.dart' show TaskScreen, statusLabel;
 import 'prompts_screen.dart' show ago;
@@ -41,7 +42,7 @@ class LiveRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Card(
-        margin: const EdgeInsets.only(bottom: 8),
+        margin: spaced(context, const EdgeInsets.only(bottom: 8)),
         child: ListTile(
           leading: Icon(session['where'] == 'Editor' ? Icons.code : Icons.terminal, color: Theme.of(context).colorScheme.primary),
           title: Text('${session['title'] ?? 'Claude Code session'}', maxLines: 2, overflow: TextOverflow.ellipsis),
@@ -142,7 +143,7 @@ class _LiveSessionScreenState extends State<LiveSessionScreen> {
           child: Container(
             margin: const EdgeInsets.fromLTRB(40, 6, 0, 6),
             padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(color: theme.colorScheme.primaryContainer, borderRadius: BorderRadius.circular(14)),
+            decoration: BoxDecoration(color: theme.colorScheme.primaryContainer, borderRadius: rounded(context, 14)),
             child: Text(text, maxLines: 12, overflow: TextOverflow.ellipsis),
           ),
         );

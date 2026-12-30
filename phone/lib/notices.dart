@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'activities_screen.dart';
 import 'batch_screen.dart' show BatchScreen;
 import 'busy.dart';
+import 'sounds.dart';
 import 'ideas_screen.dart';
 import 'note_screen.dart' show NoteScreen;
 import 'screens.dart';
@@ -242,8 +243,12 @@ class _NoticePopupState extends State<NoticePopup> {
 
   void _arrived() {
     final n = widget.store.popup.value;
-    if (n == null || !windows.inFront(View.of(context).viewId)) return;   // the window you're in shows it
-    if (_inFront(n)) {   // you're looking at it: a buzz is enough
+    if (n == null) return;
+    // With its sound, also when you're on its page (2026-12-26: "yes, always"). Before looking at which window this is:
+    // the sound is the notification's, once, whichever window shows it.
+    NoticeSound.arrived(n['id'], n['sound'] as String?);
+    if (!windows.inFront(View.of(context).viewId)) return;   // the window you're in shows it
+    if (_inFront(n)) {   // you're looking at it: no pop-up over it
       HapticFeedback.heavyImpact();
       return;
     }

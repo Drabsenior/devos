@@ -133,11 +133,11 @@ export function makeServer(token: string) {
         if (what !== 'sleep' && what !== 'shutdown') return send(res, 400, { error: 'what must be sleep or shutdown' });
         return send(res, 200, await powerAction(what));
       }
-      if (req.method === 'POST' && url.pathname === '/api/push-token') { addToken(String((await body(req)).token ?? '')); return send(res, 200, { ok: true, configured: pushConfigured() }); }
+      if (req.method === 'POST' && url.pathname === '/api/push-token') { const b = await body(req); addToken(String(b.token ?? ''), Number.isInteger(b.channels) && b.channels > 0 ? b.channels : 0); return send(res, 200, { ok: true, configured: pushConfigured() }); }
       if (req.method === 'POST' && url.pathname === '/api/push-test') {
         if (!pushConfigured()) return send(res, 400, { error: 'push is not set up on the Mac (no Firebase key)' });
         const b = await body(req); const tid = String(b.task_id ?? '');   // optional: a task the notification opens when tapped
-        const sound = (['quiet', 'loud', 'done'] as const).find(x => x === b.sound) ?? 'quiet';   // try each channel's sound
+        const sound = (['quiet', 'loud', 'done', 'silent'] as const).find(x => x === b.sound) ?? 'quiet';   // try each channel's sound
         return send(res, 200, { sent: await notify('DevOS', sound === 'done' ? 'Test: this is how a finished task sounds.' : 'Test notification: push works.',
           /^[0-9a-f]{8}$/.test(tid) ? { task_id: tid } : {}, 'test', sound) });
       }

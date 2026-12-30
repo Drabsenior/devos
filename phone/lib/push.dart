@@ -5,6 +5,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 
 import 'notices.dart';
+import 'sounds.dart';
 import 'store.dart';
 
 class Push {
@@ -25,6 +26,8 @@ class Push {
       if (token != null) store.setPushToken(token);
       // ignore: deprecated_member_use
       m.onTokenRefresh.listen(store.setPushToken);
+      // With the app on screen Android shows nothing and makes no sound: it hands the notification to the app.
+      FirebaseMessaging.onMessage.listen((msg) => NoticeSound.pushed(msg.data));
       // Tapping a notification opens its task.
       FirebaseMessaging.onMessageOpenedApp.listen(_open);
       final first = await m.getInitialMessage();

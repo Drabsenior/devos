@@ -130,38 +130,71 @@ List<Json> buildOptions(Store store, String? taskId) {
   return const [];
 }
 
-/// The answers as buttons; a tap sends one, as if you had typed it.
+/// The answers as buttons (ADR 0020, asked 2026-12-25: "select one or several, change my mind, then press Send"): a tap
+/// only picks or unpicks, and nothing goes to the Mac until Send, which sends the picked ones as one message, once.
 class OptionButtons extends StatefulWidget {
-  const OptionButtons({super.key, required this.options, required this.onPick});
+  const OptionButtons({super.key, required this.options, required this.onSend});
   final List<Json> options;
-  final Future<void> Function(String text) onPick;
+  final Future<void> Function(String text) onSend;
 
   @override
   State<OptionButtons> createState() => _OptionButtonsState();
 }
 
-class _OptionButtonsState extends State<OptionButtons> {
+class _OptionButtonsState extends State<OptionButtons> with AutomaticKeepAliveClientMixin {
+  final _picked = <int>{};
   bool _sent = false;
 
+  /// What's picked stays when the list scrolls them out of sight.
   @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6),
-        child: Wrap(spacing: 8, runSpacing: 4, children: [
-          for (final o in widget.options)
-            BusyButton.tonal(   // all alike: none is suggested by its looks
-              onPressed: _sent
+  bool get wantKeepAlive => _picked.isNotEmpty || _sent;
+
+  @override
+  void didUpdateWidget(OptionButtons old) {
+    super.didUpdateWidget(old);
+    if (jsonEncode(old.options) != jsonEncode(widget.options)) {
+      _picked.clear();
+      _sent = false;
+      updateKeepAlive();
+    }
+  }
+
+  Future<void> _send() async {
+    if (_sent || _picked.isEmpty) return;
+    // In the order shown, whatever the order they were tapped in.
+    final text = [for (final (i, o) in widget.options.indexed) if (_picked.contains(i)) '${o['send'] ?? o['label']}'].join('\n');
+    setState(() => _sent = true);
+    updateKeepAlive();
+    try {
+      await widget.onSend(text);
+    } catch (_) {
+      if (mounted) setState(() => _sent = false);   // not sent: they can press Send again
+      rethrow;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Wrap(spacing: 8, runSpacing: 4, children: [
+          for (final (i, o) in widget.options.indexed)
+            FilterChip(   // all alike until picked: none is suggested by its looks
+              label: Text('${o['label']}', softWrap: true),
+              selected: _picked.contains(i),
+              onSelected: _sent
                   ? null
-                  : () async {
-                      setState(() => _sent = true);
-                      try {
-                        await widget.onPick('${o['send'] ?? o['label']}');
-                      } catch (_) {
-                        if (mounted) setState(() => _sent = false);   // not sent: they can tap again
-                        rethrow;
-                      }
+                  : (on) {
+                      setState(() => on ? _picked.add(i) : _picked.remove(i));
+                      updateKeepAlive();
                     },
-              label: Text('${o['label']}'),
             ),
         ]),
-      );
+        const SizedBox(height: 4),
+        BusyButton(onPressed: _sent || _picked.isEmpty ? null : _send, icon: Icons.send, label: const Text('Send')),
+      ]),
+    );
+  }
 }

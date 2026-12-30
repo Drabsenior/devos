@@ -1,10 +1,89 @@
-// Voice notes still on this phone (2026-12-18): recorded while the Mac couldn't be reached. Each keeps its recording,
-// and the words the phone made of it (corrected by you) when the speech model is here. They go to the Mac by themselves
-// when it answers; nothing is lost or sent twice (the Mac knows each one by its id).
+// Notes on this phone: everything you typed or recorded that the Mac doesn't have yet (2026-12-18 for recordings, everything
+// since 2026-12-27, ADR 0024), what you typed and didn't send, and older recordings this app left behind. Things go to the
+// Mac by themselves when it answers, and leave this page only then, or when you delete them.
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'busy.dart';
+import 'kept.dart';
 import 'store.dart';
+
+/// Where something you sent is, in words.
+String keptState(Kept k) => k.sending
+    ? 'Saved on your phone · sending to your Mac…'
+    : k.refused
+        ? "Still on your phone. Your Mac didn't take it: ${k.error}"
+        : 'Saved on your phone · goes to your Mac when it answers${k.tries > 1 && k.error != null ? '. Last try: ${k.error}' : ''}';
+
+/// What you sent to one place and the Mac doesn't have yet, by the box it came from. Tap: all of it, with Send now.
+class WaitingLines extends StatelessWidget {
+  const WaitingLines({super.key, required this.store, required this.to});
+  final Store store;
+  final String to;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: store,
+        builder: (context, _) {
+          final theme = Theme.of(context), all = store.waiting(to);
+          return AnimatedSize(
+            duration: const Duration(milliseconds: 160),
+            alignment: Alignment.bottomCenter,
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              for (final k in all.reversed.take(3).toList().reversed)
+                InkWell(
+                  key: ValueKey('waiting-${k.cid}'),
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => PhoneNotesScreen(store: store))),
+                  borderRadius: BorderRadius.circular(12),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
+                    child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      SizedBox(width: 18, height: 18, child: k.sending ? const CircularProgressIndicator(strokeWidth: 2) : Icon(k.refused ? Icons.error_outline : Icons.phone_android, size: 18, color: k.refused ? theme.colorScheme.error : theme.colorScheme.primary)),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Text(k.text.isEmpty ? 'What you recorded' : k.text, maxLines: 2, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodyMedium),
+                          Text(keptState(k), style: theme.textTheme.bodySmall?.copyWith(color: k.refused ? theme.colorScheme.error : null)),
+                        ]),
+                      ),
+                    ]),
+                  ),
+                ),
+              if (all.length > 3)
+                Padding(padding: const EdgeInsets.fromLTRB(36, 0, 8, 8), child: Text('and ${all.length - 3} more on your phone', style: theme.textTheme.bodySmall)),
+            ]),
+          );
+        },
+      );
+}
+
+/// After sending from a sheet or a dialog that closes: say that it's saved on this phone, and whether your Mac has it. Waits
+/// a moment for the Mac; returns its answer, or null when it's still only on this phone (you've been told).
+Future<Json?> tellSent(BuildContext context, Store store, Sent s, {Duration patience = const Duration(seconds: 5)}) async {
+  final m = ScaffoldMessenger.maybeOf(context), nav = Navigator.of(context);
+  final w = await s.went.timeout(store.live ? patience : const Duration(milliseconds: 300), onTimeout: () => const Went());
+  if (w.reply == null) sayKept(m, nav, store, w.refused);
+  return w.reply;
+}
+
+void sayKept(ScaffoldMessengerState? m, NavigatorState nav, Store store, [String? refused]) => m?.showSnackBar(SnackBar(
+      persist: false,
+      duration: const Duration(seconds: 8),
+      content: Text(refused != null
+          ? "Saved on your phone, but your Mac didn't take it: $refused"
+          : store.live
+              ? "Saved on your phone. It's still on its way to your Mac."
+              : "Saved on your phone. Your Mac isn't answering: it goes there by itself when it does."),
+      action: SnackBarAction(label: 'See it', onPressed: () => nav.push(MaterialPageRoute(builder: (_) => PhoneNotesScreen(store: store)))),
+    ));
+
+/// Close this sheet after waiting for something, unless a touch beside it is closing it already: closing "the top page" then
+/// takes away the one underneath.
+void closeSheet<T>(BuildContext context, [T? result]) {
+  if (context.mounted && (ModalRoute.of(context)?.isCurrent ?? false)) Navigator.of(context).pop(result);
+}
 
 class PhoneNotesScreen extends StatefulWidget {
   const PhoneNotesScreen({super.key, required this.store});
@@ -14,43 +93,14 @@ class PhoneNotesScreen extends StatefulWidget {
 }
 
 class _PhoneNotesScreenState extends State<PhoneNotesScreen> {
-  List<Json>? _notes;
-  final Set<String> _working = {};
+  final Map<String, String> _heard = {};   // what's said in an older recording, by its path
   Store get store => widget.store;
 
-  @override
-  void initState() {
-    super.initState();
-    store.addListener(_load);
-    _load();
-  }
+  void _say(String s) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s)));
 
-  @override
-  void dispose() {
-    store.removeListener(_load);
-    super.dispose();
-  }
-
-  Future<void> _load() async {
-    final n = await store.phoneNotes();
-    if (mounted) setState(() => _notes = n);
-  }
-
-  Future<void> _transcribe(String cid) async {
-    setState(() => _working.add(cid));
-    try {
-      final words = await store.transcribeHere(cid);
-      if (!mounted) return;
-      await _edit(cid, words);
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))));
-    } finally {
-      if (mounted) setState(() => _working.remove(cid));
-    }
-  }
-
-  Future<void> _edit(String cid, String text) async {
-    final c = TextEditingController(text: text);
+  /// Correct what the phone heard; it waits for that before it goes.
+  Future<void> _correct(Kept k, String heard) async {
+    final c = store.draftText('memo:${k.cid}', original: heard);
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -62,8 +112,154 @@ class _PhoneNotesScreenState extends State<PhoneNotesScreen> {
         ],
       ),
     );
-    if (ok == true && c.text.trim().isNotEmpty) await store.setPhoneText(cid, c.text, edited: c.text.trim() != text.trim());
+    if (ok == true && c.text.trim().isNotEmpty) store.setPhoneText(k, c.text, edited: k.edited || c.text.trim() != heard.trim());
+    if (ok != null) c.done();
     c.dispose();
+  }
+
+  /// Hold it here while its words are worked on, then let it go.
+  Future<void> _hold(Kept k, Future<void> Function() f) async {
+    if (k.sending || !store.waiting().contains(k)) return _say("It's on its way to your Mac: correct it there.");
+    k.editing = true;
+    try {
+      await f();
+    } finally {
+      k.editing = false;
+      if (store.live) store.sendKept(only: k);
+    }
+  }
+
+  Future<void> _sendNow([Kept? k]) async {
+    if (!store.live && !await store.reconnect()) throw Exception("Your Mac isn't answering. This stays on your phone and goes by itself when it does.");
+    await store.sendKept(all: true, only: k);
+    if (k != null && store.waiting().contains(k)) throw Exception("Still on your phone: ${k.error ?? "your Mac didn't answer"}");
+  }
+
+  Future<bool> _sure(String title, String text) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(title),
+          content: Text(text),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Delete')),
+          ],
+        ),
+      ) ==
+      true;
+
+  void _copy(String text) {
+    Clipboard.setData(ClipboardData(text: text));
+    _say('Copied');
+  }
+
+  Widget _card(ThemeData theme, {required Key key, required String head, required String? text, String none = '', Widget? state, required List<Widget> buttons}) => Card(
+        key: key,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text(head, style: theme.textTheme.labelMedium),
+            const SizedBox(height: 6),
+            text == null || text.isEmpty
+                ? Text(none, style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.outline))
+                : SelectableText(text, style: theme.textTheme.bodyLarge),
+            if (state != null) Padding(padding: const EdgeInsets.only(top: 6), child: state),
+            Wrap(spacing: 4, children: buttons),
+          ]),
+        ),
+      );
+
+  Widget _item(ThemeData theme, Kept k) => _card(
+        theme,
+        key: ValueKey('kept-${k.cid}'),
+        head: '${k.where} · ${_when(k.at)}',
+        text: k.text,
+        none: 'A recording, not turned into words yet: your Mac does that, or this phone can.',
+        state: Text(keptState(k), style: theme.textTheme.bodySmall?.copyWith(color: k.refused ? theme.colorScheme.error : theme.colorScheme.primary)),
+        buttons: [
+          BusyButton.text(onPressed: k.sending ? null : () => _sendNow(k), icon: Icons.cloud_upload_outlined, label: const Text('Send now')),
+          if (k.upload && k.text.isNotEmpty) TextButton.icon(onPressed: () => _hold(k, () => _correct(k, k.text)), icon: const Icon(Icons.edit, size: 18), label: const Text('Correct')),
+          if (k.upload && k.text.isEmpty && store.speechReady)
+            BusyButton.text(
+              onPressed: () => _hold(k, () async {
+                final words = await store.transcribeHere(k);
+                store.setPhoneText(k, words);
+                if (mounted) await _correct(k, words);
+              }),
+              icon: Icons.text_fields,
+              label: const Text('Turn into words here'),
+            ),
+          if (k.text.isNotEmpty) TextButton.icon(onPressed: () => _copy(k.text), icon: const Icon(Icons.copy, size: 18), label: const Text('Copy')),
+          if (k.refused && k.to != 'notes') TextButton.icon(onPressed: k.sending ? null : () => store.sendAsNote(k), icon: const Icon(Icons.sticky_note_2_outlined, size: 18), label: const Text('Send as a new note')),
+          TextButton.icon(
+            onPressed: k.sending
+                ? null
+                : () async {
+                    if (await _sure('Delete this?', '${k.tries > 0 ? "Your Mac hasn't said it has this" : "Your Mac doesn't have this"}. Deleted here, it can\'t be brought back.')) store.deleteKept(k);
+                  },
+            icon: const Icon(Icons.delete_outline, size: 18),
+            label: const Text('Delete'),
+          ),
+        ],
+      );
+
+  Widget _draft(ThemeData theme, Draft d) {
+    void gone() => setState(() => store.keeper.setDraft(d.key, '', d.where));
+    return _card(
+      theme,
+      key: ValueKey('draft-${d.key}'),
+      head: '${d.where} · ${_when(d.at)}',
+      text: d.text,
+      buttons: [
+        TextButton.icon(
+          onPressed: () {
+            store.addThought(d.text.trim());
+            gone();
+          },
+          icon: const Icon(Icons.sticky_note_2_outlined, size: 18),
+          label: const Text('Send as a note'),
+        ),
+        TextButton.icon(onPressed: () => _copy(d.text), icon: const Icon(Icons.copy, size: 18), label: const Text('Copy')),
+        TextButton.icon(
+          onPressed: () async {
+            if (await _sure('Delete these words?', "They were never sent: your Mac doesn't have them.")) gone();
+          },
+          icon: const Icon(Icons.delete_outline, size: 18),
+          label: const Text('Delete'),
+        ),
+      ],
+    );
+  }
+
+  Widget _found(ThemeData theme, File f) {
+    final name = f.uri.pathSegments.last, at = cidTime(name.split('.').first);
+    return _card(
+      theme,
+      key: ValueKey('found-$name'),
+      head: '${at == null ? 'Recording' : _when(at)} · ${(f.lengthSync() / 1024).ceil()} KB',
+      text: _heard[f.path],
+      none: 'Not listened to yet.',
+      buttons: [
+        if (_heard[f.path] == null && (store.live || store.speechReady))
+          BusyButton.text(
+            onPressed: () async {
+              final words = await store.wordsOf(f);
+              if (mounted) setState(() => _heard[f.path] = words.isEmpty ? '(no words heard)' : words);
+            },
+            icon: Icons.text_fields,
+            label: const Text('What does it say?'),
+          ),
+        TextButton.icon(onPressed: () => store.sendFound(f), icon: const Icon(Icons.sticky_note_2_outlined, size: 18), label: const Text('Send as a voice note')),
+        TextButton.icon(
+          onPressed: () async {
+            if (await _sure('Delete this recording?', "It can't be brought back.")) store.deleteFound(f);
+          },
+          icon: const Icon(Icons.delete_outline, size: 18),
+          label: const Text('Delete'),
+        ),
+      ],
+    );
   }
 
   @override
@@ -71,92 +267,71 @@ class _PhoneNotesScreenState extends State<PhoneNotesScreen> {
     final theme = Theme.of(context);
     return ListenableBuilder(
       listenable: store,
-      builder: (context, _) => Scaffold(
-        appBar: AppBar(title: const Text('Notes on this phone')),
-        body: ListView(padding: const EdgeInsets.all(16), children: [
-          Text(
-            store.live
-                ? 'Your Mac is reachable: these are on their way.'
-                : "Your Mac can't be reached. These wait here and go to it by themselves when it answers.",
-            style: theme.textTheme.bodyMedium,
-          ),
-          const SizedBox(height: 8),
-          if (store.live && (_notes?.isNotEmpty ?? false))
-            Align(alignment: Alignment.centerLeft, child: BusyButton.tonal(onPressed: store.flushVoice, icon: Icons.cloud_upload_outlined, label: const Text('Send now'))),
-          const SizedBox(height: 8),
-          if (_notes == null)
-            const Center(child: CircularProgressIndicator())
-          else if (_notes!.isEmpty)
-            const Padding(padding: EdgeInsets.symmetric(vertical: 24), child: Text('Nothing waiting: the Mac has every note.'))
-          else
-            for (final n in _notes!)
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                    Text(_when(n['at'] as String), style: theme.textTheme.labelMedium),
-                    const SizedBox(height: 6),
-                    Text(n['text'] as String? ?? 'Not turned into words yet: the Mac will, or the phone can now.',
-                        style: n['text'] == null ? theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.outline) : theme.textTheme.bodyLarge),
-                    const SizedBox(height: 8),
-                    Wrap(spacing: 8, children: [
-                      if (n['for_note'] != true)
-                        Padding(padding: const EdgeInsets.all(8), child: Text('For an activity: the Mac turns it into words', style: theme.textTheme.bodySmall)),
-                      if (n['for_note'] == true && n['text'] != null) TextButton.icon(onPressed: () => _edit(n['cid'] as String, n['text'] as String), icon: const Icon(Icons.edit, size: 18), label: const Text('Correct')),
-                      if (n['for_note'] == true && n['text'] == null && store.speechReady)
-                        _working.contains(n['cid'])
-                            ? const Padding(padding: EdgeInsets.all(8), child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)))
-                            : TextButton.icon(onPressed: () => _transcribe(n['cid'] as String), icon: const Icon(Icons.text_fields, size: 18), label: const Text('Turn into words here')),
-                      TextButton.icon(
-                        onPressed: () async {
-                          final ok = await showDialog<bool>(
-                            context: context,
-                            builder: (ctx) => AlertDialog(
-                              title: const Text('Delete this note?'),
-                              content: const Text('Its recording and words are removed from the phone. The Mac never gets it.'),
-                              actions: [
-                                TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-                                FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Delete')),
-                              ],
-                            ),
-                          );
-                          if (ok == true) await store.deletePhoneNote(n['cid'] as String);
-                        },
-                        icon: const Icon(Icons.delete_outline, size: 18),
-                        label: const Text('Delete'),
-                      ),
-                    ]),
-                  ]),
-                ),
-              ),
-          const Divider(height: 32),
-          Text('Speech on this phone', style: theme.textTheme.titleSmall),
-          const SizedBox(height: 4),
-          Text(
-            store.speechReady
-                ? 'Ready: when the Mac is out of reach, a note is turned into words here, for you to correct. (Whisper, small model, on the phone.)'
-                : 'Get the speech model (about 60 MB, sent by your Mac) to read and correct notes right away when the Mac is out of reach.',
-            style: theme.textTheme.bodySmall,
-          ),
-          const SizedBox(height: 8),
-          if (store.speechDownload != null)
-            LinearProgressIndicator(value: store.speechDownload)
-          else if (!store.speechReady)
-            Align(
-              alignment: Alignment.centerLeft,
-              child: BusyButton.tonal(onPressed: store.live ? store.downloadSpeech : null, icon: Icons.download, label: Text(store.live ? 'Get it from the Mac' : 'Needs the Mac')),
-            )
-          else
-            Align(alignment: Alignment.centerLeft, child: TextButton(onPressed: store.removeSpeech, child: const Text('Remove it from the phone'))),
-          if (store.speechError != null) Padding(padding: const EdgeInsets.only(top: 6), child: Text(store.speechError!, style: TextStyle(color: theme.colorScheme.error))),
-        ]),
-      ),
+      builder: (context, _) {
+        final waiting = store.waiting().reversed.toList(), drafts = store.keeper.drafts, found = store.keeper.found;
+        Widget header(String title, String text) => Padding(
+              padding: const EdgeInsets.only(top: 24, bottom: 8),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(title, style: theme.textTheme.titleMedium),
+                const SizedBox(height: 2),
+                Text(text, style: theme.textTheme.bodySmall),
+              ]),
+            );
+        return Scaffold(
+          appBar: AppBar(title: const Text('Notes on this phone')),
+          body: ListView(padding: const EdgeInsets.fromLTRB(16, 16, 16, 32), children: [
+            Text(
+              waiting.isEmpty
+                  ? 'Nothing waiting: your Mac has everything you sent.'
+                  : waiting.every((k) => k.refused)
+                      ? "Your Mac didn't take ${waiting.length == 1 ? 'this' : 'these'}. It stays here until you decide what to do with it."
+                  : store.live
+                      ? "Your Mac doesn't have these yet. They go to it by themselves."
+                      : "Your Mac isn't answering. These wait here, and go to it by themselves when DevOS is open and it answers.",
+              style: theme.textTheme.bodyMedium,
+            ),
+            if (waiting.length > 1)
+              Align(alignment: Alignment.centerLeft, child: Padding(padding: const EdgeInsets.only(top: 8), child: BusyButton.tonal(onPressed: _sendNow, icon: Icons.cloud_upload_outlined, label: Text('Send all ${waiting.length} now')))),
+            const SizedBox(height: 8),
+            for (final k in waiting) _item(theme, k),
+            if (drafts.isNotEmpty) ...[
+              header('Typed, not sent', 'Words left in a box. They are also still in that box.'),
+              for (final d in drafts) _draft(theme, d),
+            ],
+            if (found.isNotEmpty) ...[
+              header('Older recordings found on this phone', 'From before DevOS kept track of every recording. Most reached your Mac then; listen to one to see what it is.'),
+              for (final f in found.take(50)) _found(theme, f),
+            ],
+            const Divider(height: 48),
+            Text('Speech on this phone', style: theme.textTheme.titleSmall),
+            const SizedBox(height: 4),
+            Text(
+              store.speechReady
+                  ? 'Ready: when the Mac is out of reach, a note is turned into words here, for you to correct. (Whisper, small model, on the phone.)'
+                  : 'Get the speech model (about 60 MB, sent by your Mac) to read and correct notes right away when the Mac is out of reach.',
+              style: theme.textTheme.bodySmall,
+            ),
+            const SizedBox(height: 8),
+            if (store.speechDownload != null)
+              LinearProgressIndicator(value: store.speechDownload)
+            else if (!store.speechReady)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: BusyButton.tonal(onPressed: store.live ? store.downloadSpeech : null, icon: Icons.download, label: Text(store.live ? 'Get it from the Mac' : 'Needs the Mac')),
+              )
+            else
+              Align(alignment: Alignment.centerLeft, child: TextButton(onPressed: store.removeSpeech, child: const Text('Remove it from the phone'))),
+            if (store.speechError != null) Padding(padding: const EdgeInsets.only(top: 6), child: Text(store.speechError!, style: TextStyle(color: theme.colorScheme.error))),
+          ]),
+        );
+      },
     );
   }
 
-  String _when(String iso) {
-    final t = DateTime.parse(iso).toLocal();
+  String _when(DateTime at) {
+    final t = at.toLocal(), now = DateTime.now();
     String two(int n) => n.toString().padLeft(2, '0');
-    return '${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}:${two(t.minute)}';
+    final time = '${two(t.hour)}:${two(t.minute)}';
+    return t.year == now.year && t.month == now.month && t.day == now.day ? 'today $time' : '${t.year}-${two(t.month)}-${two(t.day)} $time';
   }
 }

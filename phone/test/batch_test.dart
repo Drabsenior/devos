@@ -6,6 +6,7 @@ import 'package:devos_phone/batch_screen.dart';
 import 'package:devos_phone/busy.dart';
 import 'package:devos_phone/home.dart';
 import 'package:devos_phone/ideas_screen.dart';
+import 'package:devos_phone/kept.dart';
 import 'package:devos_phone/screens.dart';
 import 'package:devos_phone/store.dart';
 import 'package:flutter/material.dart';
@@ -48,6 +49,13 @@ class _Store extends Store {
         a['message'] = answers == null ? null : jsonEncode(answers);
       }
     });
+  }
+
+  @override
+  Sent sayAnswers(String approvalId, Map<String, String> answers) {
+    final no = fails == null ? null : '$fails'.replaceFirst('Exception: ', '');
+    if (no == null) answer(approvalId, 'allow', answers: answers);
+    return Sent(Kept(cid: newCid(), at: DateTime.now(), to: 'ask:$approvalId', where: '', path: '/'), Future.value(no == null ? const Went(reply: {}) : Went(refused: no)));
   }
 
   @override

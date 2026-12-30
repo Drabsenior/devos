@@ -81,14 +81,33 @@ check('when its task is merged, the idea is built (not deployed)', ideas.getIdea
 
 // The Done list: a built note leaves the notes lists once merged, stops reminding, and can be brought back.
 const { dueItems } = await import('../src/due.ts');
+const { updateTask } = await import('../src/db.ts');
 const e = ideas.createIdea({ project: 'project-a', text: 'Add a square function', urgency: 'today', due_at: new Date().toISOString().slice(0, 10) });
 const et = ideas.ideaToTask(e.id, true).task;
-emit(et.id, 'task', { ...et, status: 'done', worktree: '/somewhere' });
-check('finished but not merged: it stays on the list', !ideas.getIdea(e.id)!.in_done && ideas.getIdea(e.id)!.status === 'building');
-emit(et.id, 'task', { ...et, status: 'merged' });
-let ei = ideas.getIdea(e.id)!;
-check('merged: in Done, with no next reminder', ei.in_done && ei.status === 'built' && ei.remind_at === null && !ei.due);
 const past = () => db.prepare('update ideas set remind_at = ? where id = ?').run(new Date(Date.now() - 60_000).toISOString(), e.id);
+const build = (status: 'running' | 'done' | 'interrupted') => emit(et.id, 'task', updateTask(et.id, { status, worktree: '/somewhere' }));
+build('running');
+check('while it builds it stays on the list', !ideas.getIdea(e.id)!.in_done);
+build('done');
+let ei = ideas.getIdea(e.id)!;
+check('finished, not merged: in Done, still not merged', ei.in_done && ei.status === 'building' && ei.build === 'review' && ei.remind_at === null);
+past();
+check('not merged, in Done: never reminded about or listed as due', !(await ideas.checkReminders()).includes(e.id) && !dueItems().some(x => x.id === e.id));
+ei = ideas.updateIdea(e.id, { in_done: false });
+check('it can be brought back before it is merged', !ei.in_done && ei.build === 'review' && Date.parse(ei.remind_at!) > Date.now() && dueItems().some(x => x.id === e.id));
+ei = ideas.updateIdea(e.id, { in_done: true });
+check('and put in Done again', ei.in_done);
+ideas.updateIdea(e.id, { in_done: false });
+build('running');
+ei = ideas.getIdea(e.id)!;
+check('its build running again: on the list, reminding', !ei.in_done && !ei.back_at && Date.parse(ei.remind_at!) > Date.now());
+build('interrupted');
+check('a stopped build stays on the list', !ideas.getIdea(e.id)!.in_done);
+build('done');
+check('finished again: back in Done', ideas.getIdea(e.id)!.in_done);
+emit(et.id, 'task', { ...et, status: 'merged' });
+ei = ideas.getIdea(e.id)!;
+check('merged: in Done, with no next reminder', ei.in_done && ei.status === 'built' && ei.remind_at === null && !ei.due);
 past();   // as a note built before there was a Done list
 check('a note in Done is never reminded about', !(await ideas.checkReminders()).includes(e.id) && !ideas.getIdea(e.id)!.due);
 check('nor listed as due', !dueItems().some(x => x.id === e.id));

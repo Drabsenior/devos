@@ -4,7 +4,7 @@
 import 'package:flutter/material.dart';
 
 import 'busy.dart';
-import 'ideas_screen.dart' show inDone, projectLabel;
+import 'ideas_screen.dart' show inDone, notMerged, projectLabel;
 import 'mac_attention.dart';
 import 'next_step.dart' show askClaudeToFix;
 import 'note_screen.dart' show showNote;
@@ -117,7 +117,7 @@ List<({String at, String title, String about, Json? task, Json? note})> doneLate
       if (t['status'] == 'merged' && recent(t['updated_at']))
         (at: '${t['updated_at']}', title: '${noteOf[t['id']]?['title'] ?? t['prompt']}', about: '${projectLabel(t['project'])} · merged ${ago(t['updated_at'] as String?)}', task: t, note: null),
     for (final i in store.ideas.values)
-      if (inDone(i) && recent(i['updated_at']) && store.tasks[i['task_id']]?['status'] != 'merged')
+      if (inDone(i) && !notMerged(i) && recent(i['updated_at']) && store.tasks[i['task_id']]?['status'] != 'merged')
         (at: '${i['updated_at']}', title: '${i['title']}', about: '${projectLabel(i['project'])} · done ${ago(i['updated_at'] as String?)}', task: null, note: i),
   ]..sort((a, b) => b.at.compareTo(a.at));
 }

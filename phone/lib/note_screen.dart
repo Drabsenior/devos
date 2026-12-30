@@ -459,6 +459,7 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
           Expanded(child: Text('In Done: off your notes lists', style: theme.textTheme.bodyMedium)),
           BusyButton.text(onPressed: () => bringBack(context, store, idea['id'] as String), label: const Text('Bring back')),
         ]),
+        if (notMerged(idea)) const Align(alignment: Alignment.centerLeft, child: NotMergedLabel()),
       ] else if (idea['back_at'] != null) ...[
         const SizedBox(height: 8),
         Align(
@@ -466,7 +467,8 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
           child: BusyButton.text(onPressed: () => _change({'in_done': true}), label: const Text('Move to Done')),
         ),
       ],
-      if (open) NextStepCard(store: store, idea: idea),
+      // Also in Done while it isn't merged: what it needs (review and merge, a question) is still here.
+      if (open || (done && idea['status'] == 'building')) NextStepCard(store: store, idea: idea),
       if (open) ...[
         const SizedBox(height: 8),
         PriorityChips(store: store, idea: idea),

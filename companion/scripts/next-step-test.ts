@@ -54,6 +54,11 @@ const other = build('bbbb2222', 'Changed a.\n\nShould I also change c?', d => wr
 const none = build('cccc3333', 'I built nothing for this note.');
 emit('bbbb2222', 'options', { options: [{ label: 'Yes', send: 'Yes, change c' }, { label: 'No', send: 'No' }] });
 const next = (id: string) => ideas.getIdea(id)!.next;
+// Finished and not merged: in Done, silent, but still saying what it needs.
+check('finished, not merged: in Done, not due, its next step still there', ideas.getIdea(clean)!.in_done && !ideas.getIdea(clean)!.due && next(clean)?.stage === 'review');
+// The rest is about notes on the list: brought back from Done.
+for (const id of [clean, other, none]) ideas.updateIdea(id, { in_done: false });
+db.prepare('update ideas set reminded_at = ?').run(new Date(Date.now() + 1000).toISOString());
 check('before git is looked at, it still says it is there to review', next(clean)?.stage === 'review' && next(clean)?.merge === undefined);
 const told: string[] = [];
 await lookAtMerges(id => told.push(id));
@@ -72,7 +77,7 @@ let i = ideas.getIdea(other)!;
 check('while it runs again it needs nothing: no next step, not due', i.next === null && !i.due && sent.at(-1)?.id === other && sent.at(-1)?.next === null);
 emit('bbbb2222', 'task', updateTask('bbbb2222', { status: 'done', result: 'Left c alone.' }));
 i = ideas.getIdea(other)!;
-check('when it ends the note is sent again, due, without the old answers', i.due && i.next?.stage === 'review' && i.next.options.length === 0 && sent.at(-1)?.next?.did === 'Left c alone.');
+check('when it ends the note is sent again, in Done, without the old answers', i.in_done && !i.due && i.next?.stage === 'review' && i.next.options.length === 0 && sent.at(-1)?.next?.did === 'Left c alone.');
 emit('aaaa1111', 'task', updateTask('aaaa1111', { status: 'merged' }));
 check('merged: it moves to Done and asks for nothing', ideas.getIdea(clean)!.status === 'built' && ideas.getIdea(clean)!.in_done === true && !next(clean));
 check('brought back from Done: is it live?', ideas.updateIdea(clean, { in_done: false }).next?.stage === 'merged' && !next(clean)?.ask);

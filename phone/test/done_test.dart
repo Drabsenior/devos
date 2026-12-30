@@ -76,6 +76,26 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
+  testWidgets('a finished build that is not merged is in Done, labelled, on its row and its page', (t) async {
+    _phone(t);
+    final s = _store();
+    s.ideas['c'] = {..._note('c', 'Waiting for a merge', 'building', done: true), 'build': 'review'};
+    await t.pumpWidget(MaterialApp(home: NotesScreen(store: s)));
+    await t.pumpAndSettle();
+    expect(find.text('Waiting for a merge'), findsNothing);
+    await t.tap(find.byTooltip('Done'));
+    await t.pumpAndSettle();
+    expect(find.text('Waiting for a merge'), findsOneWidget);
+    expect(find.text('Not merged'), findsOneWidget);   // the merged one has no label
+    await t.pageBack();
+    await t.pumpAndSettle();
+    await t.pumpWidget(MaterialApp(home: NoteScreen(key: const ValueKey('note'), store: s, ideaId: 'c')));
+    await t.pumpAndSettle();
+    expect(find.text('In Done: off your notes lists'), findsOneWidget);
+    expect(find.text('Not merged'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('a search still finds a note in Done, under its own heading', (t) async {
     _phone(t);
     final s = _store();

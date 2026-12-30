@@ -16,7 +16,8 @@ import 'swipe.dart';
 /// Notes (milestone 6; "ideas" in the code and API): type or talk one at the bottom and keep going. DevOS files it
 /// under a project and guesses how urgent it is (marked "guessed" until you change it). Notes are grouped by project
 /// with where each stands (not built, building, built but not deployed, deployed); reminders come as push notifications.
-/// A built note (merged) or a deployed one leaves these lists for the Done list (asked 2026-12-29: [DoneScreen]).
+/// A built note (its build finished, merged or not) or a deployed one leaves these lists for the Done list (asked
+/// 2026-12-29: [DoneScreen]).
 const urgencies = ['today', 'week', 'month', 'someday'];
 const urgencyLabels = {'today': 'Today', 'week': 'This week', 'month': 'This month', 'someday': 'Someday'};
 const statuses = ['idea', 'building', 'built', 'deployed', 'dropped'];
@@ -28,6 +29,26 @@ bool inDone(Json i) => i['in_done'] == true;
 
 /// On the notes lists: still open, or brought back from Done (which keeps its mark, deployed too).
 bool onList(Json i) => !inDone(i) && (openStatuses.contains(i['status']) || i['back_at'] != null);
+
+/// Its build finished in its own copy and isn't merged yet: what it asked for isn't in the project.
+bool notMerged(Json i) => i['status'] == 'building' && i['build'] == 'review' && !nothingToMerge(i);
+
+/// It finished without changing any files (the Mac looked in git: nextstep.ts).
+bool nothingToMerge(Json i) => (i['next'] as Map?)?['merge'] == 'nothing';
+
+class NotMergedLabel extends StatelessWidget {
+  const NotMergedLabel({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final color = Theme.of(context).brightness == Brightness.dark ? Colors.orange.shade300 : Colors.orange.shade900;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+      decoration: BoxDecoration(border: Border.all(color: color), borderRadius: BorderRadius.circular(4)),
+      child: Text('Not merged', style: Theme.of(context).textTheme.labelSmall?.copyWith(color: color)),
+    );
+  }
+}
 
 /// Back on the notes lists, still marked built; "Undo" puts it in Done again.
 Future<void> bringBack(BuildContext context, Store store, String id) async {
@@ -159,7 +180,7 @@ String statusLabel(Json n) => n['project'] == general
     : n['status'] == 'building'
     ? switch (n['build']) {
         'running' => 'Building',
-        'review' => 'Built, ready to review',
+        'review' => nothingToMerge(n) ? 'Finished, nothing to merge' : 'Built, not merged',
         'stopped' => 'Build stopped',
         _ => 'Built',
       }
@@ -870,8 +891,7 @@ class NoteTile extends StatelessWidget {
           const SizedBox(height: 2),
           Text(idea['title'] as String, style: theme.textTheme.bodyLarge?.copyWith(fontWeight: important ? FontWeight.w600 : null)),
         ]),
-        subtitle: Text(
-          [
+        subtitle: _subtitle([
             if (showProject) projectLabel(idea['project']),
             if (idea['kind'] == 'plan') 'Plan',
             if (idea['due_at'] != null && openStatuses.contains(status) && !inDone(idea))
@@ -884,14 +904,13 @@ class NoteTile extends StatelessWidget {
                   : ''
             else
               '${urgencyLabels[u] ?? 'No urgency'}${guessed(idea, 'urgency')}',
-            statusLabel(idea),
+            if (!(inDone(idea) && notMerged(idea))) statusLabel(idea),
             if (store.ideas[idea['similar_to']] case final other? when !inDone(other)) 'like another note',
             if (idea['due'] == true)
               'reminder'
             else if (openStatuses.contains(status) && !inDone(idea))
               idea['remind_by'] == 'you' ? dateLabel(idea['remind_at'] as String?) : whenLabel(idea['remind_at'] as String?),
-          ].where((x) => x.isNotEmpty).join(' · '),
-        ),
+          ].where((x) => x.isNotEmpty).join(' · ')),
         onLongPress: onList(idea) && !pick ? () => showPriorityPicker(context, store, idea) : null,
         trailing: pick
             ? null
@@ -925,9 +944,17 @@ class NoteTile extends StatelessWidget {
         : tile;
     return swipe && !pick ? swipeNote(context, store, idea, row) : row;
   }
+
+  /// The row's second line; in Done, what still needs merging is labelled.
+  Widget _subtitle(String line) => inDone(idea) && notMerged(idea)
+      ? Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [Text(line), const SizedBox(height: 2), const NotMergedLabel()],
+        )
+      : Text(line);
 }
 
-/// The Done list: notes you had built (merged) or marked deployed, newest first. Open one to read it, or bring it back.
+/// The Done list: notes you had built (merged or not) or marked deployed, newest first. Open one to read it, or bring it back.
 class DoneScreen extends StatelessWidget {
   const DoneScreen({super.key, required this.store, this.project});
   final Store store;
@@ -949,7 +976,7 @@ class DoneScreen extends StatelessWidget {
               if (done.isEmpty)
                 const Padding(
                   padding: EdgeInsets.all(24),
-                  child: Text('Nothing here yet. A note moves here once what it asked for is built and merged.', textAlign: TextAlign.center),
+                  child: Text('Nothing here yet. A note moves here once its build finishes.', textAlign: TextAlign.center),
                 ),
               for (final i in done)
                 NoteTile(store: store, idea: i, showProject: project == null, trailing: bringBackButton(store, i)),

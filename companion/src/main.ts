@@ -25,6 +25,7 @@ import { startDue } from './due.ts';
 import { startChecker } from './checker.ts';
 import { startLive } from './live.ts';
 import { startPreview, stopAllDev } from './preview.ts';
+import { startTune } from './tune.ts';
 import { killRun, restoreRun } from './phonerun.ts';
 
 markInterrupted();
@@ -51,6 +52,7 @@ startChecker();   // looks in the code whether open items are already done (ADR 
 startSessions();
 startLive();
 startPreview();
+startTune();      // the tuning pages, on the preview ports (ADR 0039)
 restoreRun();
 void canReachApi().then(ok => { setOnline(ok); publish(); });
 const tok = token();

@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import 'batch_screen.dart' show BatchButton, PickBar, pickNote, pickable, stopPicking;
+import 'batch_screen.dart' show BatchButton, PickBar, PrepareButton, justPicking, pickNote, pickable, stopPicking;
 import 'busy.dart';
 import 'due_screen.dart' show dueDay, daysUntil;
 import 'note_screen.dart' show NoteScreen, showNote;
@@ -56,11 +56,13 @@ class PriorityChips extends StatelessWidget {
 /// Pick a list for a note (long-press a note, or its flag in "Not sorted").
 Future<void> showPriorityPicker(BuildContext context, Store store, Json idea) async {
   final cur = idea['priority'] as String?;
+  final canMerge = idea['status'] == 'idea' && context.findAncestorWidgetOfExactType<NotesScreen>() != null;
   final picked = await showModalBottomSheet<String>(
     context: context,
     showDragHandle: true,
+    isScrollControlled: true,
     builder: (c) => SafeArea(
-      child: Column(
+      child: SingleChildScrollView(child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           Padding(
@@ -80,10 +82,19 @@ Future<void> showPriorityPicker(BuildContext context, Store store, Json idea) as
               trailing: (cur ?? '') == p ? const Icon(Icons.check) : null,
               onTap: () => Navigator.pop(c, p),
             ),
+          if (canMerge) ...[
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.merge_type),
+              title: const Text('Merge with other notes…'),
+              onTap: () => Navigator.pop(c, 'merge'),
+            ),
+          ],
         ],
-      ),
+      )),
     ),
   );
+  if (picked == 'merge') return store.setPicking({idea['id'] as String}, merge: true);
   if (picked == null || picked == (cur ?? '')) return;
   try {
     await store.setPriority(idea['id'] as String, picked.isEmpty ? null : picked);
@@ -106,6 +117,10 @@ const general = 'general'; // notes about no project: just open or done
 
 /// "general" holds notes about no project; it reads "Unclassified".
 String projectLabel(Object? p) => p == general ? 'Unclassified' : '$p';
+
+/// A note's project, and for one merged across projects the others too: its build works in each.
+List<String> projectsOf(Json i) => ['${i['project']}', ...((i['also_projects'] as List?) ?? const []).map((p) => '$p')];
+String projectsLabel(Json i) => projectsOf(i).map(projectLabel).join(' + ');
 
 /// A note's state in words; "general" notes are just open or done. A build's real state, from the Mac: "Building"
 /// only while it runs (2026-12-23: notes said Building for days after their builds had ended).
@@ -188,7 +203,13 @@ String dateLabel(String? iso) {
 }
 
 class NotesScreen extends StatefulWidget {
-  const NotesScreen({super.key, required this.store});
+  const NotesScreen({super.key, required this.store, this.when = 'today', this.tab = 'recent'});
+
+  /// The date filter it opens on. 'any' for the ways in that lead to a list or a due note, not to today's notes.
+  final String when;
+
+  /// The view under the filters: recent, lists or projects.
+  final String tab;
   final Store store;
   @override
   State<NotesScreen> createState() => _NotesScreenState();
@@ -197,14 +218,18 @@ class NotesScreen extends StatefulWidget {
 class _NotesScreenState extends State<NotesScreen> {
   final _list = ScrollController();
   // The newest notes come first (asked 2026-12-24); the other views and the filters are behind the app bar's button.
-  String _tab = 'recent'; // recent, lists (your priority lists), projects
+  late String _tab = widget.tab; // recent, lists (your priority lists), projects
   bool _allUnsorted = false;
   // Filters (asked 2026-12-23: "an option to filter things … notes i had today … not clear where they are").
   final _q = TextEditingController();
-  String _when = 'any'; // today, week (7 days), month (30 days), any
+  late String _when = widget.when; // today (on by default), yesterday, week (7 days), month (30 days), any
   String? _proj;
   bool _voice = false;
-  bool get _filtering => _q.text.trim().isNotEmpty || _when != 'any' || _proj != null || _voice;
+  bool _datePicked = false;
+  /// Today is only what it opens on: unless you picked the date, a search, a project, Voice or picking notes for a
+  /// batch looks through every note.
+  String get _date => !_datePicked && (widget.store.picking != null || _q.text.trim().isNotEmpty || _proj != null || _voice) ? 'any' : _when;
+  bool get _filtering => _q.text.trim().isNotEmpty || _date != 'any' || _proj != null || _voice;
 
   @override
   void dispose() {
@@ -218,27 +243,39 @@ class _NotesScreenState extends State<NotesScreen> {
   List<Json> _matching(List<Json> all) {
     final q = _q.text.trim().toLowerCase();
     final now = DateTime.now();
-    final from = switch (_when) {
-      'today' => DateTime(now.year, now.month, now.day),
+    final today = DateTime(now.year, now.month, now.day);
+    final to = _date == 'yesterday' ? today : null;
+    final from = switch (_date) {
+      'today' => today,
+      'yesterday' => DateTime(now.year, now.month, now.day - 1),
       'week' => now.subtract(const Duration(days: 7)),
       'month' => now.subtract(const Duration(days: 30)),
       _ => null,
     };
     return all.where((i) {
-      if (_proj != null && i['project'] != _proj) return false;
+      if (_proj != null && !projectsOf(i).contains(_proj)) return false;
       if (_voice && (i['transcript'] == null || '${i['transcript']}'.isEmpty)) return false;
       final at = DateTime.tryParse('${i['created_at'] ?? ''}')?.toLocal();
       if (from != null && (at == null || at.isBefore(from))) return false;
-      if (q.isNotEmpty && !'${i['title']} ${i['text']} ${projectLabel(i['project'])}'.toLowerCase().contains(q)) return false;
+      if (to != null && !at!.isBefore(to)) return false;
+      if (q.isNotEmpty && !'${i['title']} ${i['text']} ${projectsLabel(i)}'.toLowerCase().contains(q)) return false;
       return true;
     }).toList()..sort((a, b) => '${b['created_at']}'.compareTo('${a['created_at']}'));
   }
 
   Widget _filters(BuildContext context, List<Json> all, void Function(VoidCallback) change) {
     final theme = Theme.of(context);
-    final projects = {for (final i in all) i['project'] as String}.toList()..sort((a, b) => projectLabel(a).compareTo(projectLabel(b)));
+    final projects = {for (final i in all) ...projectsOf(i)}.toList()..sort((a, b) => projectLabel(a).compareTo(projectLabel(b)));
     Widget when(String v, String label) =>
-        ChoiceChip(label: Text(label), selected: _when == v, visualDensity: VisualDensity.compact, onSelected: (_) => change(() => _when = v));
+        ChoiceChip(
+          label: Text(label),
+          selected: _date == v,
+          visualDensity: VisualDensity.compact,
+          onSelected: (_) => change(() {
+            _when = v;
+            _datePicked = true;
+          }),
+        );
     return Padding(
       padding: const EdgeInsets.only(top: 6, bottom: 2),
       child: Column(
@@ -262,6 +299,7 @@ class _NotesScreenState extends State<NotesScreen> {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               when('today', 'Today'),
+              when('yesterday', 'Yesterday'),
               when('week', '7 days'),
               when('month', '30 days'),
               when('any', 'Any time'),
@@ -331,9 +369,12 @@ class _NotesScreenState extends State<NotesScreen> {
                     // Picking notes for a batch ticks notes, not projects.
                     if (widget.store.picking == null) const ButtonSegment(value: 'projects', icon: Icon(Icons.folder_outlined), label: Text('By project')),
                   ],
-                  selected: {_tab},
+                  // Nothing is picked while a filter is on, so that any view can be tapped to clear it.
+                  selected: _filtering ? const {} : {_tab},
+                  emptySelectionAllowed: true,
                   showSelectedIcon: false,
                   onSelectionChanged: (v) {
+                    if (v.isEmpty) return;
                     setState(() {
                       _clearFilters(); // a view shows everything; filters are their own list
                       _tab = v.first;
@@ -468,12 +509,15 @@ class _NotesScreenState extends State<NotesScreen> {
       builder: (context, _) {
         final store = widget.store;
         final theme = Theme.of(context);
-        final picking = store.picking != null;   // notes for a batch: only those that can still be built
+        final picking = store.picking != null;   // notes for a batch or a merge: only those that can still be built
         if (picking && _tab == 'projects') _tab = 'recent';
-        final all = store.ideas.values.where((i) => !picking || pickable(store, i)).toList();
+        final merging = store.pickingToMerge;
+        final all = store.ideas.values.where((i) => !picking || (merging ? i['status'] == 'idea' : pickable(store, i))).toList();
         final byProject = <String, List<Json>>{};
         for (final i in all) {
-          byProject.putIfAbsent(i['project'] as String, () => []).add(i);
+          for (final p in projectsOf(i)) {
+            byProject.putIfAbsent(p, () => []).add(i);
+          }
         }
         // Projects with something due or urgent first, then by name; "Unclassified" last.
         final names = byProject.keys.toList()
@@ -489,6 +533,23 @@ class _NotesScreenState extends State<NotesScreen> {
           ..sort((a, b) => (b['created_at'] as String).compareTo(a['created_at'] as String));
         final decide = store.inboxItems.where((i) => ['new', 'note'].contains(i['status'])).toList();
         final onTheWay = store.inboxItems.where((i) => ['recording', 'transcribing', 'routing'].contains(i['status'])).toList();
+        // The view it opens on leaves out dropped notes, as Recent does; a filter you set shows any state.
+        final matching = !_filtering ? const <Json>[] : _matching(all).where((i) => _datePicked || _date != 'today' || i['status'] != 'dropped').toList();
+        // Under a filter only today's view keeps what's still arriving or waiting for you: it is what opens first.
+        final justToday = _date == 'today' && _proj == null && !_voice && _q.text.trim().isEmpty;
+        final waiting = <Widget>[
+          if (!picking && (!_filtering || justToday)) ...[
+            for (final i in onTheWay) ThoughtCard(store: store, item: i),
+            if (decide.isNotEmpty) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 16, 4, 2),
+                child: Text('Needs a decision (${decide.length})', style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.primary)),
+              ),
+              for (final i in decide) ThoughtCard(store: store, item: i),
+            ],
+          ],
+        ];
+        final nothingYet = all.isEmpty && decide.isEmpty && onTheWay.isEmpty;
         Widget header(String t, [int? n]) => Padding(
           padding: const EdgeInsets.fromLTRB(4, 16, 4, 2),
           child: Text(n == null ? t : '$t ($n)', style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.primary)),
@@ -496,7 +557,7 @@ class _NotesScreenState extends State<NotesScreen> {
         return Scaffold(
           appBar: AppBar(
             leading: picking ? CloseButton(onPressed: () => stopPicking(context, store)) : null,
-            title: Text(picking ? 'Pick notes for a batch' : 'Notes'),
+            title: Text(!picking ? 'Notes' : merging ? 'Merge notes' : justPicking(context) ? 'Pick notes for a batch' : 'Pick notes'),
             actions: [
               if (!picking) BatchButton(store: store),
               IconButton(
@@ -508,7 +569,11 @@ class _NotesScreenState extends State<NotesScreen> {
             ],
           ),
           floatingActionButton: picking ? null : AddFab(store: store),
-          bottomNavigationBar: picking ? PickBar(store: store) : null,
+          bottomNavigationBar: !picking
+              ? null
+              : justPicking(context)
+              ? PickBar(store: store)
+              : MergeBar(store: store, orBatch: !merging),
           body: Column(
             children: [
               Expanded(
@@ -521,26 +586,30 @@ class _NotesScreenState extends State<NotesScreen> {
                     controller: _list,
                     padding: const EdgeInsets.fromLTRB(12, 8, 12, 96),
                     children: [
+                      ...waiting,
                       if (_filtering) ...[
                         Row(
                           children: [
-                            Expanded(child: Text('Filtered: ${_matching(all).length}', style: theme.textTheme.bodySmall)),
+                            Expanded(
+                              child: Text(
+                                '${justToday ? 'Today' : _date == 'yesterday' ? 'Yesterday' : 'Filtered'}: ${matching.length}',
+                                style: theme.textTheme.bodySmall,
+                              ),
+                            ),
                             TextButton(onPressed: () => setState(_clearFilters), child: const Text('Clear')),
                           ],
                         ),
-                        for (final i in _matching(all)) NoteTile(store: store, idea: i, showProject: true, showMade: true),
-                        if (_matching(all).isEmpty)
+                        for (final i in matching) NoteTile(store: store, idea: i, showProject: true, showMade: true),
+                        if (matching.isEmpty && !nothingYet)
                           Padding(
                             padding: const EdgeInsets.all(24),
-                            child: Text('No notes match.', textAlign: TextAlign.center, style: theme.textTheme.bodyMedium),
+                            child: Text(
+                              !justToday ? 'No notes match.' : 'Nothing noted today yet. Tap Clear to see your other notes.',
+                              textAlign: TextAlign.center,
+                              style: theme.textTheme.bodyMedium,
+                            ),
                           ),
                       ] else ...[
-                        if (!picking)
-                          for (final i in onTheWay) ThoughtCard(store: store, item: i),
-                        if (decide.isNotEmpty && !picking) ...[
-                          header('Needs a decision', decide.length),
-                          for (final i in decide) ThoughtCard(store: store, item: i),
-                        ],
                         if (_tab == 'lists') ..._lists(context, store, all, header),
                         if (_tab == 'recent')
                           for (final i in _matching(all))
@@ -553,15 +622,6 @@ class _NotesScreenState extends State<NotesScreen> {
                           header('Added today'),
                           for (final i in added.take(6)) NoteTile(store: store, idea: i, showProject: true),
                         ],
-                        if (all.isEmpty && decide.isEmpty && onTheWay.isEmpty)
-                          Padding(
-                            padding: const EdgeInsets.all(24),
-                            child: Text(
-                              'No notes yet. Tap + to type one, or tap its microphone and just talk.\n\nDevOS files each note under a project and guesses how urgent it is. You can change both later.',
-                              style: theme.textTheme.bodyMedium,
-                              textAlign: TextAlign.center,
-                            ),
-                          ),
                         if (_tab == 'projects' && names.isNotEmpty) header('By project'),
                         if (_tab == 'projects')
                           for (final p in names)
@@ -581,6 +641,15 @@ class _NotesScreenState extends State<NotesScreen> {
                               onTap: () => showProject(context, store, p),
                             ),
                       ],
+                      if (nothingYet)
+                        Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Text(
+                            'No notes yet. Tap + to type one, or tap its microphone and just talk.\n\nDevOS files each note under a project and guesses how urgent it is. You can change both later.',
+                            style: theme.textTheme.bodyMedium,
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
                     ],
                   ),
                 ),
@@ -589,6 +658,75 @@ class _NotesScreenState extends State<NotesScreen> {
           ),
         );
       },
+    );
+  }
+}
+
+/// Under the list while picking: how many, and Merge. Claude writes one note from them, built as one task. From the
+/// Notes page's picking button ([orBatch]) they can be built as a batch instead: each note its own build.
+class MergeBar extends StatefulWidget {
+  const MergeBar({super.key, required this.store, this.orBatch = false});
+  final Store store;
+  final bool orBatch;
+  @override
+  State<MergeBar> createState() => _MergeBarState();
+}
+
+class _MergeBarState extends State<MergeBar> {
+  bool _busy = false;
+
+  Future<void> _merge(List<String> ids) async {
+    final nav = Navigator.of(context), m = ScaffoldMessenger.of(context), store = widget.store;
+    setState(() => _busy = true);
+    try {
+      final idea = await store.mergeNotes(ids);
+      m.showSnackBar(const SnackBar(content: Text('Merged into one note. "Unmerge" on it brings them back.')));
+      if (!mounted) return;   // they closed the picking meanwhile: leave them where they are
+      store.setPicking(null);
+      nav.push(MaterialPageRoute(builder: (_) => NoteScreen(store: store, ideaId: idea['id'] as String)));
+    } catch (e) {
+      m.showSnackBar(SnackBar(content: Text(busyError(e, "Couldn't merge"))));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final picked = [
+      for (final id in widget.store.picking ?? const <String>{})
+        if (widget.store.ideas[id]?['status'] == 'idea') widget.store.ideas[id]!,
+    ];
+    final projects = {for (final i in picked) ...projectsOf(i)}..remove(general);
+    final n = picked.length;
+    final words = Text(_busy
+        ? 'Claude is writing one note from them…'
+        : n == 0
+            ? (widget.orBatch ? 'Tick notes to merge into one task, or to build each in a batch.' : 'Tick the notes to build together as one task.')
+            : n == 1
+                ? '1 note picked'
+                : projects.length > 1
+                    ? '$n notes from ${projects.length} projects'
+                    : '$n notes picked');
+    final merge = FilledButton.icon(
+      onPressed: _busy || n < 2 ? null : () => _merge([for (final i in picked) i['id'] as String]),
+      icon: _busy ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.merge_type, size: 18),
+      label: const Text('Merge into one'),
+    );
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+        child: widget.orBatch
+            ? Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                words,
+                const SizedBox(height: 8),
+                Wrap(alignment: WrapAlignment.end, spacing: 8, runSpacing: 4, children: [
+                  if (!_busy) PrepareButton(store: widget.store, label: 'Prepare batch', kind: BusyKind.tonal),
+                  merge,
+                ]),
+              ])
+            : Row(children: [Expanded(child: words), const SizedBox(width: 12), merge]),
+      ),
     );
   }
 }
@@ -635,7 +773,7 @@ class _ProjectNotesScreenState extends State<ProjectNotesScreen> {
     listenable: widget.store,
     builder: (context, _) {
       final store = widget.store;
-      final ideas = store.ideas.values.where((i) => i['project'] == widget.project).toList();
+      final ideas = store.ideas.values.where((i) => projectsOf(i).contains(widget.project)).toList();
       final shown = ideas.where(_shown).toList()..sort((a, b) => noteRank(a).compareTo(noteRank(b)));
       final filters = [
         'open',
@@ -765,7 +903,7 @@ class NoteTile extends StatelessWidget {
         subtitle: _under(Text(
           [
             if (showMade) madeLabel(idea['created_at'] as String?),
-            if (showProject) projectLabel(idea['project']),
+            if (showProject) projectsLabel(idea),
             if (idea['kind'] == 'plan') 'Plan',
             if (idea['due_at'] != null && openStatuses.contains(status))
               '${daysUntil(idea['due_at'] as String) < 0 ? 'late, ' : ''}due ${dueDay(idea['due_at'] as String?)}${idea['due_sure'] == true ? '' : '?'}',

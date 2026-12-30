@@ -22,6 +22,7 @@ import 'phone_run_screen.dart';
 import 'project_picker.dart' show ProjectButton, pickProject;
 import 'preview_screen.dart';
 import 'store.dart';
+import 'tune.dart';
 import 'windows.dart' show OwnWindowButton;
 import 'needs_card.dart';
 import 'choices.dart';
@@ -343,7 +344,7 @@ class ProjectTasksScreen extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
         listenable: store,
         builder: (context, _) {
-          final all = store.sortedTasks.where((t) => t['project'] == project).toList();
+          final all = store.sortedTasks.where((t) => taskWorksIn(t, project)).toList();
           final open = all.where((t) => !_finished.contains(t['status'])).toList();
           final done = all.where((t) => _finished.contains(t['status'])).toList();
           Widget row(Json t) => ListTile(
@@ -499,7 +500,7 @@ Future<String?> moveTask(BuildContext context, Store store, Json t) async {
   var inFolder = t['folder'] != null;   // where it worked before, unless changed here
   if (t['status'] != 'queued') {
     final worked = (store.log[id] ?? const []).any((e) => e['kind'] == 'tool');
-    final where = await _askMove(context, to: to, from: from, inFolder: inFolder, worked: worked);
+    final where = await _askMove(context, to: to, from: from, inFolder: inFolder, worked: worked, several: t['also'] != null);
     if (where == null) return null;
     inFolder = where;
   }
@@ -516,7 +517,7 @@ Future<String?> moveTask(BuildContext context, Store store, Json t) async {
 }
 
 /// Where it starts in the new project. True: your folder; false: its own copy; null: cancelled.
-Future<bool?> _askMove(BuildContext context, {required String to, required String from, required bool inFolder, required bool worked}) {
+Future<bool?> _askMove(BuildContext context, {required String to, required String from, required bool inFolder, required bool worked, bool several = false}) {
   final before = lastInFolder;
   lastInFolder = inFolder;   // the choice shown; your usual one comes back after
   return showDialog<bool>(
@@ -528,8 +529,8 @@ Future<bool?> _askMove(BuildContext context, {required String to, required Strin
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text('It starts again there from the beginning, with the same request.'
                 '${worked && inFolder ? ' Anything it already changed in your ${projectLabel(from)} folder stays as it is.' : ''}'),
-            const SizedBox(height: 16),
-            WhereChoice(onChanged: () => set(() {})),
+            // Across several projects it always works in its own copy of each.
+            if (!several) ...[const SizedBox(height: 16), WhereChoice(onChanged: () => set(() {}))],
           ]),
         ),
         actions: [
@@ -602,7 +603,7 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
       listenable: store,
       builder: (context, _) {
         final t = store.tasks[taskId];
-        final entries = withoutRepeat(store.log[taskId] ?? const []);
+        final entries = withTunings(withoutRepeat(store.log[taskId] ?? const []), store.tuningsFor(taskId: taskId));
         // Claude's questions first (the build waits for them), then what it asked you for: open ones, then answered.
         final needs = store.needsFor(taskId);
         final asks = <Widget>[
@@ -646,9 +647,9 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 if (t != null && (canMoveTask(t) || const {'running', 'waiting_approval'}.contains(t['status'])))
-                  ProjectButton(label: t['project'] as String, style: Theme.of(context).textTheme.titleLarge, onTap: () => _move(t))
+                  ProjectButton(label: taskProjects(t), style: Theme.of(context).textTheme.titleLarge, onTap: () => _move(t))
                 else
-                  Text(t?['project'] as String? ?? 'Task', maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.titleLarge),
+                  Text(t?['project'] == null ? 'Task' : taskProjects(t!), maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.titleLarge),
                 if (t != null) Text(statusLabel(t), style: Theme.of(context).textTheme.bodySmall),
               ]),
             ),
@@ -690,7 +691,11 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
                         controller: _scroll,
                         padding: const EdgeInsets.all(12),
                         itemCount: count,
-                        itemBuilder: (context, i) => i < entries.length ? TaskEntry(e: entries[i]) : working!,
+                        itemBuilder: (context, i) => i == entries.length
+                            ? working!
+                            : entries[i]['kind'] == 'tuning'
+                                ? TuneCard(key: ValueKey('tune-${(entries[i]['data'] as Json)['id']}'), store: store, tuning: entries[i]['data'] as Json)
+                                : TaskEntry(e: entries[i]),
                       );
                     }),
                   ),
@@ -765,7 +770,7 @@ class TaskEntry extends StatelessWidget {
               : "⏸ Couldn't resume after ${d['failures']} tries. Tap Resume once the Mac is online.",
           style: const TextStyle(color: Colors.orange, fontWeight: FontWeight.w600)),
       // A follow-up can carry a whole conversation: its first lines here, the build has all of it.
-      'resumed' => Text(d['auto'] == true ? '↻ Resumed automatically' : '↻ You: ${d['message']}',
+      'resumed' => Text(d['auto'] == true ? '↻ Resumed automatically' : '↻ You: ${yourWords('${d['message']}')}',
           maxLines: 4, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
       'stuck' => Text('⚠ No activity for ${((d['idle_s'] as num) / 60).round()} min', style: const TextStyle(color: Colors.orange)),
       'session' => Text(sessionText(d), style: const TextStyle(fontSize: 12, color: Colors.grey)),
@@ -1079,6 +1084,14 @@ class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAlive
 }
 
 /// What a finished task changed, and the Merge / Discard decision (ADR 0005).
+/// A build's project, or projects: one made from notes merged across them has a copy of each (`also`, JSON from the Mac).
+String taskProjects(Json t) => _projectsIn(t).join(' + ');
+bool taskWorksIn(Json t, String project) => _projectsIn(t).contains(project);
+List<Object?> _projectsIn(Json t) => [
+      t['project'],
+      if (t['also'] is String) for (final c in (jsonDecode(t['also'] as String) as List)) (c as Map)['project'],
+    ];
+
 class ChangesScreen extends StatefulWidget {
   const ChangesScreen({super.key, required this.store, required this.taskId});
   final Store store;
@@ -1147,6 +1160,10 @@ class _ChangesScreenState extends State<ChangesScreen> {
     );
   }
 
+  /// Said when the build spans several projects: all of them are merged or discarded together.
+  String _in(Json c) => c['projects'] is List ? ', in ${(c['projects'] as List).join(' and ')}' : '';
+  String _copies(Json c) => c['projects'] is List ? 'copies' : 'copy';
+
   Future<void> _confirm(String action, Json c) async {
     final merge = action == 'merge';
     final ok = await showDialog<bool>(
@@ -1154,8 +1171,8 @@ class _ChangesScreenState extends State<ChangesScreen> {
       builder: (context) => AlertDialog(
         title: Text(merge ? 'Merge into ${c['base']}?' : 'Discard these changes?'),
         content: Text(merge
-            ? 'The changes go into ${c['base']} on your Mac. Then the task\'s copy and its branch ${c['branch']} are removed.'
-            : 'The task\'s copy and its branch ${c['branch']} are deleted. This can\'t be undone.'),
+            ? 'The changes go into ${c['base']} on your Mac${_in(c)}. Then the task\'s ${_copies(c)} and its branch ${c['branch']} are removed.'
+            : 'The task\'s ${_copies(c)} and its branch ${c['branch']} are deleted${_in(c)}. This can\'t be undone.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(merge ? 'Merge' : 'Discard')),
@@ -1211,7 +1228,8 @@ class _Summary extends StatelessWidget {
             Expanded(child: Text(text, style: const TextStyle(fontWeight: FontWeight.w600))),
           ]),
           const SizedBox(height: 6),
-          Text('${files.length} file${files.length == 1 ? '' : 's'} · +$adds −$dels · branch ${c['branch']}',
+          Text('${files.length} file${files.length == 1 ? '' : 's'} · +$adds −$dels · branch ${c['branch']}'
+              '${c['projects'] is List ? ' · ${(c['projects'] as List).join(' and ')}, merged together' : ''}',
               style: Theme.of(context).textTheme.bodySmall),
         ]),
       ),
@@ -1708,8 +1726,8 @@ class _TaskActionsState extends State<_TaskActions> {
                   onPressed: () => Navigator.of(context).push(MaterialPageRoute(
                       builder: (_) => RunOnPhoneScreen(store: widget.store, project: t['project'] as String?, taskId: t['worktree'] != null ? id : null))),
                 ),
-              // See the change running: the task's copy (or the folder it works in), in the phone's browser.
-              if (!onMac && (t['worktree'] != null || t['folder'] != null))
+              // See the change running: the task's copy (or the folder it works in), inside DevOS.
+              if (t['worktree'] != null || t['folder'] != null)
                 OutlinedButton.icon(
                   icon: const Icon(Icons.web),
                   label: const Text('Preview'),
@@ -1932,6 +1950,7 @@ class TaskProgress extends StatelessWidget {
           for (final e in entries) TaskEntry(e: e),
           if (running) store.background[taskId]?.isNotEmpty == true ? BackgroundNote(store: store, taskId: taskId) : workingLine(entries),
           for (final n in store.needsFor(taskId).where((n) => n['status'] == 'open')) NeedCard(key: ValueKey('need-${n['id']}'), store: store, need: n),
+          for (final x in store.tuningsFor(taskId: taskId).where((x) => x['status'] == 'open')) TuneCard(key: ValueKey('tune-${x['id']}'), store: store, tuning: x),
           for (final a in store.pending(taskId)) ApprovalCard(key: ValueKey('approval-${a['id']}'), store: store, approval: a),
           if (!running) _TaskActions(store: store, task: t),
         ]),
@@ -1945,7 +1964,7 @@ List<Json> withoutRepeat(List<Json> entries) {
   final out = <Json>[];
   String? lastText;
   for (final e in entries) {
-    if (e['kind'] == 'options') continue;   // shown as buttons where they can be tapped
+    if (e['kind'] == 'options' || e['kind'] == 'tuning') continue;   // shown as buttons, and as cards, where they can be tapped
     final text = (e['data'] as Json?)?['text'];
     if (e['kind'] == 'result' && text != null && text == lastText) {
       out.add({...e, 'repeat': true});
@@ -1953,6 +1972,17 @@ List<Json> withoutRepeat(List<Json> entries) {
       out.add(e);
     }
     if (e['kind'] == 'text') lastText = text as String?;
+  }
+  return out;
+}
+
+/// The build's log with the cards of what it made ready to tune, each where it was offered.
+List<Json> withTunings(List<Json> entries, List<Json> tunings) {
+  if (tunings.isEmpty) return entries;
+  final out = [...entries];
+  for (final t in tunings) {
+    final i = out.indexWhere((e) => '${e['at']}'.compareTo('${t['created_at']}') > 0);
+    out.insert(i < 0 ? out.length : i, {'kind': 'tuning', 'at': t['created_at'], 'data': t});
   }
   return out;
 }

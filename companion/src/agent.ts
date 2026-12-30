@@ -16,7 +16,7 @@ import { currentBranch, snapshot } from './review.ts';
 import { canReachApi, looksOffline } from './net.ts';
 import { setBusy, setOnline, asleepMsSince } from './power.ts';
 import { guardFor, label, danger, withoutExclusions, remote, OUTWARD } from './memory.ts';
-import { onRateLimitEvent, addTaskTokens } from './usage.ts';
+import { onRateLimitEvent, addTaskTokens, sessionTotals, since, totalsOf } from './usage.ts';
 import { accountDir, activeAccount, type AccountId } from './accounts.ts';
 import { repoDir, isReal, projectFolders, workingProjects, SECRET, PROTECTED, bypassOn, envOn } from './folders.ts';
 import { sessionActivity, liveSessions } from './live.ts';
@@ -174,6 +174,43 @@ export function resume(taskId: string, message = 'continue', auto = false, mark:
   emit(taskId, 'resumed', { message, auto, ...(typeof mark === 'function' ? mark(t) : mark) });
   emit(taskId, 'task', task);
   go(task, told, sessionId, !auto);
+  return task;
+}
+
+const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max).trimEnd()}…` : s);
+
+/** What a new session needs to know of the build whose copy it works in: what was asked, what was added, and the last
+ *  report of the work itself (not of an earlier clash). */
+function handover(t: Task): string {
+  const added: string[] = []; let report = '', fresh = false;
+  for (const e of db.prepare("select kind, data from events where task_id = ? and kind in ('resumed', 'result') order by id").all(t.id) as { kind: string; data: string }[]) {
+    const d = JSON.parse(e.data);
+    if (e.kind === 'resumed') { if (d.fresh) fresh = true; else if (!d.auto) { fresh = false; if (String(d.message).trim() !== 'continue') added.push(String(d.message)); } }
+    else if (!fresh && d.ok && d.text) report = String(d.text);
+  }
+  return [`(From DevOS: this is a new session. An earlier one did this build's work, in this folder and on this branch; you don't have its conversation. `
+    + `Its commits are in \`git log ${t.base_commit ? `${t.base_commit.slice(0, 12)}..HEAD` : ''}\`. What was said, so you keep what the work is for; don't start it again:)`,
+    `## What the developer asked for\n${cut(t.prompt, 6000)}`,
+    added.length ? `## What they added later\n${added.slice(-5).map(m => `- ${cut(m, 800)}`).join('\n')}` : '',
+    report ? `## The earlier session's last report\n${cut(report, 4000)}` : ''].filter(Boolean).join('\n\n');
+}
+
+/** Clear a clash with the branch a build came from, or another job about its files that doesn't need its conversation: in
+ *  the build's own copy and on its branch, but in a new session (asked 2026-12-30). Resuming the old one first loads all of
+ *  it again, 200k tokens on average with its cache long gone: 18 of these at once used up a third of a 5-hour limit in 96
+ *  seconds. What is said to the build after this goes on in the new session. */
+export function startFresh(taskId: string, message: string): Task {
+  const t = getTask(taskId);
+  if (!t) throw new Error('unknown task');
+  if (!RESUMABLE.includes(t.status) || t.status === 'merged') throw new Error(`task is ${t.status}`);
+  if (!t.worktree) throw new Error('this task worked in your folder, not its own copy');
+  if (!existsSync(t.worktree)) throw new Error("the task's copy of the project is gone");
+  if (!message.trim()) throw new Error('empty message');
+  const prompt = [message, t.took_back, handover(t)].filter(Boolean).join('\n\n');
+  const task = updateTask(taskId, { status: 'running', took_back: null });
+  emit(taskId, 'resumed', { message, auto: false, fresh: true });
+  emit(taskId, 'task', task);
+  go(task, prompt, undefined, true, false, message);
   return task;
 }
 
@@ -418,7 +455,7 @@ export const secretGuard = async (input: any) => {
     permissionDecisionReason: 'DevOS guard: this opens a secrets file (.env, keys), so it asks you.' } };
 };
 
-async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = false, fork = false) {
+async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = false, fork = false, job = prompt) {   // job: what Auto picks the model from
   let progressed = false, resultShown = false, limited: { resets_at: string | null; window: string | null } | null = null;
   let outcome: { status: string; result: string; cost: number | null } | null = null;
   const unattended = !!getTask(task.id)!.auto_started_at && !byDeveloper;   // a follow-up from the developer is attended
@@ -462,7 +499,7 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
     else {
       const last = db.prepare("select data from events where task_id = ? and kind = 'result' order by id desc limit 1").get(task.id) as { data: string } | undefined;
       const lastOk = last ? JSON.parse(last.data)?.ok : null;
-      const p = deployPick(prompt) ?? await buildPick({ prompt, project: task.project,
+      const p = deployPick(job) ?? await buildPick({ prompt: job, project: task.project,
         previous: resumeId && before.run_model ? { model: modelLabel(before.run_model), effort: before.run_effort ?? null, status: lastOk === true ? 'finished' : lastOk === false ? 'without finishing' : 'stopped' } : undefined });
       choice = { ...choice, model: p.model, effort: p.effort };
       emit(task.id, 'note', { text: `Auto picked ${modelLabel(p.model)}${p.effort ? ` · ${p.effort}` : ''}: ${p.why}` });
@@ -474,6 +511,8 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   const last = (db.prepare('select account from tasks where id = ?').get(task.id) as { account: AccountId | null } | undefined)?.account ?? 'main';
   if (resumeId && last !== account) { fork = true; emit(task.id, 'note', { text: 'Going on with your other Claude account, in a copy of the conversation.' }); }
   const bashGuard = dontAskOn ? hardGuard(strict) : withEnv ? envGuard(guardFor(strict)) : guardFor(strict);
+  // The session's count so far: a resumed one goes on from there, and only what this run adds is its own.
+  let counted = resumeId ? await sessionTotals(resumeId).catch(() => null) : null, spent = 0;
   const q = query({ prompt, options: {
     systemPrompt: { type: 'preset' as const, preset: 'claude_code' as const, ...(append ? { append } : {}) },
     cwd: dir, pathToClaudeCodeExecutable: CLAUDE_BIN, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}), env: agentEnv(accountDir(account)),
@@ -533,13 +572,14 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
         emit(task.id, 'tool_result', l.stopRequested && b.is_error ? { is_error: false, preview: 'Command stopped.' } : { is_error: !!b.is_error, preview: preview(b.content).split(`${dir}/`).join('') });
       }
       if (m.type === 'result') {
-        addTaskTokens(task.id, (m as any).modelUsage);
-        const r = m as any; const text = l.stopRequested ? 'Stopped from the phone' : words.whole(String(r.result ?? r.errors?.join('; ') ?? r.subtype));
+        const r = m as any, total = totalsOf(r.modelUsage, r.total_cost_usd), own = since(total, counted);
+        counted = total; spent += own.usd; addTaskTokens(task.id, own.models);
+        const text = l.stopRequested ? 'Stopped from the phone' : words.whole(String(r.result ?? r.errors?.join('; ') ?? r.subtype));
         // Read the outcome from is_error and terminal_reason, never from subtype (spike 07, ADR 0009).
         if (['five_hour_line_reached', 'blocking_limit'].includes(r.terminal_reason)) limited ??= { resets_at: null, window: r.terminal_reason === 'five_hour_line_reached' ? 'five_hour' : null };
-        if (!r.is_error && r.subtype === 'success') outcome = { status: 'done', result: text, cost: r.total_cost_usd ?? null };
-        else outcome = { status: await failureStatus(l, r.terminal_reason, text), result: text, cost: r.total_cost_usd ?? null };
-        emit(task.id, 'result', { ok: outcome.status === 'done', status: outcome.status, text, turns: r.num_turns, cost_usd_estimate: r.total_cost_usd });
+        if (!r.is_error && r.subtype === 'success') outcome = { status: 'done', result: text, cost: spent };
+        else outcome = { status: await failureStatus(l, r.terminal_reason, text), result: text, cost: spent };
+        emit(task.id, 'result', { ok: outcome.status === 'done', status: outcome.status, text, turns: r.num_turns, cost_usd_estimate: spent });
         resultShown = true; l.turnOpen = false;
         if (l.bg.length && !l.stopRequested) emit(task.id, 'background', { tasks: l.bg });   // the run stays up for these
       }

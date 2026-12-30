@@ -6,7 +6,7 @@ import { listSources, upsertSource, pull, listActivities, getActivity, bulk, rea
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
-import { FolderBusy, listProjects, startTask, startInFolder, resume, stop, keepWaiting, continueSession, runStates, whyNotContinue, continuedFrom } from './agent.ts';
+import { FolderBusy, listProjects, startTask, startInFolder, resume, startFresh, stop, keepWaiting, continueSession, runStates, whyNotContinue, continuedFrom } from './agent.ts';
 import { status as macStatus, setAway, powerAction } from './power.ts';
 import { db, listTasks, pendingApprovals } from './db.ts';
 import { projectGit } from './git.ts';
@@ -464,6 +464,7 @@ export function makeServer(token: string) {
       if (tm && req.method === 'POST' && tm[2] === 'merge') return send(res, 200, { task: await merge(tm[1]) });
       if (tm && req.method === 'POST' && tm[2] === 'discard') return send(res, 200, { task: await discard(tm[1]) });
       if (tm && req.method === 'POST' && tm[2] === 'resume') { const b = await body(req); learnFromMessage(String(b.message ?? '')); // choice: picked from the buttons under its question; another pick replaces it (takeback.ts).
+        if (b.fresh === true && b.message) return send(res, 200, { task: startFresh(tm[1], String(b.message)) });   // a clash to fix: not in the old conversation
         return send(res, 200, { task: b.choice === true && b.message ? await pickForBuild(tm[1], String(b.message)) : resume(tm[1], b.message ? String(b.message) : 'continue') }); }
       if (tm && req.method === 'POST' && tm[2] === 'start') return send(res, 200, { task: startQueued(tm[1], []) });
       if (tm && req.method === 'POST' && tm[2] === 'autorun') { const b = await body(req); return send(res, 200, { task: setAutoRun(tm[1], !!b.on, b.when === 'reset' ? 'reset' : 'leftover') }); }

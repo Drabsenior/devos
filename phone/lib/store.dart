@@ -2030,10 +2030,10 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   /// Take one off that list ([action] remove), or start it now although the build didn't finish (start).
   Future<void> actOnNext(String taskId, String id, String action) async => _show(await _post('/api/tasks/$taskId/next/$id/$action'));
   /// Tell a finished or stopped task what to do next. [choice]: picked from the buttons under its question; another pick
-  /// replaces it.
-  Sent taskSay(String taskId, String message, {bool choice = false}) {
+  /// replaces it. [fresh]: a job on its files that doesn't need its conversation (a clash to fix): a new session does it.
+  Sent taskSay(String taskId, String message, {bool choice = false, bool fresh = false}) {
     _dropPick('task:$taskId', 'choice', choice ? true : null);
-    return _keep('task:$taskId', '/api/tasks/$taskId/resume', {'message': message, if (choice) 'choice': true}, text: message);
+    return _keep('task:$taskId', '/api/tasks/$taskId/resume', {'message': message, if (choice) 'choice': true, if (fresh) 'fresh': true}, text: message);
   }
   /// Another answer to a question it already went on with. Never kept to go later: it takes work back.
   Future<void> changeAnswers(String approvalId, Map<String, String> answers) async => _postLong('/api/approvals/$approvalId/change', {'answers': answers}, 60);

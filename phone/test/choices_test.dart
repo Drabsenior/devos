@@ -33,7 +33,7 @@ class _Store extends Store {
     return _say('chat', text);
   }
   @override
-  Sent taskSay(String taskId, String message, {bool choice = false}) => _say(choice ? 'build pick' : 'build', message);
+  Sent taskSay(String taskId, String message, {bool choice = false, bool fresh = false}) => _say(choice ? 'build pick' : 'build', message);
   @override
   Future<void> changeAnswers(String approvalId, Map<String, String> answers) async => sent.add('change $approvalId ${answers.values.join('|')}');
   final of = <String?>[];

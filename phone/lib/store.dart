@@ -752,7 +752,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     return j;
   }
 
-  /// `action` is merge or discard. Returns the updated task.
+  /// `action` is merge, discard or fit (its build settles the conflicts). Returns the updated task.
   Future<void> finish(String taskId, String action) async {
     final r = await http.post(Uri.parse('${pairing!.base}/api/tasks/$taskId/$action'), headers: _headers).timeout(const Duration(seconds: 60));
     final j = jsonDecode(r.body) as Json;
@@ -1307,8 +1307,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     batch = j['batch'] as Json?;
     batchEarlier = List<Json>.from((j['earlier'] ?? const []) as List);
     // Answers to questions that are gone (the note was dropped or read again, the batch started) are of no use.
-    final open = batch?['status'] != 'draft' ? const <String>{} : {
-      for (final n in batchNotes(batch)) for (final a in batchAsks(n)) for (final q in askedIn(a)) _draftKey('${n['id']}', '${q['question']}'),
+    final open = {
+      for (final n in batchNotes(batch).where((n) => batch!['status'] == 'draft' || preparing(n))) for (final a in batchAsks(n)) for (final q in askedIn(a)) _draftKey('${n['id']}', '${q['question']}'),
     };
     final had = batchDrafts.length;
     batchDrafts.removeWhere((k, d) {
@@ -1335,15 +1335,34 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> batchCall(String path, Json body) async => setBatch(await _post('/api/batch$path', body));
   /// Put notes in the batch being prepared (a new one when there is none): DevOS reads them for questions.
   Future<void> batchAdd(Iterable<String> ids) => batchCall('', {'ids': ids.toList()});
-  /// 'drop': take it out; 'read': read it again; 'ask': ask its questions again, to change an answer.
+  /// 'drop': take it out; 'read': read it again; 'ask': ask its questions again, to change an answer; 'go': into the line of the
+  /// running batch with what is still open.
   Future<void> batchNote(String noteId, String action) => batchCall('/note', {'batch': batch?['id'], 'note': noteId, 'action': action});
   Future<void> batchStop() => batchCall('/stop', {'batch': batch?['id']});
   /// Shut the Mac down when this batch ends, or not. Off once it has ended: the Mac stays on.
   Future<void> batchShutdown(bool on) => batchCall('/shutdown', {'batch': batch?['id'], 'on': on});
 
+  /// One tap for a project's finished notes. What it says: {merged: titles, left: [{title, why}]}.
+  Future<Json> batchMerge(String batchId, String project) async {
+    final shown = batch?['id'], r = await _postLong('/api/batch/merge', {'batch': batchId, 'project': project}, 120);
+    if (batchId == shown) setBatch(r);   // else an earlier one's report, which loads itself again
+    return r;
+  }
+
   /// Start it now, or [at] a time. Answers picked but not sent go first.
   Future<void> batchStart({DateTime? at}) async {
-    for (final n in batchNotes(batch)) {
+    await _sendDrafts(batchNotes(batch));
+    await batchCall('/start', {'batch': batch?['id'], if (at != null) 'at': at.toUtc().toIso8601String()});
+  }
+
+  /// A note added to a running batch goes in the line without waiting for the rest of its answers.
+  Future<void> batchGo(Json note) async {
+    await _sendDrafts([note]);
+    await batchNote('${note['id']}', 'go');
+  }
+
+  Future<void> _sendDrafts(List<Json> notes) async {
+    for (final n in notes) {
       for (final a in batchAsks(n).where((a) => a['status'] == 'pending')) {
         final id = '${n['id']}';
         final answers = {for (final q in askedIn(a)) '${q['question']}': ?draftAnswer(batchDraft(id, '${q['question']}'))};
@@ -1355,7 +1374,6 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
         }
       }
     }
-    await batchCall('/start', {'batch': batch?['id'], if (at != null) 'at': at.toUtc().toIso8601String()});
   }
 
   Future<void> batchCancelTime() => batchCall('/start', {'batch': batch?['id'], 'at': null});
@@ -2179,6 +2197,8 @@ class _Refused implements Exception {
 
 /// The notes of a batch, in the order they run.
 List<Json> batchNotes(Json? batch) => ((batch?['notes'] as List?) ?? const []).cast<Json>();
+/// Not in the line yet: being read, or its questions are open.
+bool preparing(Json note) => const {'waiting', 'reading', 'ready', 'unread', 'blocked'}.contains(note['state']);
 /// What a note of a batch asks: its questions (one AskUserQuestion) and the commands it needs, as approvals.
 List<Json> batchAsks(Json note) => ((note['asks'] as List?) ?? const []).cast<Json>();
 /// The questions in an approval of Claude's; none when it is about a command.

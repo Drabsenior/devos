@@ -1,7 +1,7 @@
 # ADR 0023: Several notes built as one batch, at any time, with their questions asked first
 
 ## Status
-Proposed (2026-12-26; decisions 12 and 13 added 2026-12-29). Builds on ADR 0005 to 0009 and 0019. Changes nothing for builds outside a batch.
+Proposed (2026-12-26; decisions 12 and 13 added 2026-12-29). Builds on ADR 0005 to 0009 and 0019. Extended by ADR 0025 (notes of one project fit together, one tap merges them, new notes join a running batch). Changes nothing for builds outside a batch.
 
 ## Context
 Asked by voice on 2026-12-26: "I want an option where [it] asks me for clarification beforehand about … each of my notes before I start … and all of them would be finished when I get up." And after a first version made for the night: "It doesn't have to be overnight, I should have an option to run it any time."
@@ -42,7 +42,7 @@ Several notes could already be started or put in the automatic list. But a build
 + When the queue's branch is merged, `capacity.ts` is the same file in both and the batch needs no change.
 − Reading the notes costs a Sonnet run each, before anything is built.
 − An Allow while preparing counts for every project from then on, as every Allow does (ADR 0008).
-− Builds in one project don't see each other's work: two notes that touch the same files can conflict at the second merge.
+− Builds in one project didn't see each other's work, so two notes that touched the same files could conflict at the second merge: solved in ADR 0025.
 − Until the queue's branch is merged, only a batch looks for room on the Mac; builds started by hand still start at once.
 − After a shutdown the phone can't reach the Mac, and builds the weekly limit cut off go on only once someone has turned it on and logged in.
 − The estimate is an average: a single note took 3 to 50 minutes. Other use of the plan meanwhile isn't in it.

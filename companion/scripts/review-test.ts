@@ -79,5 +79,44 @@ check('6 main moved without a checkout; current checkout untouched', sh(repo, 's
 const t7 = fakeTask(wt => writeFileSync(`${wt}/x.txt`, 'x\n'), 'running');
 check('7 running task refused', /running/.test(await err(() => merge(t7))) && /running/.test(await err(() => discard(t7))));
 
+// 8. Builds that stand on another's unmerged work (ADR 0025). In a batch this is tested end to end: batch-test.ts, ONLY=fit.
+sh(repo, 'checkout', '-q', 'main');
+const { startPoint, clashOf } = await import('../src/review.ts');
+const t8 = fakeTask(wt => writeFileSync(`${wt}/eight.txt`, '8\n')), t9 = fakeTask(wt => writeFileSync(`${wt}/nine.txt`, '9\n'));
+const from = startPoint('demo', [getTask(t8)!, getTask(t9)!])!;
+check('8 one start with both in it', from.builds_on.length === 2 && sh(repo, 'ls-tree', '--name-only', from.commit).includes('eight.txt') && sh(repo, 'ls-tree', '--name-only', from.commit).includes('nine.txt'));
+const t10 = fakeTask(wt => { sh(wt, 'reset', '-q', '--hard', from.commit); writeFileSync(`${wt}/eight.txt`, '8\nmore\n'); });
+db.prepare('update tasks set base_commit = ?, builds_on = ? where id = ?').run(from.commit, JSON.stringify(from.builds_on), t10);
+check('8 its diff is its own', changes(t10).files.map(f => f.path).join() === 'eight.txt' && changes(t10).files[0].additions === 1);
+check('8 it waits for both', /builds on .* and .*merge that first/.test(await err(() => merge(t10))) && changes(t10).builds_on.length === 2);
+await merge(t8);
+check('8 and then for the other', changes(t10).builds_on.map(u => u.id).join() === t9 && /merge that first/.test(await err(() => merge(t10))));
+sh(repo, 'merge', '-q', '-m', 'by hand', `devos/${t9}`);
+check('8 one merged by hand counts too', changes(t10).builds_on.length === 0 && changes(t10).files.length === 1);
+await merge(t10);
+check('8 all of it is in main', sh(repo, 'show', 'main:eight.txt') === '8\nmore' && sh(repo, 'show', 'main:nine.txt') === '9');
+
+// 9. Whether finished builds go together, and conflict marks a build left behind.
+const p1 = fakeTask(wt => writeFileSync(`${wt}/p.txt`, 'left\n')), p2 = fakeTask(wt => writeFileSync(`${wt}/p.txt`, 'right\n')), p3 = fakeTask(wt => writeFileSync(`${wt}/q.txt`, 'q\n'));
+const cl = clashOf(getTask(p2)!, [getTask(p1)!, getTask(p3)!]);
+check('9 a clash names the build and the file', cl?.with.map(t => t.id).join() === p1 && cl.files.join() === 'p.txt' && !cl.base && clashOf(getTask(p3)!, [getTask(p1)!]) === null, JSON.stringify(cl?.files));
+const p4 = fakeTask(wt => writeFileSync(`${wt}/r.txt`, '<<<<<<< HEAD\na\n=======\nb\n>>>>>>> x\n'));
+check('9 conflict marks left behind are not merged', changes(p4).merge === 'conflict' && /conflicts/.test(await err(() => merge(p4))));
+
+// 10. A build across two projects (ADR 0038) with what ADR 0025 added: one review and merge, never fitted in by itself.
+const other = `${root}/projects/other`; mkdirSync(other, { recursive: true });
+sh(other, 'init', '-q', '-b', 'main'); sh(other, 'config', 'user.name', 'Test'); sh(other, 'config', 'user.email', 'test@localhost');
+writeFileSync(`${other}/o.txt`, 'o\n'); sh(other, 'add', '-A'); sh(other, 'commit', '-q', '-m', 'init');
+const m1 = fakeTask(wt => writeFileSync(`${wt}/ten.txt`, 'from the build\n'));
+const wt2 = `${WORKTREES_DIR}/other-${m1}`, base2 = sh(other, 'rev-parse', 'HEAD');
+sh(other, 'worktree', 'add', '-q', '-b', `devos/${m1}`, wt2, base2); writeFileSync(`${wt2}/o.txt`, 'o\nmore\n');
+db.prepare('update tasks set also = ?, session_id = ? where id = ?').run(JSON.stringify([{ project: 'other', worktree: wt2, base_branch: 'main', base_commit: base2 }]), 'x', m1);
+const c10 = changes(m1);
+check('10 both projects in one review', c10.projects?.join() === 'demo,other' && c10.files.map(f => f.path).join() === 'demo/ten.txt,other/o.txt' && c10.builds_on.length === 0, JSON.stringify(c10.files.map(f => f.path)));
+writeFileSync(`${repo}/ten.txt`, 'from the developer\n'); sh(repo, 'add', '-A'); sh(repo, 'commit', '-q', '-m', 'ten');
+const { fitToBase } = await import('../src/agent.ts');
+check('10 a conflict there is not fitted in by itself', changes(m1).conflicts.join() === 'demo/ten.txt' && /several projects/.test(await err(() => fitToBase(m1))));
+check('10 and nothing of either is merged', /settle them on the Mac/.test(await err(() => merge(m1))) && sh(other, 'show', 'main:o.txt') === 'o');
+
 console.log(results.join('\n'));
 console.log(`${results.filter(r => r.startsWith('PASS')).length}/${results.length} passed`);

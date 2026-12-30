@@ -18,7 +18,7 @@ import { changes, merge, discard, folderChanges } from './review.ts';
 import { projectFolder } from './context.ts';
 import { leaveCheck, approveLeave } from './leave.ts';
 import { addToken, notify, pushConfigured, listNotices, removeNotice, clearNotices } from './push.ts';
-import { startQueued } from './agent.ts';
+import { fitToBase, startQueued } from './agent.ts';
 import { autoStatus, setAutoSettings, setAutoRun } from './autorun.ts';
 import { recentPrompts, promptProjects, promptsOf } from './prompts.ts';
 import { changeAnswer, pickForBuild } from './takeback.ts';
@@ -41,7 +41,7 @@ import { listTunings, openTuning, tuningView, getTuning } from './tune.ts';
 import { claudeInfo, setClaudeChoice, setOwnPick } from './claude.ts';
 import { phoneLink, linkPhone, flutterProjects, phoneRun, runLog, startRun, reload, stopRun, setReloadOnSave, logForClaude } from './phonerun.ts';
 import { listIdeas, createIdea, updateIdea, ideaToTask, placeIdea, addIdeaProject, checkReminders, mergeIdea, addToIdea, deleteIdea, orderIdeas, GENERAL, REMINDER } from './ideas.ts';
-import { addToBatch, batchView, noteAction, setShutdown, startBatch, stopBatch } from './batch.ts';
+import { addToBatch, batchView, mergeBatch, noteAction, setShutdown, startBatch, stopBatch } from './batch.ts';
 import { listPlans, scanPlans, mergePlan, mergeNotes, dismissPlan, unmergePlan } from './plans.ts';
 import { dueView, answerDue } from './due.ts';
 import { checkSoon, notDone } from './donecheck.ts';
@@ -169,14 +169,14 @@ export function makeServer(token: string) {
           kind: b.kind === REMINDER ? REMINDER : null, due_at: b.due_at }) }); }
       if (req.method === 'POST' && url.pathname === '/api/ideas/check') return send(res, 200, { due: await checkReminders() });
       // Several notes built as one batch (batch.ts): pick them, start now or at a time, shut the Mac down after it, and the report of this or an earlier
-      // one (?id=). Their questions are answered like any other: POST /api/approvals/<id>.
+      // one (?id=). `merge`: one project's finished notes, all of them. Their questions are answered like any other: POST /api/approvals/<id>.
       if (url.pathname === '/api/batch' && req.method === 'GET') return send(res, 200, batchView(url.searchParams.get('id') ?? undefined));
-      const bm = url.pathname.match(/^\/api\/batch(?:\/(note|start|stop|shutdown))?$/);
+      const bm = url.pathname.match(/^\/api\/batch(?:\/(note|start|stop|shutdown|merge))?$/);
       if (bm && req.method === 'POST') {
         const b = await body(req);
         try {
           return send(res, 200, bm[1] === 'note' ? noteAction(b.batch, String(b.note ?? ''), String(b.action ?? ''))
-            : bm[1] === 'start' ? startBatch(b.batch, b.at) : bm[1] === 'stop' ? stopBatch(b.batch) : bm[1] === 'shutdown' ? await setShutdown(b.batch, b.on === true) : addToBatch(b.ids));
+            : bm[1] === 'start' ? startBatch(b.batch, b.at) : bm[1] === 'stop' ? stopBatch(b.batch) : bm[1] === 'shutdown' ? await setShutdown(b.batch, b.on === true) : bm[1] === 'merge' ? await mergeBatch(b.batch, b.project) : addToBatch(b.ids));
         } catch (e) { return send(res, 422, { error: (e as Error).message }); }
       }
       // Your priority lists: the order within one (top to bottom); and plans DevOS found to merge.
@@ -477,9 +477,10 @@ export function makeServer(token: string) {
         if ('error' in r && !phone) return send(res, 422, { error: r.error });
         return send(res, 200, { task: addNext(nx[1], 'error' in r ? phone : r.text, true) });
       }
-      const tm = url.pathname.match(/^\/api\/tasks\/([0-9a-f]+)\/(changes|merge|discard|resume|stop|keep-waiting|start|autorun)$/);
+      const tm = url.pathname.match(/^\/api\/tasks\/([0-9a-f]+)\/(changes|merge|discard|fit|resume|stop|keep-waiting|start|autorun)$/);
       if (tm && req.method === 'GET' && tm[2] === 'changes') return send(res, 200, changes(tm[1]));
       if (tm && req.method === 'POST' && tm[2] === 'merge') return send(res, 200, { task: await merge(tm[1]) });
+      if (tm && req.method === 'POST' && tm[2] === 'fit') return send(res, 200, { task: fitToBase(tm[1]) });
       if (tm && req.method === 'POST' && tm[2] === 'discard') return send(res, 200, { task: await discard(tm[1]) });
       if (tm && req.method === 'POST' && tm[2] === 'resume') { const b = await body(req); learnFromMessage(String(b.message ?? '')); // choice: picked from the buttons under its question; another pick replaces it (takeback.ts).
         if (b.fresh === true && b.message) return send(res, 200, { task: startFresh(tm[1], String(b.message)) });   // a clash to fix: not in the old conversation

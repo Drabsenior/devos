@@ -71,12 +71,14 @@ if (!new Set((db.prepare('pragma table_info(tasks)').all() as { name: string }[]
 { const c = new Set((db.prepare('pragma table_info(tasks)').all() as { name: string }[]).map(c => c.name));
   for (const k of ['run_request', 'wait_reason', 'wait_since', 'next_message', 'up_next'])   // next_message, up_next: session.ts
     if (!c.has(k)) db.exec(`alter table tasks add column ${k} text`); }
+// The finished builds this one was started on top of, or that were brought into it: [{id, commit}] (review.ts, ADR 0025).
+if (!new Set((db.prepare('pragma table_info(tasks)').all() as { name: string }[]).map(c => c.name)).has('builds_on')) db.exec("alter table tasks add column builds_on text not null default '[]'");
 export type Task = { id: string; project: string; prompt: string; status: string; branch: string | null; worktree: string | null;
   session_id: string | null; result: string | null; cost_usd: number | null; created_at: string; updated_at: string;
   base_branch: string | null; base_commit: string | null; merged_commit: string | null; resume_failures: number; allowed_rules: string | null;
   auto_run: number; auto_started_at: string | null; auto_when: 'leftover' | 'reset'; auto_added_at: string | null; folder: string | null; moved_to?: string | null; next_message?: string | null; up_next?: string | null; took_back?: string | null;
   run_model?: string | null; run_effort?: string | null; run_mode?: string | null; run_why?: string | null;
-  run_request?: string | null; wait_reason?: string | null; wait_since?: string | null; also?: string | null };
+  builds_on?: string; run_request?: string | null; wait_reason?: string | null; wait_since?: string | null; also?: string | null };
 // A build that spans several projects (notes merged across them): its own copy of each other project, on the same branch.
 if (!new Set((db.prepare('pragma table_info(tasks)').all() as { name: string }[]).map(c => c.name)).has('also')) db.exec('alter table tasks add column also text');
 export type Copy = { project: string; worktree: string | null; base_branch: string | null; base_commit: string | null };
@@ -127,6 +129,10 @@ create index if not exists batch_notes_task on batch_notes (task_id);
 { const c = new Set((db.prepare('pragma table_info(batches)').all() as { name: string }[]).map(c => c.name));
   if (!c.has('shutdown')) db.exec('alter table batches add column shutdown integer not null default 0');
   for (const k of ['shutdown_state', 'shutdown_at', 'shutdown_why']) if (!c.has(k)) db.exec(`alter table batches add column ${k} text`); }
+// Notes of one project fitting together (ADR 0025). fit: null (not looked at yet), ok, fixing (its build is fitting it to the
+// others), clash (that didn't work). fit_try: rounds so far. fit_was: how its branch stood before such a round (review.ts, Before).
+{ const c = new Set((db.prepare('pragma table_info(batch_notes)').all() as { name: string }[]).map(c => c.name));
+  for (const [k, type] of [['fit', 'text'], ['fit_try', 'integer not null default 0'], ['fit_was', 'text'], ['fit_why', 'text']]) if (!c.has(k)) db.exec(`alter table batch_notes add column ${k} ${type}`); }
 /** Its batch is still going: no pushing, deploying or merging, whoever asked for this turn. */
 export const batchGoing = (taskId: string) => !!db.prepare(`select 1 from batch_notes n join batches b on b.id = n.batch_id
   where n.task_id = ? and b.status = 'running'`).get(taskId);

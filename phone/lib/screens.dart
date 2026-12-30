@@ -1274,7 +1274,7 @@ class _ChangesScreenState extends State<ChangesScreen> {
                         // Conflicts: Claude merges the newer work into the build's own branch, then it can be merged here.
                         Expanded(
                           child: _working ? ClaudeBusyButton(claudeBusy(widget.store, widget.taskId) ?? 'Claude is working on it…') : c['merge'] == 'conflict' ? BusyButton(onPressed: _busy ? null : () => _fix(c), label: const Text('Have Claude fix it', textAlign: TextAlign.center), busyLabel: const Text('Sending to Claude…', textAlign: TextAlign.center)) : BusyButton(
-                            onPressed: _busy || !const {'fast-forward', 'clean'}.contains(c['merge']) ? null : () => _confirm('merge', c),
+                            onPressed: _busy || !const {'fast-forward', 'clean'}.contains(c['merge']) || _under(c).isNotEmpty ? null : () => _confirm('merge', c),
                             label: Text(_busy ? 'Working…' : 'Merge'),
                           ),
                         ),
@@ -1333,6 +1333,9 @@ class _ChangesScreenState extends State<ChangesScreen> {
   }
 }
 
+/// Builds this one stands on that aren't merged yet (ADR 0025).
+List<Json> _under(Json c) => ((c['builds_on'] as List?) ?? const []).cast<Json>();
+
 class _Summary extends StatelessWidget {
   const _Summary({required this.c});
   final Json c;
@@ -1344,6 +1347,8 @@ class _Summary extends StatelessWidget {
     final dels = files.fold<int>(0, (s, f) => s + ((f['deletions'] as int?) ?? 0));
     final base = c['base'];
     final (IconData icon, Color color, String text) = switch (c['merge']) {
+      'fast-forward' || 'clean' when _under(c).isNotEmpty => (Icons.layers_outlined, Colors.orange,
+          'Built on top of ${_under(c).map((u) => '"${u['title']}"').join(' and ')}. Merge that first, then this one. Below is only what this one changed.'),
       'fast-forward' || 'clean' => (Icons.check_circle, Colors.green, 'Merges cleanly into $base'),
       'conflict' => (Icons.warning, Colors.orange,
           'Conflicts with $base in ${(c['conflicts'] as List).join(', ')}. Claude can fix it in the build\'s own copy; then you merge.'),

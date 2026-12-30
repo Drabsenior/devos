@@ -19,7 +19,8 @@ const MOVABLE = ['queued', 'interrupted', 'failed', 'needs_you'];
 /** The build's words for the new project: what it was asked, and what was added since. Not the files its note pointed to:
  *  those are the old project's. */
 function wordsOf(t: Task): string {
-  const asked = t.prompt.replace(/\n\nWhat the note refers to \(found by DevOS[\s\S]*?(?=\n\nThe developer's instruction for this build: |$)/, '');
+  // Nor what it was told about the batch's other notes in the old one (ADR 0025).
+  const asked = t.prompt.replace(/\n\nOther notes of the same project are in this batch[\s\S]*?(?=\n\nThis note was merged from |$)/, '').replace(/\n\nWhat the note refers to \(found by DevOS[\s\S]*?(?=\n\nThe developer's instruction for this build: |$)/, '');
   const added = (db.prepare("select data from events where task_id = ? and kind = 'resumed' order by id").all(t.id) as { data: string }[])
     .map(r => JSON.parse(r.data) as { message?: string; auto?: boolean })
     .filter(d => !d.auto && d.message?.trim() && d.message.trim() !== 'continue').map(d => d.message!.trim());

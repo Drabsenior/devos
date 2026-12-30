@@ -6,8 +6,11 @@
 // 2. They answer it all in one sitting. Both wait in the phone's own queue of questions and permission requests (asks.ts).
 // 3. "Start batch", now or at a time they pick: each note becomes an ordinary build on its own branch, two at a time. Nothing
 //    in it waits for them (batchrules.ts): a build that can't go on without them is set aside as "needs you", the next starts.
-// 4. The report is the batch's page, from the start on; one notification when every note has come to rest.
-// 5. If they chose so for this batch, the Mac shuts down once it has ended and nothing else is at work, after a warning (asked 2026-12-29).
+// 4. Notes of one project fit together (ADR 0025): two that change the same files are built one after the other, the second on
+//    top of the first; each finished one is checked against the others, and fitted in by its own build when it clashes.
+// 5. The report is the batch's page, from the start on; one notification when every note has come to rest. One tap there merges
+//    a project's finished notes. A note picked while it runs joins it, once its questions are answered.
+// 6. If they chose so for this batch, the Mac shuts down once it has ended and nothing else is at work, after a warning (asked 2026-12-29).
 // Never merged, pushed or deployed. A used-up limit, a lost connection and a restart of the companion are waited out.
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { randomBytes } from 'node:crypto';
@@ -15,7 +18,7 @@ import { uptime } from 'node:os';
 import { CLAUDE_BIN, WORKTREES_DIR, agentEnv } from './config.ts';
 import { approvalView, dropAsk, queueAsk } from './asks.ts';
 import { activeTasks, noRoom as noRoomOnMac, waitingTasks } from './capacity.ts';
-import { db, now, getApproval, getTask, updateTask, type Approval, type Task } from './db.ts';
+import { db, alsoOf, now, getApproval, getTask, updateTask, type Approval, type Task } from './db.ts';
 import { emit, subscribe } from './events.ts';
 import { endIdleRun, resume, runStates, startQueued, stop } from './agent.ts';
 import { CONTINUE, hitLimit, setAutoRun, usedUp } from './autorun.ts';
@@ -27,15 +30,15 @@ import { bypassOn, linkedFolder, projectFolders, repoDir, whyNoTasks } from './f
 import { GENERAL, REMINDER, alsoProjects, getIdea, hasCode, ideaToTask, notePrompt } from './ideas.ts';
 import { danger, proposeRules } from './memory.ts';
 import { answeredMessage, openNeeds } from './needs.ts';
-import type { Report } from './batchrules.ts';
+import { alongside, fitMessage, sharedFiles, type Other, type Report } from './batchrules.ts';
 import { liveSessions } from './live.ts';
 import { asleepMsSince, canShutDown, isOnline, powerAction, setBatch } from './power.ts';
 import { notify } from './push.ts';
-import { currentBranch, discard } from './review.ts';
+import { bringIn, broughtIn, clashOf, currentBranch, discard, merge, ownFiles, startPoint, takeBack, type Before } from './review.ts';
 
 const env = (name: string, otherwise: number) => Number(process.env[name] ?? otherwise);
 const AT_ONCE = 2;                                                  // notes built at once; the Mac may have room for fewer (capacity.ts)
-const READ_AT_ONCE = 2, READ_MS = env('DEVOS_BATCH_READ_MS', 6 * 60_000), MAX_NOTES = 20, MAX_QUESTIONS = 5, MAX_COMMANDS = 6, MAX_FILES = 8, MAX_RESTARTS = 3;
+const READ_AT_ONCE = 2, READ_MS = env('DEVOS_BATCH_READ_MS', 6 * 60_000), MAX_NOTES = 20, MAX_QUESTIONS = 5, MAX_COMMANDS = 6, MAX_FILES = 8, MAX_RESTARTS = 3, MAX_FITS = 2;
 const TICK_MS = env('DEVOS_BATCH_TICK_MS', 15_000);
 const BACKGROUND_MS = env('DEVOS_BATCH_BACKGROUND_MS', 15 * 60_000);   // a finished build's background commands get this long
 const SILENT_MS = env('DEVOS_BATCH_SILENT_MS', 25 * 60_000);           // …and a silent build this long, after it was flagged as stuck
@@ -52,11 +55,16 @@ type Batch = { id: string; status: 'draft' | 'running' | 'done' | 'dropped'; cre
  *  parked (DevOS stopped it), failed (it couldn't start), cut_off (by the usage limit, for longer than a batch waits), not_started. */
 type Note = { batch_id: string; idea_id: string; position: number; title: string; project: string; state: string; why: string | null;
   understood: string | null; warning: string | null; files: string; asks: string; cost_usd: number | null; unread: string | null; task_id: string | null;
-  quiet: number; refused: string; carry_on: 'limit' | 'restart' | 'answered' | null; restarts: number };
+  quiet: number; refused: string; carry_on: 'limit' | 'restart' | 'answered' | 'fit' | null; restarts: number;
+  fit: 'ok' | 'fixing' | 'clash' | null; fit_try: number; fit_was: string | null; fit_why: string | null };
 type Wait = { kind: 'limit' | 'offline' | 'restart'; from: string; to: string | null; why: string };
 
 const latest = () => db.prepare("select * from batches where status != 'dropped' order by created_at desc, rowid desc limit 1").get() as Batch | undefined;
 const withStatus = (s: Batch['status']) => db.prepare('select * from batches where status = ? order by created_at desc, rowid desc limit 1').get(s) as Batch | undefined;
+/** The one notes can still be put in: being prepared, or running. Never both (ADR 0025). */
+const openBatch = () => withStatus('draft') ?? withStatus('running');
+/** Not in the line yet: to be read, or its questions are open. */
+const PRE = ['waiting', 'reading', 'ready', 'unread', 'blocked'];
 /** In the order they run: project by project, as each project was first picked, and in a project as they were picked. */
 const notesOf = (id: string) => db.prepare(`select * from batch_notes n where batch_id = ?
   order by (select min(position) from batch_notes p where p.batch_id = n.batch_id and p.project = n.project), position`).all(id) as Note[];
@@ -105,9 +113,10 @@ function whyNot(i: NonNullable<ReturnType<typeof getIdea>>): string | null {
 export function addToBatch(ids: unknown) {
   const list = [...new Set(Array.isArray(ids) ? ids.map(String) : [])];
   if (!list.length) throw new Error('pick at least one note');
-  if (withStatus('running')) throw new Error('A batch is running. Stop it, or wait until it has ended, to prepare the next one.');
+  let b = openBatch();   // a running one takes new notes too: an idea that comes meanwhile
+  if (b?.stopped) throw new Error('The batch is being stopped. Try again in a moment.');
+  if (b?.status === 'running') db.prepare(`delete from batch_notes where batch_id = ? and state = 'not_started' and idea_id in (${list.map(() => '?').join()})`).run(b.id, ...list);   // taken out before, and picked again
   keepOn('You began another batch.');
-  let b = withStatus('draft');
   const have = b ? notesOf(b.id) : [];
   const fresh = list.filter(id => !have.some(n => n.idea_id === id)).map(id => { const i = getIdea(id); if (!i) throw new Error('one of these notes was deleted'); return i; });
   if (have.length + fresh.length > MAX_NOTES) throw new Error(`a batch holds at most ${MAX_NOTES} notes`);
@@ -128,8 +137,8 @@ export function addToBatch(ids: unknown) {
 
 /** The notes being prepared, against what changed since: moved to another project, a folder linked, deleted, started by hand. */
 function recheck() {
-  const b = withStatus('draft'); if (!b) return;
-  for (const n of notesOf(b.id)) {
+  const b = openBatch(); if (!b) return;
+  for (const n of notesOf(b.id).filter(n => PRE.includes(n.state))) {
     const i = getIdea(n.idea_id);
     if (!i) { drop(n); continue; }
     const why = whyNot(i), moved = i.project !== n.project;
@@ -166,8 +175,8 @@ function readAgain(n: Note) {
 }
 
 function readNext() {
-  const b = withStatus('draft');
-  if (b) for (const n of notesOf(b.id)) {
+  const b = openBatch(), ns = b ? notesOf(b.id) : [];
+  if (b && !b.stopped && !(b.status === 'running' && holdNow(b, ns))) for (const n of ns) {
     if (readers.size >= (noRoom() ? 1 : READ_AT_ONCE)) break;   // builds already fill the Mac: one at a time beside them
     if (n.state !== 'waiting' || readers.has(n.idea_id)) continue;   // has: an aborted reading of it is still ending
     const ac = new AbortController(); readers.set(n.idea_id, ac);
@@ -175,7 +184,7 @@ function readNext() {
     void read(n, ac).catch(e => unreadable((e as Error).message)).then(({ f, asks }) => {
       readers.delete(n.idea_id);
       if (noteOf(n.batch_id, n.idea_id)?.state === 'reading') setNote(n, { ...f, asks: JSON.stringify(ask(n, asks)) });   // else dropped, moved or to be read again meanwhile
-      readNext(); tellReady(); publish();
+      readNext(); tellReady(); publish(); if (withStatus('running')) pumpSoon();
     });
   }
   awake();
@@ -199,6 +208,7 @@ them. Never ask for a password, a key or any other secret.
 
 "files": the files or folders it will change or add, as paths in the project (at most ${MAX_FILES}, the ones that matter; a folder
 when there are many). They need no permission, as the build works in its own copy: the developer sees them to know what is touched.
+Be exact: notes that change the same file are built one after the other, the others side by side.
 
 They answer on a phone by tapping, without the code in front of them: each question is short, in plain words, stands on its own, and
 always has 2 to 4 options that together cover the likely answers (the one you'd pick first; a label of 1 to 5 words, and what it
@@ -292,11 +302,15 @@ async function read(n: Note, ac: AbortController): Promise<{ f: Partial<Note>; a
 const openAsks = (n: Note) => asksOf(n).filter(a => a.status === 'pending').reduce((sum, a) => sum + (a.tool === 'AskUserQuestion' ? JSON.parse(a.input).questions.length : 1), 0);
 /** Every note is read: say so once, for a phone that was put away meanwhile. */
 function tellReady() {
-  const b = withStatus('draft'); if (!b || b.told_at) return;
+  const b = openBatch(); if (!b || b.told_at) return;
   const ns = notesOf(b.id), read = ns.filter(n => ['ready', 'unread'].includes(n.state));
   if (!read.length || ns.some(n => ['waiting', 'reading'].includes(n.state))) return;
   setBatchRow(b.id, { told_at: now() });
   const open = read.reduce((sum, n) => sum + openAsks(n), 0);
+  if (b.status === 'running') {   // added meanwhile: with nothing to ask, it simply joins the line
+    if (open) void notify('DevOS', `A note you added to your batch has ${open} question${open === 1 ? '' : 's'}: it joins when you have answered`, { screen: 'batch' }, 'batch', true).catch(() => 0);
+    return;
+  }
   void notify('DevOS', open ? `Your batch: ${open} question${open === 1 ? '' : 's'} to answer before it can start` : `Your batch has no questions: ${read.length === 1 ? 'the note is' : `${read.length} notes are`} ready to start`,
     { screen: 'batch' }, 'batch', true).catch(() => 0);
 }
@@ -314,15 +328,20 @@ export function noteAction(batchId: unknown, ideaId: string, action: string) {
   const b = latest(); if (!b || (batchId !== undefined && b.id !== batchId)) throw new Error('this batch is gone');
   const n = noteOf(b.id, ideaId); if (!n) throw new Error('this note is no longer in the batch');
   if (action === 'drop') {
-    if (b.status === 'draft') { drop(n); if (!notesOf(b.id).length) setBatchRow(b.id, { status: 'dropped' }); readNext(); tellReady(); }
-    else if (n.state === 'queued') { setNote(n, { state: 'not_started', why: 'You took it out of the batch.' }); pump(); }
+    if (b.status === 'draft' || (b.status === 'running' && PRE.includes(n.state))) { drop(n); if (!notesOf(b.id).length) setBatchRow(b.id, { status: 'dropped' }); readNext(); tellReady(); }
+    else if (n.state === 'queued') { setNote(n, { state: 'not_started', why: 'You took it out of the batch.' }); }
     else throw new Error('it has started: stop its build instead');
-  } else if (action === 'read') { draftOf(b.id); if (n.state === 'blocked') throw new Error(n.why ?? "it can't run"); readAgain(n); readNext(); }
-  else if (action === 'ask') { draftOf(b.id); askAgain(n, () => true); }
+  } else if (action === 'go' && b.status === 'running' && ['ready', 'unread'].includes(n.state)) { unask(n); joinLine(n); }   // what is still open is the build's to decide
+  else if (action === 'read') { canAsk(b, n); if (n.state === 'blocked') throw new Error(n.why ?? "it can't run"); readAgain(n); readNext(); }
+  else if (action === 'ask') { canAsk(b, n); askAgain(n, () => true); }
   else throw new Error('unknown action');
+  if (b.status === 'running') pumpSoon();
   publish();
   return batchView();
 }
+
+const canAsk = (b: Batch, n: Note) => { if (b.status !== 'running') draftOf(b.id); else if (!PRE.includes(n.state)) throw new Error('its build has begun, or it is in the line: tell the build instead'); };
+const joinLine = (n: Note) => setNote(n, { state: 'queued', why: null });
 
 /** Start it now, or (`at`) at a time they picked; null takes that time back. */
 export function startBatch(batchId: unknown, at?: unknown) {
@@ -375,8 +394,10 @@ export function stopBatch(batchId: unknown) {
   if (b.status !== 'running') throw new Error('this batch has already ended');
   setBatchRow(b.id, { stopped: 1 });
   for (const n of notesOf(b.id)) {
+    if (PRE.includes(n.state)) { readers.get(n.idea_id)?.abort(); unask(n); setNote(n, { state: 'not_started', why: n.state === 'blocked' ? n.why : 'You stopped the batch.' }); continue; }
     if (n.state === 'queued') setNote(n, { state: 'not_started', why: 'You stopped the batch.' });
     const t = n.task_id && n.quiet ? getTask(n.task_id) : undefined; if (!t) continue;
+    if (n.carry_on === 'fit') { clash(n, 'you stopped the batch before it was fitted in'); continue; }
     if (n.carry_on) setNote(n, { ...(n.carry_on === 'limit' ? { state: 'cut_off' } : {}), carry_on: null, why: 'You stopped the batch before it could go on.' });
     if (t.status === 'paused_offline') emit(t.id, 'task', updateTask(t.id, { status: 'interrupted', result: 'Stopped from the phone' }));
     else if (t.status === 'running') stop(t.id);
@@ -403,17 +424,114 @@ export function settled(n: Pick<Note, 'asks' | 'understood' | 'warning' | 'files
     n.warning ? `To leave for them: ${n.warning}` : ''].filter(Boolean).join('\n\n');
 }
 
+// ---- Notes of one project that fit together (ADR 0025) ----
+
+const planned = (n: Note) => JSON.parse(n.files) as string[];
+const sameProject = (n: Note, ns: Note[]) => ns.filter(x => x.project === n.project && x.idea_id !== n.idea_id);
+/** The note it takes turns with, and the files: one that changes the same place is at work, or comes before it in the line. */
+function waitsFor(n: Note, ns: Note[]): { n: Note; files: string[] } | null {
+  const before = ns.findIndex(x => x.idea_id === n.idea_id);
+  for (const [i, x] of ns.entries()) {
+    if (x.project !== n.project || x.idea_id === n.idea_id) continue;
+    const state = stateOf(x), first = ['running', 'waiting_on'].includes(state) || (i < before && ['queued', 'ready', 'unread', 'waiting', 'reading'].includes(state) && (n.state !== 'queued' || state === 'queued'));
+    const files = first ? sharedFiles(planned(n), planned(x)) : [];
+    if (files.length) return { n: x, files };
+  }
+  return null;
+}
+/** The finished ones it can stand on, or must go together with. */
+const finished = (n: Note, ns: Note[]) => sameProject(n, ns).filter(x => x.task_id && x.fit === 'ok' && stateOf(x) === 'done');
+
+/** Where its build starts: on top of the finished notes that changed the files it will change (else as every build), and what
+ *  it is told about the others. */
+function placeOf(n: Note, ns: Note[]): { from: ReturnType<typeof startPoint>; told: string } {
+  const files = planned(n), on = finished(n, ns).map(x => getTask(x.task_id!)!).filter(t => sharedFiles(files, ownFiles(t)).length);
+  const from = startPoint(n.project, on), inIt = new Set(from?.builds_on.map(u => u.id));
+  const told = sameProject(n, ns).map((x): Other | null => {
+    const t = x.task_id ? getTask(x.task_id) : undefined, state = stateOf(x);
+    const where = state === 'merged' || (t && inIt.has(t.id)) ? 'in' : state === 'done' ? 'finished' : ['running', 'waiting_on', 'needs_you'].includes(state) ? 'now' : state === 'queued' ? 'later' : null;
+    return where && { title: x.title, understood: x.understood, files: planned(x), where, branch: t?.branch ?? null, copy: t?.worktree ?? null };
+  });
+  return { from, told: alongside(told.filter((x): x is Other => !!x)) };
+}
+
+const beforeFit = (n: Note) => n.fit_was ? JSON.parse(n.fit_was) as Before : null;
+const clash = (n: Note, why: string) => setNote(n, { fit: 'clash', carry_on: null, fit_was: null, fit_why: `${n.fit_why ?? 'It clashes with another note'}, and ${why}. What it built is kept: merge the others first, then tap "Fit it in" on its changes.` });
+
+/** Rounds of fitting that have ended: settled, or its own work is put back as it was. Also after the batch, when one was cut off. */
+function settleFits() {
+  for (const n of db.prepare("select * from batch_notes where fit = 'fixing' and carry_on is null").all() as Note[]) {
+    const t = getTask(n.task_id!), b = beforeFit(n);
+    if (!t || !b || ['merged', 'discarded'].includes(t.status)) { setNote(n, { fit: null, fit_was: null }); continue; }
+    if (!['done', 'failed', 'interrupted'].includes(t.status) || t.id in runStates() || t.auto_run) continue;   // at work, or waiting for something
+    try {
+      if (t.status === 'done' && broughtIn(t, b)) setNote(n, { fit: null, fit_was: null });   // looked at once more, below
+      else { takeBack(t, b); clash(n, t.status === 'done' ? 'its build left some of it unsettled' : 'fitting it in was cut off'); }
+    } catch (e) { clash(n, `it couldn't be fitted in (${(e as Error).message.slice(0, 200)})`); }
+  }
+}
+/** Each note that has just finished, against the ones finished before it. When it clashes, its own build fits it in. */
+function checkFits(b: Batch) {
+  for (const n of notesOf(b.id)) {
+    if (n.fit || n.carry_on || !n.quiet || !n.task_id || stateOf(n) !== 'done') continue;
+    const t = getTask(n.task_id)!; if (t.status !== 'done') continue;   // merged already
+    try {
+      const c = clashOf(t, finished(n, notesOf(b.id)).map(x => getTask(x.task_id!)!).filter(x => x.status === 'done'));
+      if (!c) { setNote(n, { fit: 'ok' }); continue; }
+      const names = c.with.map(x => `"${byTask(x.id)?.title ?? x.id}"`), whom = [...names, ...(c.base ? [`what is on ${t.base_branch} now`] : [])].join(' and ');
+      const why = `It changes the same lines as ${whom}, in ${c.files.join(', ')}`;
+      setNote(n, { fit_why: why });
+      if (alsoOf(t).length) setNote(n, { fit: 'clash', fit_why: `${why}. A build across several projects isn't fitted in by itself: settle it on the Mac.` });
+      else if (n.fit_try >= MAX_FITS) clash({ ...n, fit_why: why }, `fitting it in didn't work ${MAX_FITS} times`);
+      else setNote(n, { carry_on: 'fit' });
+    } catch (e) { console.error(`[batch] fit ${n.idea_id}: ${(e as Error).message}`); setNote(n, { fit: 'clash', fit_why: `DevOS couldn't check whether it goes together with the others: ${(e as Error).message.slice(0, 200)}` }); }
+  }
+}
+/** The round itself: what it clashes with is brought into its copy, and its own session settles it. */
+function fitIn(n: Note) {
+  const t = getTask(n.task_id!)!;
+  const others = finished(n, notesOf(n.batch_id)).map(x => getTask(x.task_id!)!).filter(x => x.status === 'done');
+  const c = clashOf(t, others);
+  if (!c) { setNote(n, { carry_on: null, fit: 'ok' }); return; }   // the other one was thrown away meanwhile, say
+  let before: Before;
+  try { before = bringIn(t, c.with); } catch (e) { clash(n, `it couldn't be fitted in (${(e as Error).message.slice(0, 200)})`); return; }
+  setNote(n, { carry_on: null, why: null, fit: 'fixing', fit_try: n.fit_try + 1, fit_was: JSON.stringify(before) });
+  emit(t.id, 'note', { text: `${n.fit_why}. That work is now in this copy, and Claude fits the two together.` });
+  try { resume(t.id, fitMessage(c.with.map(x => byTask(x.id)?.title ?? x.id), c.base ? t.base_branch : null, before.files), true); }
+  catch (e) { takeBack(getTask(t.id)!, before); clash(n, `its build couldn't go on (${(e as Error).message.slice(0, 200)})`); }
+}
+
+/** One tap: a project's finished notes into its branch, each after the ones it stands on. One that can't go stays, with why. */
+export async function mergeBatch(batchId: unknown, project: unknown) {
+  const b = db.prepare("select * from batches where id = ? and status != 'dropped'").get(String(batchId ?? '')) as Batch | undefined;
+  if (!b) throw new Error('this batch is gone');
+  if (b.status !== 'done') throw new Error('Wait until the batch has ended, or stop it: its notes are still being fitted together.');
+  let left = notesOf(b.id).filter(n => n.project === project && n.fit !== 'clash' && n.task_id && getTask(n.task_id)?.status === 'done' && stateOf(n) === 'done');
+  if (!left.length) throw new Error('nothing of this project is ready to merge');
+  const merged: string[] = [], why = new Map<string, string>();
+  for (let again = true; again && left.length;) {   // one that waits for another gets its turn after it
+    again = false;
+    for (const n of [...left]) {
+      try { await merge(n.task_id!); merged.push(n.title); left = left.filter(x => x !== n); again = true; }
+      catch (e) { why.set(n.idea_id, (e as Error).message); }
+    }
+  }
+  publish();
+  return { ...batchView(b.id), merged, left: left.map(n => ({ title: n.title, why: why.get(n.idea_id)! })) };
+}
+
 function startNote(n: Note) {
   const i = getIdea(n.idea_id), why = i ? whyNot(i) : 'The note was deleted.';
   if (why) { setNote(n, { state: 'not_started', why }); return; }
   let t: Task | null = null;
   try {
-    t = ideaToTask(n.idea_id, true, false, 'leftover', settled(n)).task;
+    const { from, told } = placeOf(n, notesOf(n.batch_id));
+    t = ideaToTask(n.idea_id, true, false, 'leftover', [settled(n), told].filter(Boolean).join('\n\n')).task;
     const refused = asksOf(n).filter(a => a.tool === 'Bash' && a.status !== 'allowed').flatMap(a => JSON.parse(a.suggested ?? '[]') as string[]);
     setNote(n, { state: 'started', task_id: t.id, quiet: 1, carry_on: null, why: null, refused: JSON.stringify(refused) });
     db.prepare('update tasks set auto_started_at = ? where id = ?').run(now(), t.id);
     // Without asking: what the permission memory allows (ADR 0008), the answers they just gave included.
-    startQueued(t.id, remembered(`${WORKTREES_DIR}/${t.project}-${t.id}`).filter(r => !refused.includes(r)));
+    startQueued(t.id, remembered(`${WORKTREES_DIR}/${t.project}-${t.id}`).filter(r => !refused.includes(r)), from);
   } catch (e) {   // its worktree couldn't be made, say: the others go on
     const msg = `It couldn't start: ${(e as Error).message.slice(0, 300)}`;
     setNote(n, { state: 'failed', why: msg });
@@ -423,6 +541,7 @@ function startNote(n: Note) {
 
 /** Go on, in its own session, with a build that the limit or a restart cut off, or whose requests they have answered. */
 function carryOn(n: Note) {
+  if (n.carry_on === 'fit') return fitIn(n);
   const say = n.carry_on === 'answered' ? answeredMessage(n.task_id!) : CONTINUE;
   setNote(n, { carry_on: null, why: null });
   try { resume(n.task_id!, say, true); }
@@ -471,6 +590,7 @@ let pumping = false;
 /** Look at the running batch: start what there is room for, wait out what must be waited out, and end it when all is at rest. */
 export function pump() {
   if (pumping) return;
+  settleFits();
   if (withStatus('draft')?.start_at) { beginInTime(); if (withStatus('draft')) return; }
   pumping = true;
   try {
@@ -478,6 +598,12 @@ export function pump() {
     // They answered what it had asked for: it goes on in the batch, when there is a place.
     for (const n of notesOf(b.id)) if (!b.stopped && n.quiet && n.state === 'started' && !n.carry_on && getTask(n.task_id!)?.status === 'waiting_you' && !openNeeds(n.task_id!).length) setNote(n, { carry_on: 'answered' });
     freeUp(notesOf(b.id));
+    if (!b.stopped) {
+      checkFits(b);
+      // Added while it runs: read, and nothing left to ask.
+      for (const n of notesOf(b.id)) if (['ready', 'unread'].includes(n.state) && !openAsks(n)) joinLine(n);
+      readNext();
+    }
     const hold = b.stopped ? null : holdNow(b, notesOf(b.id));
     logWait(b, hold);
     if (hold?.until && Date.parse(hold.until) - Date.now() > LONG_WAIT_MS) giveUp(b, hold.until);   // days: not a wait for a batch
@@ -486,12 +612,13 @@ export function pump() {
     else if (!hold) {
       const ns = notesOf(b.id);
       for (const n of [...ns.filter(x => x.carry_on), ...ns.filter(x => x.state === 'queued')]) {
-        if (noRoom(notesOf(b.id))) break;
+        const at = notesOf(b.id); if (noRoom(at)) break;
+        if (!n.carry_on && waitsFor(n, at)) continue;   // it takes turns with one that changes the same files; the next may go
         if (n.carry_on) carryOn(n); else startNote(n);
       }
     }
     b = withStatus('running')!;
-    if (notesOf(b.id).every(n => RESTING.has(stateOf(n)))) end(b);
+    if (notesOf(b.id).every(n => RESTING.has(stateOf(n)) || leftOver(b!, n))) end(b);
   } catch (e) { console.error(`[batch] ${(e as Error).stack}`); }
   finally { pumping = false; publish(); }
 }
@@ -499,10 +626,15 @@ let soon: NodeJS.Timeout | null = null;
 /** After the events of the moment have all arrived: a build's end and the reason for it come one after the other. */
 const pumpSoon = () => { soon ??= setTimeout(() => { soon = null; pump(); }, 700); };
 
+/** Added while it ran and not in the line: its questions are open, or the weekly limit keeps it from being read. */
+const leftOver = (b: Batch, n: Note) => ['ready', 'unread', 'blocked'].includes(n.state)
+  || (n.state === 'waiting' && (b.stopped === 1 || Date.parse(holdNow(b, notesOf(b.id))?.until ?? '') - Date.now() > LONG_WAIT_MS));
+
 /** The weekly limit: the rest isn't started, and what was cut off goes on by itself when the limit resets (autorun.ts). */
 function giveUp(b: Batch, until: string) {
   const left = notesOf(b.id).filter(n => n.state === 'queued' || n.carry_on); if (!left.length) return;
   for (const n of left) {
+    if (n.carry_on === 'fit') { clash(n, 'your weekly usage ran out before it could be fitted in'); continue; }
     if (n.carry_on === 'answered') { setNote(n, { state: 'cut_off', carry_on: null, why: 'You answered, but your weekly usage ran out. Tell it to go on when that resets.' }); continue; }
     if (n.state === 'queued') setNote(n, { state: 'not_started', why: 'Your weekly usage ran out.' });
     if (n.carry_on && n.task_id) {
@@ -515,10 +647,21 @@ function giveUp(b: Batch, until: string) {
 
 function end(b: Batch) {
   logWait(b, null);
-  setBatchRow(b.id, { status: 'done', ended_at: now(), ...(b.shutdown && !b.stopped ? { shutdown_state: 'waiting' } : {}) });
+  setBatchRow(b.id, { status: 'done', ended_at: now() });
+  // Added while it ran, with questions still open: they and the answers so far become the next batch.
+  const rest = notesOf(b.id).filter(n => leftOver(b, n)), open = rest.filter(n => n.state !== 'blocked');
+  for (const n of rest) if (n.state === 'blocked') setNote(n, { state: 'not_started' });
+  if (open.length) {
+    const id = randomBytes(4).toString('hex'), t = now();
+    db.prepare("insert into batches (id, status, created_at, updated_at, told_at) values (?, 'draft', ?, ?, ?)").run(id, t, t, t);
+    for (const n of open) db.prepare('update batch_notes set batch_id = ? where batch_id = ? and idea_id = ?').run(id, b.id, n.idea_id);
+  }
+  // Shutting down would leave those questions where the phone can't answer them: the Mac stays on.
+  const stays = open.length ? 'A note you added while it ran still waits for you.' : null;
+  if (b.shutdown && !b.stopped) setBatchRow(b.id, stays ? { shutdown_state: 'kept_on', shutdown_why: stays } : { shutdown_state: 'waiting' });
   awake();
   if (b.stopped) return;   // they were there, so the Mac stays on too
-  const off = b.shutdown ? shutdownNext(false) : null;
+  const off = !b.shutdown ? null : stays ? `The Mac stays on. ${stays}` : shutdownNext(false);
   // Only counts go through Google (push.ts). Without a sound in the quiet hours.
   void notify('DevOS', `Your batch has ended: ${countsText(notesOf(b.id).map(stateOf))}${off ? `. ${off}` : ''}`, { screen: 'batch' }, 'batch', night() ? 'silent' : 'done').catch(() => 0);
 }
@@ -633,6 +776,7 @@ export function stateOf(n: Note): string {
   if (!n.task_id || ['failed', 'cut_off', 'not_started'].includes(n.state)) return n.state;
   const t = getTask(n.task_id); if (!t) return 'discarded';
   if (n.carry_on) return 'waiting_on';
+  if (n.fit === 'clash' && ['done', 'failed', 'interrupted'].includes(t.status) && n.quiet) return 'needs_you';   // its own work is finished; it doesn't go with the others
   switch (t.status) {
     case 'queued': return 'queued';   // waits for room on the Mac
     case 'running': return 'running';
@@ -644,12 +788,14 @@ export function stateOf(n: Note): string {
   }
 }
 
-function noteView(n: Note) {
+function noteView(n: Note, ns: Note[]) {
   const t = n.task_id ? getTask(n.task_id) : undefined, r = t ? reportOf(t.id) : null;
   const unasked = t ? (db.prepare("select data from events where task_id = ? and kind = 'batch_unasked' order by id").all(t.id) as { data: string }[]).flatMap(e => JSON.parse(e.data).questions as string[]) : [];
-  const state = stateOf(n);
+  const state = stateOf(n), after = ['queued', 'ready', 'unread'].includes(n.state) && !n.task_id ? waitsFor(n, ns) : null;
+  const on = t ? (JSON.parse(t.builds_on ?? '[]') as { id: string }[]).map(u => byTask(u.id)?.title).filter(x => !!x) : [];
   return { id: n.idea_id, title: n.title, project: n.project, state, understood: n.understood, warning: n.warning, unread: n.unread, files: JSON.parse(n.files) as string[],
-    why: n.why ?? (n.carry_on === 'limit' ? 'Cut off by your limit. It goes on when that resets.' : n.carry_on === 'restart' ? 'DevOS restarted. It goes on.' : n.carry_on === 'answered' ? 'You answered. It goes on as soon as there is a place.'
+    after: after && { title: after.n.title, files: after.files }, builds_on: on, fit: t && alsoOf(t).length ? null : n.fit,   // its other copies weren't checked
+    why: n.why ?? (n.fit === 'clash' && ['needs_you', 'stopped'].includes(state) ? n.fit_why : n.carry_on === 'fit' || (n.fit === 'fixing' && ['running', 'waiting_on'].includes(state)) ? `${n.fit_why}. Its build fits the two together.` : null) ?? (n.carry_on === 'limit' ? 'Cut off by your limit. It goes on when that resets.' : n.carry_on === 'restart' ? 'DevOS restarted. It goes on.' : n.carry_on === 'answered' ? 'You answered. It goes on as soon as there is a place.'
       : t?.status === 'needs_you' ? "It couldn't go on after the Mac was offline." : state === 'failed' ? String(t?.result ?? '').slice(0, 300) : null),
     asks: asksOf(n).map(approvalView),
     task_id: n.task_id, task_status: t?.status ?? null, needs: t ? openNeeds(t.id).map(x => x.title) : [],
@@ -674,7 +820,7 @@ function viewOf(b: Batch) {
   const from = Math.max(Date.now(), Date.parse(b.start_at ?? '') || 0, Date.parse(hold?.until ?? '') || 0);
   return { shutdown: { on: !!b.shutdown, state: b.shutdown_state, at: b.shutdown_at, why: b.shutdown_why }, estimate: estimate(left, AT_ONCE, from),
     id: b.id, status: b.status, created_at: b.created_at, start_at: b.start_at, started_at: b.started_at, ended_at: b.ended_at, stopped: !!b.stopped,
-    at_once: AT_ONCE, hold, room, waits: JSON.parse(b.log) as Wait[], notes: ns.map(noteView) };
+    at_once: AT_ONCE, hold, room, waits: JSON.parse(b.log) as Wait[], notes: ns.map(n => noteView(n, ns)) };
 }
 
 let shown = '';
@@ -695,8 +841,8 @@ const awake = () => setBatch(!!withStatus('running') || readers.size > 0 || !!wi
 
 /** After a restart: notes half-read are read again, and builds it cut off go on in their own sessions. */
 async function afterRestart() {
-  const d = withStatus('draft');
-  if (d) for (const n of notesOf(d.id)) { if (n.state === 'reading') setNote(n, { state: 'waiting' }); askAgain(n, a => a.status === 'expired'); }   // the queue forgets what waits in it
+  const d = openBatch();
+  if (d) for (const n of notesOf(d.id).filter(n => PRE.includes(n.state))) { if (n.state === 'reading') setNote(n, { state: 'waiting' }); askAgain(n, a => a.status === 'expired'); }   // the queue forgets what waits in it
   const b = withStatus('running'); if (!b) return;
   const cut = notesOf(b.id).filter(n => n.quiet && n.state === 'started' && n.task_id && !n.carry_on && ['interrupted', 'queued'].includes(getTask(n.task_id)!.status));
   if (b.stopped || !cut.length) return;
@@ -716,13 +862,13 @@ async function afterRestart() {
 
 export function startBatches() {
   subscribe(e => {
-    if (e.kind === 'approval' && (e.data as any)?.note_id) { publishSoon(); return; }
-    if (['idea', 'idea_removed', 'projects'].includes(e.kind)) { if (withStatus('draft')) setTimeout(recheck, 50).unref(); return; }
+    if (e.kind === 'approval' && (e.data as any)?.note_id) { publishSoon(); if (withStatus('running')) pumpSoon(); return; }
+    if (['idea', 'idea_removed', 'projects'].includes(e.kind)) { if (openBatch()) setTimeout(recheck, 50).unref(); return; }
     if (!e.task_id || !['task', 'limit_hit', 'resumed', 'stopped', 'need', 'batch_report'].includes(e.kind)) return;
     const n = byTask(e.task_id); if (!n) return;
     const d = e.data as any;
     // They took it over (a follow-up, or Stop): from here it's an ordinary build that asks and tells them.
-    if (e.kind === 'resumed') setNote(n, { carry_on: null, why: null, state: 'started', ...(d.auto === false ? { quiet: 0 } : {}) });
+    if (e.kind === 'resumed') setNote(n, { carry_on: null, why: null, state: 'started', ...(d.auto === false ? { quiet: 0, fit: n.fit === 'fixing' ? n.fit : null } : {}) });
     if (e.kind === 'stopped' && n.state !== 'parked') setNote(n, { quiet: 0 });
     const cut = e.kind === 'limit_hit' || (e.kind === 'task' && d.status === 'failed' && hitLimit(d.result));
     const b = withStatus('running');
@@ -732,7 +878,7 @@ export function startBatches() {
       if (!n.carry_on) { setNote(n, { carry_on: 'limit' }); emit(e.task_id, 'paused', { reason: 'usage_limit' }); }
       setBatchRow(b.id, { limit_until: new Date(Math.max(Date.parse(until), Date.now() + 10 * 60_000)).toISOString() });
     }
-    if (b?.id === n.batch_id) pumpSoon();
+    if (b?.id === n.batch_id || n.fit === 'fixing') pumpSoon();
     publishSoon();
   });
   shutdownAfterRestart();

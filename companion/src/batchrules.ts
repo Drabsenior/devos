@@ -28,6 +28,40 @@ you were given:
   share this Mac. Stop the servers and background commands you started before you end.
 - As your last step call batch_report, then write your summary. Never report unfinished work as finished.`;
 
+// ---- Several notes of one project: their builds fit together (ADR 0025) ----
+
+/** Do two notes plan to change the same place? The files or folders their readings named; a folder covers what is in it. */
+export function sharedFiles(a: string[], b: string[]): string[] {
+  const clean = (f: string) => f.trim().replace(/^\.?\/+/, '').replace(/\/?\*.*$/, '').replace(/\/+$/, '');
+  const B = b.map(clean).filter(Boolean);
+  return [...new Set(a.map(clean).filter(Boolean).flatMap(x => B.filter(y => x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`)).map(y => x.length >= y.length ? x : y)))];
+}
+
+export type Other = { title: string; understood: string | null; files: string[]; where: 'in' | 'finished' | 'now' | 'later'; branch: string | null; copy: string | null };
+/** What a build is told about the other notes of its project in the batch. Empty when there are none. */
+export function alongside(others: Other[]): string {
+  const of = (w: Other['where'], head: string, at: (o: Other) => string) => {
+    const list = others.filter(o => o.where === w);
+    return list.length ? `${head}\n${list.map(o => `- "${o.title}"${o.understood ? `: ${o.understood}` : ''}${o.files.length ? ` Files: ${o.files.join(', ')}.` : ''}${at(o)}`).join('\n')}` : '';
+  };
+  const parts = [
+    of('in', 'Finished, and already in your copy. Build on it: use what it made, and don\'t undo or redo it:', () => ''),
+    of('finished', 'Finished on its own branch, not in your copy (git show <branch>:<file> shows it):', o => ` Branch: ${o.branch}.`),
+    of('now', "Being built right now in its own copy (read it there when your work touches the same subject; change nothing in it):", o => ` Copy: ${o.copy}.`),
+    of('later', 'Built after yours. Leave that work to it:', () => ''),
+  ].filter(Boolean);
+  return parts.length ? `Other notes of the same project are in this batch, each built on its own branch, and all are to be merged together. Make yours fit: don't do their work, `
+    + `keep to the same names and ways of doing things, and change nothing outside your own subject (no reformatting or renaming along the way), so the branches go together.\n\n${parts.join('\n\n')}` : '';
+}
+
+/** To a finished build whose work clashes with other finished work, which DevOS has just brought into its copy. */
+export const fitMessage = (withs: string[], base: string | null, files: string[]) => `Your work is finished, but it doesn't go together with ${[...withs.map(w => `the finished note "${w}"`), ...(base ? [`what is on ${base} now`] : [])].join(' and ')}.
+DevOS has brought that into your copy as a merge in progress. ${files.length ? `These files were changed by both, and have conflict marks (<<<<<<<, =======, >>>>>>>) or need a choice: ${files.join(', ')}.` : ''}
+- Settle each one so that both do what they were made for. Keep the other's work: nothing of it may get lost. Where the two really contradict each other, change yours.
+- Look past the marked lines too: names, numbered files (migrations, decision records) and callers that no longer match.
+- Don't run git merge, reset, stash or commit: DevOS concludes the merge when you finish.
+- Run the tests that cover both. If you have batch_report, call it again then, about the whole note as it is now: what you built, and in one sentence how it was fitted together.`;
+
 export const reportTool = (taskId: string) => tool('batch_report',
   'Say how this note went, for the report of the batch. Call it once, as your last step before the final summary, '
   + 'also when you could not finish.',

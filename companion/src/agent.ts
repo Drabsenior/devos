@@ -13,7 +13,7 @@ import { buildPick, deployPick, quickPick, LIGHT_RULE } from './auto.ts';
 import { replyRule } from './reply.ts';
 import { db, now, getTask, pendingApprovals, updateTask, alsoOf, copiesOf, type Task } from './db.ts';
 import { emit } from './events.ts';
-import { currentBranch, snapshot } from './review.ts';
+import { bringIn, changes, currentBranch, snapshot, takeBack, type startPoint } from './review.ts';
 import { canReachApi, looksOffline } from './net.ts';
 import { setBusy, setOnline, asleepMsSince } from './power.ts';
 import { guardFor, label, danger, withoutExclusions, remote, OUTWARD } from './memory.ts';
@@ -31,7 +31,7 @@ import { notify } from './push.ts';
 import { homedir, tmpdir } from 'node:os';
 import { resolve, relative, isAbsolute, dirname } from 'node:path';
 import { batchGoing, inBatch, refusedRules } from './db.ts';
-import { answerUnwatched, BATCH_RULES, mergeGuard } from './batchrules.ts';
+import { answerUnwatched, BATCH_RULES, fitMessage, mergeGuard } from './batchrules.ts';
 
 const id = () => randomBytes(4).toString('hex');
 // turnOpen: Claude is working on a message (false once its result is in). bg: background commands still running. After
@@ -79,15 +79,18 @@ export function startTask(project: string, prompt: string, queue = false, also: 
   return startQueued(tid, []);
 }
 
-/** Make the task's worktree from the project's current branch and run it, with `rules` allowed without asking (ADR 0008). */
-export function startQueued(taskId: string, rules: string[]): Task {
+/** Make the task's worktree from the project's current branch and run it, with `rules` allowed without asking (ADR 0008).
+ *  `from`: start on top of finished builds that aren't merged yet (a batch, ADR 0025). */
+export function startQueued(taskId: string, rules: string[], from: ReturnType<typeof startPoint> = null): Task {
   const q = getTask(taskId);
   if (!q || q.status !== 'queued') throw new Error('task is not queued');
+  // `from` is for the task's own project; its other copies start from their branch as it is.
   // Every project's folder and branch looked at before any copy is made; a copy that fails takes the made ones with it.
   const copies = [q.project, ...alsoOf(q).map(c => c.project)].map(project => {
     const repo = repoDir(project);
     if (!repo) throw new Error(`${project} has no folder tasks can work in`);
-    return { project, repo, worktree: `${WORKTREES_DIR}/${project}-${q.id}`, base: currentBranch(repo) };
+    const { branch, commit } = currentBranch(repo);
+    return { project, repo, worktree: `${WORKTREES_DIR}/${project}-${q.id}`, base: { branch, commit: (project === q.project && from?.commit) || commit } };
   });
   mkdirSync(WORKTREES_DIR, { recursive: true });
   const made: typeof copies = [];
@@ -104,7 +107,7 @@ export function startQueued(taskId: string, rules: string[]): Task {
   }
   const [own, ...others] = copies.map(c => ({ project: c.project, worktree: c.worktree, base_branch: c.base.branch, base_commit: c.base.commit }));
   const task = updateTask(taskId, { status: 'running', worktree: own.worktree, base_branch: own.base_branch, base_commit: own.base_commit,
-    allowed_rules: JSON.stringify(rules), ...(others.length ? { also: JSON.stringify(others) } : {}) });
+    builds_on: JSON.stringify(from?.builds_on ?? []), allowed_rules: JSON.stringify(rules), ...(others.length ? { also: JSON.stringify(others) } : {}) });
   emit(taskId, 'task', task);
   if (rules.length) emit(taskId, 'preapproved', { rules, labels: rules.map(label) });
   go(task, task.prompt);
@@ -242,6 +245,19 @@ export function startFresh(taskId: string, message: string): Task {
   emit(taskId, 'task', task);
   go(task, prompt, undefined, true, false, message);
   return task;
+}
+
+/** "Fit it in" (ADR 0025): a finished build that conflicts with its base branch. DevOS brings the branch into the build's copy,
+ *  and its own session settles what both changed. Nothing is merged: that is still the developer's tap. */
+export function fitToBase(taskId: string): Task {
+  const c = changes(taskId), t = getTask(taskId)!;
+  if (!['done', 'failed', 'interrupted'].includes(t.status)) throw new Error(`task is ${t.status}`);
+  if (c.merge !== 'conflict') throw new Error(`it has no conflicts with ${c.base}`);
+  if (c.projects) throw new Error("a build across several projects can't be fitted in by itself: settle the conflicts on the Mac");
+  if (!t.session_id || !t.worktree || !existsSync(t.worktree)) throw new Error('its conversation or its copy of the project is gone');
+  const before = bringIn(t, []);
+  try { return resume(taskId, fitMessage([], c.base, before.files.length ? before.files : c.conflicts), false); }
+  catch (e) { takeBack(t, before); throw e; }
 }
 
 /** A merged build's copy was removed with its branch. A follow-up on it ("it's still not fixed", asked 2026-12-23) gets a
@@ -523,7 +539,7 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   const real = !task.folder && [task.project, ...others.map(o => o.project)].some(isReal);
   // Auto reads the job while the build's copy is being prepared (3 to 18 s for a project with many dependencies), not after.
   let choice = claudeChoice('agent', `build:${task.id}`), simple = choice.model !== AUTO && !!quickPick(prompt);
-  const picking = choice.model === AUTO ? autoPick(task.id, prompt, !!resumeId, byDeveloper) : null;
+  const picking = choice.model === AUTO ? autoPick(task.id, job, !!resumeId, byDeveloper) : null;
   for (const { project, worktree } of task.worktree ? [{ project: task.project, worktree: task.worktree }, ...others] : []) {
     syncEnv(project, worktree);
     const repo = repoDir(project);
@@ -579,7 +595,8 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
     settingSources: ['user', 'project', 'local'], permissionMode: dontAskOn ? 'auto' : 'default',
     ...(resumeId ? { resume: resumeId } : {}), ...(fork ? { forkSession: true } : {}),
     // This task's pre-approvals, plus edits inside its own worktree (it's on its own branch; nothing merges unreviewed).
-    allowedTools: [...JSON.parse(getTask(task.id)!.allowed_rules ?? '[]'), `Edit(/${dir}/**)`, ...others.map(o => `Edit(/${o.worktree}/**)`), ...NEED_TOOLS],
+    allowedTools: [...JSON.parse(getTask(task.id)!.allowed_rules ?? '[]'), `Edit(/${dir}/**)`, ...others.map(o => `Edit(/${o.worktree}/**)`), ...NEED_TOOLS,
+      ...(going ? [`Read(/${WORKTREES_DIR}/${task.project}-*/**)`] : [])],   // the batch's other notes in this project, to fit in with (ADR 0025)
     ...(others.length ? { additionalDirectories: others.map(o => o.worktree) } : {}),
     ...(batched ? { disallowedTools: refusedRules(task.id) } : {}),
     // Asking the developer for what only they can do, while it keeps working (needs.ts); their answers reach it at its

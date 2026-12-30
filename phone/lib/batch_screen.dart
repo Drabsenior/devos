@@ -2,7 +2,8 @@
 // about … each of my notes before I start", and "it doesn't have to be overnight"; ADR 0023). Pick notes on the Notes page;
 // DevOS reads them and asks what only you can answer, with the cards every question and permission has; "Start batch" builds
 // them, now or at a time you pick; this page is the report, while it runs and after. It says how long the batch takes and whether
-// your usage limit comes first, and can shut the Mac down after it (asked 2026-12-29). Companion side: batch.ts, estimate.ts.
+// your usage limit comes first, and can shut the Mac down after it (asked 2026-12-29). Notes of one project are built to fit
+// together and merged with one tap; a note picked while a batch runs joins it (ADR 0025). Companion side: batch.ts, estimate.ts.
 import 'dart:async';
 import 'dart:convert';
 
@@ -40,6 +41,7 @@ String batchCounts(Json b) => [
         ({'running'}, 'building', 'building'),
         ({'waiting_on'}, 'paused', 'paused'),
         ({'queued'}, 'waiting', 'waiting'),
+        ({'waiting', 'reading', 'ready', 'unread', 'blocked'}, 'just added', 'just added'),
         ({'stopped', 'discarded'}, 'stopped', 'stopped'),
         ({'not_started'}, 'not started', 'not started'),
       ])
@@ -130,9 +132,9 @@ class BatchCard extends StatelessWidget {
 
 // ---- Picking notes, on the Notes page ----
 
-/// A note that can still be built and isn't in the batch being prepared.
+/// A note that can still be built and isn't in the batch being prepared or running.
 bool pickable(Store store, Json i) =>
-    i['status'] == 'idea' && !(store.batch?['status'] == 'draft' && batchNotes(store.batch).any((n) => n['id'] == i['id']));
+    i['status'] == 'idea' && !(const {'draft', 'running'}.contains(store.batch?['status']) && batchNotes(store.batch).any((n) => n['id'] == i['id'] && n['state'] != 'not_started'));
 
 void pickNote(Store store, String id) {
   final p = {...?store.picking};
@@ -197,7 +199,9 @@ class PickBar extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
         child: Row(children: [
-          Expanded(child: Text(n == 0 ? 'Tick the notes to build together. DevOS asks its questions first; nothing starts yet.' : '${_s(n, 'note')} picked')),
+          Expanded(child: Text(n == 0 ? (store.batch?['status'] == 'running'
+              ? 'Tick the notes to add to the running batch. DevOS asks its questions first; one without questions is built when its turn comes.'
+              : 'Tick the notes to build together. DevOS asks its questions first; nothing starts yet.') : '${_s(n, 'note')} picked')),
           const SizedBox(width: 12),
           PrepareButton(store: store),
         ]),
@@ -233,7 +237,7 @@ class BatchScreen extends StatelessWidget {
                       const SizedBox(height: 24),
                       const Text(
                         'Pick several notes. DevOS reads each one with its project and asks what only you can answer. '
-                        'Once you have answered, start it whenever you like: it builds them without you, at most two at a time, each on its own branch, and this page tells you how each one went.',
+                        'Once you have answered, start it whenever you like: it builds them without you, at most two at a time, each on its own branch. Notes of one project are built to fit together, and this page tells you how each one went.',
                         textAlign: TextAlign.center,
                       ),
                       const SizedBox(height: 16),
@@ -294,7 +298,7 @@ class BatchScreen extends StatelessWidget {
   }
 
   List<Widget> _running(BuildContext context, Json b) {
-    final theme = Theme.of(context), hold = b['hold'] as Json?;
+    final theme = Theme.of(context), hold = b['hold'] as Json?, added = batchNotes(b).where(preparing).toList();
     return [
       Card(
         margin: spaced(context, const EdgeInsets.only(bottom: 10)),
@@ -318,8 +322,22 @@ class BatchScreen extends StatelessWidget {
         ),
       ),
       if (b['stopped'] != true) _AfterCard(store: store, batch: b),
-      for (final n in batchNotes(b)) _NoteResult(key: ValueKey('run-${n['id']}'), store: store, note: n),
+      if (added.isNotEmpty) ...[
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 4, 4, 8),
+          child: Text('Just added. A note joins the line by itself once its questions are answered.', style: theme.textTheme.bodySmall),
+        ),
+        for (final n in added) ...[
+          _PrepCard(key: ValueKey('prep-${n['id']}'), store: store, note: n),
+          for (final a in batchAsks(n))
+            if (a['status'] == 'pending') _askCard(context, n, a),
+        ],
+      ],
+      for (final n in batchNotes(b))
+        if (!preparing(n)) _NoteResult(key: ValueKey('run-${n['id']}'), store: store, note: n),
       const SizedBox(height: 8),
+      if (b['stopped'] != true)
+        Center(child: TextButton.icon(onPressed: () => _pick(context), icon: const Icon(Icons.add, size: 18), label: const Text('Add notes'))),
       if (b['stopped'] != true)
         Center(
           child: BusyButton.outlined(
@@ -354,7 +372,7 @@ class BatchScreen extends StatelessWidget {
 }
 
 /// How each note went, what wants you first.
-List<Widget> _report(BuildContext context, Store store, Json b) {
+List<Widget> _report(BuildContext context, Store store, Json b, {Future<void> Function()? merged}) {
     final theme = Theme.of(context);
     const order = ['needs_you', 'failed', 'cut_off', 'done', 'stopped', 'not_started', 'merged', 'discarded'];
     int rank(Json n) => order.indexOf('${n['state']}') + 1;
@@ -380,9 +398,67 @@ List<Widget> _report(BuildContext context, Store store, Json b) {
           ]),
         ),
       ),
+      for (final p in {for (final (_, n) in notes) '${n['project']}'})
+        if (_n(b, (n) => n['project'] == p && n['state'] == 'done') case final c when c > 1) _MergeAll(key: ValueKey('merge-$p'), store: store, batch: b, project: p, count: c, merged: merged),
       for (final (_, n) in notes) _NoteResult(key: ValueKey('done-${n['id']}'), store: store, note: n),
       const SizedBox(height: 8),
     ];
+}
+
+/// A project's finished notes, into its branch with one tap. Each can still be reviewed and merged by itself.
+class _MergeAll extends StatelessWidget {
+  const _MergeAll({super.key, required this.store, required this.batch, required this.project, required this.count, this.merged});
+  final Store store;
+  final Json batch;
+  final String project;
+  final int count;
+  final Future<void> Function()? merged;
+
+  @override
+  Widget build(BuildContext context) {
+    final mine = batchNotes(batch).where((n) => n['project'] == project && n['state'] == 'done').toList(), fit = mine.every((n) => n['fit'] == 'ok');
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text('${projectLabel(project)}: $count notes are done', style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 4),
+          Text(fit
+              ? 'They go together without conflicts. Review each one below, or merge them all here. Nobody has tried the app with all of them in it yet.'
+              : 'Not all of them were checked against each other. One that conflicts stays out and says why.'),
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerRight,
+            child: BusyButton(
+              icon: Icons.merge,
+              label: Text('Merge all $count'),
+              onPressed: () async {
+                final titles = mine.map((n) => '• ${n['title']}').join('\n');
+                if (!await _sure(context, 'Merge $count notes?', '$titles\n\nTheir changes go into your project on the Mac. Nothing is pushed or deployed.', 'Merge all')) return;
+                final r = await store.batchMerge('${batch['id']}', project), left = ((r['left'] as List?) ?? const []).cast<Json>();
+                await merged?.call();
+                if (!context.mounted) return;
+                final n = ((r['merged'] as List?) ?? const []).length;
+                if (left.isEmpty) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Merged ${_s(n, 'note')}')));
+                } else {
+                  await showDialog<void>(
+                    context: context,
+                    builder: (ctx) => AlertDialog(
+                      title: Text(n == 0 ? "Couldn't merge" : 'Merged $n, ${left.length} left'),
+                      content: SingleChildScrollView(child: Text(left.map((l) => '${l['title']}: ${l['why']}').join('\n\n'))),
+                      actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
+                    ),
+                  );
+                }
+              },
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
 }
 
 /// The batches before this one: each report stays, to open at any time.
@@ -464,7 +540,7 @@ class _EarlierReportState extends State<_EarlierReport> {
         body: RefreshIndicator(
           onRefresh: _load,
           child: ListView(padding: const EdgeInsets.fromLTRB(12, 8, 12, 24), children: [
-            if (_b != null) ..._report(context, widget.store, _b!)
+            if (_b != null) ..._report(context, widget.store, _b!, merged: _load)
             else if (_error != null) Padding(padding: const EdgeInsets.all(16), child: Text(busyError(_error!)))
             else const Padding(padding: EdgeInsets.all(32), child: Center(child: CircularProgressIndicator())),
           ]),
@@ -705,6 +781,7 @@ class _PrepCard extends StatelessWidget {
           ]),
           if ('${note['understood'] ?? ''}'.isNotEmpty) _line(theme, Icons.construction, 'Will build: ${note['understood']}'),
           if (((note['files'] as List?) ?? const []).isNotEmpty) _line(theme, Icons.description_outlined, 'Will change: ${(note['files'] as List).join(', ')}'),
+          if (note['after'] case final Json a) _line(theme, Icons.layers_outlined, _after(a)),
           if ('${note['warning'] ?? ''}'.isNotEmpty) _line(theme, Icons.pan_tool_outlined, 'Left for you: ${note['warning']}', color: Colors.orange),
           if (state == 'unread') _line(theme, Icons.info_outline, "DevOS couldn't read it for questions (${note['why']}). It can still run, or read it again from the menu.", color: Colors.orange),
           if (state == 'blocked') ...[
@@ -726,6 +803,11 @@ class _PrepCard extends StatelessWidget {
             Align(
               alignment: Alignment.centerRight,
               child: BusyButton.text(label: const Text('Change answers'), onPressed: () => _again(settled)),
+            ),
+          if (store.batch?['status'] == 'running' && read && asks.any((a) => a['status'] == 'pending'))
+            Align(
+              alignment: Alignment.centerRight,
+              child: BusyButton.text(label: Text(left == 0 ? 'Send the answers and build it' : 'Build it, Claude decides the rest'), onPressed: () => store.batchGo(note)),
             ),
         ]),
       ),
@@ -756,6 +838,9 @@ class _PrepCard extends StatelessWidget {
 
 /// The answers in an approval of Claude's questions, by question.
 Json _given(Json a) => a['tool'] == 'AskUserQuestion' && a['status'] == 'answered' ? jsonDecode('${a['message']}') as Json : const {};
+
+/// Why it takes turns with another note of its project.
+String _after(Json a) => 'Built after "${a['title']}", on top of it: both change ${(a['files'] as List).join(', ')}';
 
 Widget _line(ThemeData theme, IconData icon, String text, {Color? color}) => Padding(
       padding: const EdgeInsets.only(top: 4, right: 8, bottom: 4),
@@ -921,6 +1006,8 @@ class _NoteResult extends StatelessWidget {
               const Icon(Icons.chevron_right),
             ]),
             if ('${note['why'] ?? ''}'.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text('${note['why']}')),
+            if (note['after'] case final Json a) _line(theme, Icons.layers_outlined, _after(a)),
+            if (note['builds_on'] case final List on when on.isNotEmpty && state != 'merged') _line(theme, Icons.layers_outlined, 'Stands on ${on.map((x) => '"$x"').join(' and ')}: merged after ${on.length == 1 ? 'it' : 'them'}'),
             if ('${note['unread'] ?? ''}'.isNotEmpty) _line(theme, Icons.info_outline, 'Built without questions, DevOS couldn\'t read it: ${note['unread']}', color: Colors.orange),
             for (final n in (note['needs'] as List? ?? const [])) _line(theme, Icons.handyman, 'It asks you: $n', color: Colors.orange),
             if (!live && r != null) ...[

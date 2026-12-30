@@ -71,7 +71,7 @@ void main() {
         {'window': 'five_hour', 'label': 'Session', 'utilization': 57.4, 'resets_at': DateTime.now().add(const Duration(hours: 2)).toUtc().toIso8601String()},
         {'window': 'seven_day', 'label': 'Week', 'utilization': 91, 'resets_at': DateTime.now().add(const Duration(days: 3)).toUtc().toIso8601String()},
       ],
-      'today': {'tasks': 3, 'tasks_usd_estimate': 2.5, 'thoughts': 4, 'router_usd_estimate': 0.25},
+      'today': {'tasks': 3, 'tasks_tokens': 2750000, 'thoughts': 4},
     };
     store.due = {
       'items': [
@@ -84,7 +84,7 @@ void main() {
     await tester.pumpAndSettle();
 
     void shown() {
-      for (final t in ['Claude session', '57%', 'Claude week', '91%', 'Spent today', '≈ \$2.75', 'Working', 'Needs you', 'To review', 'incl. 1 late']) {
+      for (final t in ['Claude session', '57%', 'Claude week', '91%', 'Tokens today', '2.8M', 'Working', 'Needs you', 'To review', 'incl. 1 late']) {
         expect(find.descendant(of: find.byType(StatsBar), matching: find.text(t)).hitTestable(), findsOneWidget, reason: t);
       }
       expect(tester.takeException(), isNull);

@@ -64,6 +64,12 @@ export function addTaskTokens(taskId: string, modelUsage: Record<string, any> | 
   db.prepare('update tasks set tokens = ? where id = ?').run(JSON.stringify(t), taskId);
 }
 
+/** All of a task's tokens, from its `tokens` column: in, out and cache, every model. */
+function totalTokens(json: string | null): number {
+  const t = json ? JSON.parse(json) as Record<string, Record<string, number>> : {};
+  return Object.values(t).reduce((n, m) => n + Object.values(m).reduce((a, b) => a + b, 0), 0);
+}
+
 let polling: Promise<void> | null = null; let lastPoll = 0; const pollErrors: Partial<Record<AccountId, string>> = {};
 /** Read the usage of each signed-in account. */
 export function poll(): Promise<void> {
@@ -133,17 +139,19 @@ function spent(sinceIso: string) {
   const t = db.prepare('select count(*) n, coalesce(sum(cost_usd), 0) usd from tasks where updated_at >= ?').get(sinceIso) as { n: number; usd: number };
   const hasInbox = !!db.prepare("select 1 from sqlite_master where type = 'table' and name = 'inbox'").get();   // made by inbox.ts
   const i = (hasInbox ? db.prepare('select count(*) n, coalesce(sum(cost_usd), 0) usd from inbox where created_at >= ?').get(sinceIso) : { n: 0, usd: 0 }) as { n: number; usd: number };
-  return { tasks: t.n, tasks_usd_estimate: t.usd, thoughts: i.n, router_usd_estimate: i.usd };
+  const rows = db.prepare('select tokens from tasks where updated_at >= ?').all(sinceIso) as { tokens: string | null }[];
+  return { tasks: t.n, tasks_tokens: rows.reduce((n, r) => n + totalTokens(r.tokens), 0), tasks_usd_estimate: t.usd, thoughts: i.n, router_usd_estimate: i.usd };
 }
 
 export function usageStatus() {
   const windows = ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet'].map(w => windowNow(w)).filter(Boolean);
   const accounts = accountsView().map(a => ({ ...a, windows: ['five_hour', 'seven_day'].map(w => windowNow(w, a.id)).filter(Boolean), error: pollErrors[a.id] ?? null }));
   const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
-  const top = (db.prepare("select id, project, prompt, status, cost_usd, tokens, updated_at from tasks where updated_at >= ? and cost_usd is not null order by cost_usd desc limit 8")
-    .all(new Date(Date.now() - 7 * 86_400_000).toISOString()) as any[]).map(r => ({ ...r, tokens: r.tokens ? JSON.parse(r.tokens) : null }));
+  const top = (db.prepare("select id, project, prompt, status, cost_usd, tokens, updated_at from tasks where updated_at >= ? and tokens is not null")
+    .all(new Date(Date.now() - 7 * 86_400_000).toISOString()) as any[]).sort((a, b) => totalTokens(b.tokens) - totalTokens(a.tokens)).slice(0, 8)
+    .map(r => ({ ...r, tokens: JSON.parse(r.tokens) }));
   return { windows, accounts, poll_error: pollErrors[activeAccount()] ?? null, notify: notifySettings(), today: spent(midnight.toISOString()), week: spent(new Date(Date.now() - 7 * 86_400_000).toISOString()), top_tasks: top,
-    note: 'Percentages are your whole Claude plan (this Mac, your other devices and claude.ai), not just DevOS. Dollar figures are estimates at API prices; a subscription is not billed per token.' };
+    note: 'Percentages are your whole Claude plan (this Mac, your other devices and claude.ai), not just DevOS. Tokens include the context Claude re-reads from its cache, which is usually most of them.' };
 }
 
 // ---- Notifications about the windows themselves (asked 2026-12-14): a session or week about to reset, the limit

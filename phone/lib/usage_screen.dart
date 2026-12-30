@@ -1,9 +1,10 @@
 // Claude plan usage (milestone 4, ADR 0004): each window with its age and source, what DevOS spent, and the costliest tasks.
-// Percentages are readings of the whole plan; dollars are estimates at API prices.
+// Percentages are readings of the whole plan; what DevOS used is in tokens.
 import 'package:flutter/material.dart';
 
 import 'accounts_card.dart';
 import 'clock.dart';
+import 'sessions.dart' show tokenLabel, usedLabel;
 import 'store.dart';
 
 Color usageColor(num? pct, BuildContext context) => pct == null
@@ -29,18 +30,6 @@ String resetText(String? iso) {
           ? '${d.inHours} h ${d.inMinutes % 60} min'
           : '${d.inMinutes} min';
   return 'resets $when (in $left)';
-}
-
-String _usd(num? v) => v == null ? '–' : v < 0.01 ? '<\$0.01' : '\$${v.toStringAsFixed(2)}';
-
-String _tokens(Json? t) {
-  if (t == null) return '';
-  var n = 0;
-  for (final m in t.values) {
-    final u = m as Json;
-    n += ((u['in'] ?? 0) as num).toInt() + ((u['out'] ?? 0) as num).toInt() + ((u['cache_read'] ?? 0) as num).toInt() + ((u['cache_write'] ?? 0) as num).toInt();
-  }
-  return n >= 1000 ? '${(n / 1000).toStringAsFixed(n >= 10000 ? 0 : 1)}k tokens' : '$n tokens';
 }
 
 /// One line for the task list: "Claude plan · 5 h 57% · week 52%".
@@ -159,14 +148,14 @@ class _UsageScreenState extends State<UsageScreen> {
                   _Spent(label: 'Last 7 days', s: u['week'] as Json),
                   if (top.isNotEmpty) ...[
                     const SizedBox(height: 16),
-                    Text('Costliest tasks, last 7 days', style: theme.textTheme.titleSmall),
+                    Text('Biggest tasks, last 7 days', style: theme.textTheme.titleSmall),
                     for (final t in top)
                       ListTile(
                         dense: true,
                         contentPadding: EdgeInsets.zero,
                         title: Text(t['prompt'] as String, maxLines: 1, overflow: TextOverflow.ellipsis),
-                        subtitle: Text([t['project'], _tokens(t['tokens'] as Json?)].where((x) => x != null && x != '').join(' · ')),
-                        trailing: Text('≈ ${_usd(t['cost_usd'] as num?)}'),
+                        subtitle: Text(t['project'] as String? ?? ''),
+                        trailing: Text(usedLabel(t)),
                       ),
                   ],
                 ]),
@@ -229,7 +218,7 @@ class _Spent extends StatelessWidget {
         child: Row(children: [
           SizedBox(width: 96, child: Text(label)),
           Expanded(
-            child: Text('${s['tasks']} tasks ≈ ${_usd(s['tasks_usd_estimate'] as num?)} · ${s['thoughts']} thoughts sorted ≈ ${_usd(s['router_usd_estimate'] as num?)}',
+            child: Text(['${s['tasks']} tasks', tokenLabel((s['tasks_tokens'] as num? ?? 0).toInt()), '${s['thoughts']} thoughts sorted'].where((x) => x != '').join(' · '),
                 style: Theme.of(context).textTheme.bodySmall),
           ),
         ]),

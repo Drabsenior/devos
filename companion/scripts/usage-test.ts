@@ -45,7 +45,7 @@ addTaskTokens('t0000001', { 'claude-haiku-5-5': { inputTokens: 50, outputTokens:
 const tok = JSON.parse((db.prepare('select tokens from tasks where id = ?').get('t0000001') as any).tokens)['claude-haiku-5-5'];
 check('task tokens add up over runs', tok.in === 150 && tok.out === 15 && tok.cache_read === 4000 && tok.cache_write === 4000, JSON.stringify(tok));
 const s = usageStatus();
-check('spend summary counts the task', s.today.tasks === 1 && s.top_tasks[0]?.id === 't0000001');
+check('spend summary counts the task', s.today.tasks === 1 && s.top_tasks[0]?.id === 't0000001' && s.today.tasks_tokens === 8165, `${s.today.tasks_tokens}`);
 
 // Notifications about the windows themselves: ending soon, limit reached, reset; each once, each can be switched off.
 db.exec('delete from usage_readings; delete from usage_notices;');

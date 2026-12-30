@@ -44,6 +44,12 @@ export function sessionBuild(kind: string, id: string, text: string): { how: 'st
   if (!t || t.status === 'discarded') return fresh();
   // Merged: the same build goes on, in a fresh copy of the merged code (2026-12-23: "it's still not fixed" after a merge).
   if (t.status === 'merged') { try { followUp(t.id, o.chatId, text); return { how: 'sent' }; } catch { return fresh(); } }
+  return tell(t.id, o.chatId, text);
+}
+
+/** To a build that exists: now, or the moment it finishes. */
+function tell(taskId: string, chatId: string | null, text: string): { how: 'sent' | 'queued' } {
+  const t = getTask(taskId)!;
   if (WORKING.includes(t.status)) {
     const queued = [t.next_message, text].filter(Boolean).join('\n\n');
     db.prepare('update tasks set next_message = ? where id = ?').run(queued, t.id);
@@ -52,8 +58,15 @@ export function sessionBuild(kind: string, id: string, text: string): { how: 'st
     endIdleRun(t.id);
     return { how: 'queued' };
   }
-  followUp(t.id, o.chatId, text);
+  followUp(t.id, chatId, text);
   return { how: 'sent' };
+}
+const chatOf = (taskId: string) => ((db.prepare('select chat_id from activities where task_id = ?').get(taskId) ?? db.prepare('select chat_id from ideas where task_id = ?').get(taskId)) as { chat_id: string | null } | undefined)?.chat_id ?? null;
+/** The same, for a message that came by another way than the box (their picks from a tuning, tune.ts). */
+export function tellBuild(taskId: string, text: string) {
+  const t = getTask(taskId); if (!t) throw new Error('the build is gone');
+  if (t.status === 'discarded') throw new Error('this build was discarded');
+  return tell(taskId, chatOf(taskId), text);
 }
 
 /** A build that finishes with a message waiting gets it straight away. */
@@ -63,8 +76,6 @@ export function startSessions() {
     const t = e.data as { id: string; status: string; next_message?: string | null };
     if (!t.next_message || WORKING.includes(t.status) || ['merged', 'discarded'].includes(t.status)) return;
     db.prepare('update tasks set next_message = null where id = ?').run(t.id);
-    const a = db.prepare('select chat_id from activities where task_id = ?').get(t.id) as { chat_id: string | null } | undefined;
-    const n = db.prepare('select chat_id from ideas where task_id = ?').get(t.id) as { chat_id: string | null } | undefined;
-    setImmediate(() => { try { followUp(t.id, a?.chat_id ?? n?.chat_id ?? null, t.next_message!); } catch (err) { console.error(`[session] ${(err as Error).message}`); } });
+    setImmediate(() => { try { followUp(t.id, chatOf(t.id), t.next_message!); } catch (err) { console.error(`[session] ${(err as Error).message}`); } });
   });
 }

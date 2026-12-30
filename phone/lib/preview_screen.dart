@@ -1,14 +1,14 @@
-// Preview (asked 2026-12-18): web apps running on the Mac, opened in the phone's browser as if on localhost, with
-// their backend. Only your own devices reach them (DevOS's tailnet machine), and only after the app logs the browser in.
+// Preview (asked 2026-12-18): web apps running on the Mac, opened as if on localhost, with their backend: inside DevOS
+// (asked 2026-12-25, web_page.dart), on the phone and in the Mac app, or in the browser. Only your own devices reach them (DevOS's tailnet machine), and only after the app logs the browser in.
 // Dev servers you started on the Mac are listed too; DevOS starts and stops only its own.
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import 'busy.dart';
 import 'inbox_screen.dart' show showError;
 import 'store.dart';
+import 'web_page.dart';
 
 class PreviewScreen extends StatefulWidget {
   const PreviewScreen({super.key, required this.store, this.project, this.taskId});
@@ -58,9 +58,9 @@ class _PreviewScreenState extends State<PreviewScreen> {
         final s = _servers.where((x) => x['id'] == w).firstOrNull;
         if (s?['port'] != null) {
           _openWhenReady = null;
-          // A frontend opens in the browser; a backend just runs, for the frontends that call it.
+          // A frontend opens; a backend just runs, for the frontends that call it.
           if (s!['frontend'] == true) {
-            await _open(s['port'] as int);
+            _open(s);
           } else if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('${s['project']} is running on :${s['port']}')));
           }
@@ -75,20 +75,14 @@ class _PreviewScreenState extends State<PreviewScreen> {
 
   List<Json> get _servers => List<Json>.from((_data?['servers'] ?? const []) as List);
 
-  Future<void> _open(int port) async {
-    try {
-      final u = await store.previewUrl(port);
-      await launchUrl(u, mode: LaunchMode.externalApplication);
-    } catch (e) {
-      if (mounted) showError(context, e);
-    }
-  }
+  void _open(Json s) => showWebPage<void>(
+      context, WebPage(title: '${s['project'] ?? 'Dev server'}', open: (_) => store.previewUrl(s['port'] as int), sizes: true));
 
   Future<void> _start({String? project, String? taskId}) async {
     try {
       final s = await store.startPreview(project: project, taskId: taskId);
       _openWhenReady = s['port'] == null ? s['id'] as String : null;
-      if (s['port'] != null && s['frontend'] == true) await _open(s['port'] as int);
+      if (s['port'] != null && s['frontend'] == true && mounted) _open(s);
       await _load();
     } catch (e) {
       if (mounted) showError(context, e);
@@ -122,17 +116,14 @@ class _PreviewScreenState extends State<PreviewScreen> {
     final status = s['status'] as String;
     final title = '${s['project'] ?? 'Dev server'}${s['port'] != null ? ' · ${s['kind']} · :${s['port']}' : ''}';
     final where = [
-      mine ? 'Started from the phone' : 'Started by you on the Mac',
+      mine ? 'Started from DevOS' : 'Started by you on the Mac',
       if (s['task_id'] != null) "the task's copy (its change)" else _short(s['folder'] as String?),
     ].join(' · ');
     final notes = <String>[
       if (status == 'starting') 'Starting… ${s['command']}',
       if (status == 'exited') 'Ended: ${s['exit'] ?? ''}',
       for (final c in calls)
-        if (c['running'] != true)
-          'Calls its backend at localhost:${c['port']}, which isn\'t running. Start it below.'
-        else if (!mine)
-          'Calls its backend at localhost:${c['port']}: on the phone that works in a copy started from here (Start below).',
+        if (c['running'] != true) 'Calls its backend at localhost:${c['port']}, which isn\'t running. Start it below.',
     ];
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
@@ -149,7 +140,10 @@ class _PreviewScreenState extends State<PreviewScreen> {
           Text(where, style: theme.textTheme.bodySmall),
           for (final n in notes) Padding(padding: const EdgeInsets.only(top: 4), child: Text(n, style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.tertiary))),
           Wrap(spacing: 4, children: [
-            if (s['port'] != null) BusyButton.tonal(onPressed: () => _open(s['port'] as int), icon: Icons.open_in_browser, label: const Text('Open')),
+            if (s['port'] != null) ...[
+              FilledButton.tonalIcon(onPressed: () => _open(s), icon: const Icon(Icons.web, size: 18), label: const Text('Open')),
+              BusyButton.text(onPressed: () async => openInBrowser(await store.previewUrl(s['port'] as int)), icon: Icons.open_in_browser, label: const Text('In browser')),
+            ],
             if (mine) TextButton(onPressed: () => _log(s), child: const Text('Log')),
             if (mine)
               BusyButton.text(
@@ -179,7 +173,7 @@ class _PreviewScreenState extends State<PreviewScreen> {
       body: RefreshIndicator(
         onRefresh: () => _load(projects: true),
         child: ListView(padding: const EdgeInsets.all(16), children: [
-          Text("Web apps running on your Mac, opened in your phone's browser as on localhost, with their backend. "
+          Text('Web apps running on your Mac, opened here as on localhost, with their backend. '
               'Only your devices can reach them.', style: theme.textTheme.bodySmall),
           const SizedBox(height: 12),
           if (_error != null) Text(_error!, style: TextStyle(color: theme.colorScheme.error)),

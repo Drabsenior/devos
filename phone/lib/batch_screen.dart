@@ -104,11 +104,11 @@ void pickNote(Store store, String id) {
 }
 
 /// The Notes page opened from the batch, only to pick notes: closing it, or Prepare, goes back there.
-bool _justPicking(BuildContext context) => ModalRoute.of(context)?.settings.name == 'pick';
+bool justPicking(BuildContext context) => ModalRoute.of(context)?.settings.name == 'pick';
 
-void stopPicking(BuildContext context, Store store) => _justPicking(context) ? Navigator.pop(context) : store.setPicking(null);
+void stopPicking(BuildContext context, Store store) => justPicking(context) ? Navigator.pop(context) : store.setPicking(null);
 
-/// In the Notes page's bar: to the batch there is, or start picking notes for one.
+/// In the Notes page's bar: to the batch there is, or start picking notes, to merge into one or to build as a batch.
 class BatchButton extends StatelessWidget {
   const BatchButton({super.key, required this.store});
   final Store store;
@@ -117,14 +117,39 @@ class BatchButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final open = const {'draft', 'running'}.contains(store.batch?['status']);
     return IconButton(
-      tooltip: open ? 'Your batch' : 'Build several notes in one go',
-      icon: Badge(isLabelVisible: open, smallSize: 8, child: const Icon(Icons.playlist_play)),
+      tooltip: open ? 'Your batch' : 'Merge or build several notes',
+      icon: Badge(isLabelVisible: open, smallSize: 8, child: Icon(open ? Icons.playlist_play : Icons.checklist)),
       onPressed: () => open ? Navigator.push(context, MaterialPageRoute(builder: (_) => BatchScreen(store: store))) : store.setPicking({}),
     );
   }
 }
 
-/// Under the list while picking: how many, and Prepare.
+/// Reads the picked notes for a batch and opens it.
+class PrepareButton extends StatelessWidget {
+  const PrepareButton({super.key, required this.store, this.label = 'Prepare', this.kind = BusyKind.filled});
+  final Store store;
+  final String label;
+  final BusyKind kind;
+
+  @override
+  Widget build(BuildContext context) => BusyButton(
+        kind: kind,
+        icon: Icons.checklist,
+        label: Text(label),
+        onPressed: (store.picking?.length ?? 0) == 0
+            ? null
+            : () async {
+                final nav = Navigator.of(context), back = justPicking(context);
+                await store.batchAdd(store.picking!);
+                store.setPicking(null);
+                if (back) return nav.pop();
+                nav.push(MaterialPageRoute(builder: (_) => BatchScreen(store: store)));
+              },
+      );
+}
+
+/// Under the list while picking notes to add to the batch: how many, and Prepare. (Picking from the Notes page itself
+/// can also merge them: MergeBar, ideas_screen.dart.)
 class PickBar extends StatelessWidget {
   const PickBar({super.key, required this.store});
   final Store store;
@@ -138,19 +163,7 @@ class PickBar extends StatelessWidget {
         child: Row(children: [
           Expanded(child: Text(n == 0 ? 'Tick the notes to build together. DevOS asks its questions first; nothing starts yet.' : '${_s(n, 'note')} picked')),
           const SizedBox(width: 12),
-          BusyButton(
-            icon: Icons.checklist,
-            label: const Text('Prepare'),
-            onPressed: n == 0
-                ? null
-                : () async {
-                    final nav = Navigator.of(context), back = _justPicking(context);
-                    await store.batchAdd(store.picking!);
-                    store.setPicking(null);
-                    if (back) return nav.pop();
-                    nav.push(MaterialPageRoute(builder: (_) => BatchScreen(store: store)));
-                  },
-          ),
+          PrepareButton(store: store),
         ]),
       ),
     );

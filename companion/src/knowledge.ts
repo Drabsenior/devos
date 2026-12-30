@@ -10,7 +10,7 @@
 import { tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { execFileSync } from 'node:child_process';
-import { db, getTask, type Task } from './db.ts';
+import { db, getTask, copiesOf, type Task } from './db.ts';
 
 export const KINDS = ['note', 'reminder', 'activity', 'build', 'thread'] as const;
 export const STATES = ['not_started', 'planning', 'in_progress', 'to_review', 'built', 'done', 'put_off', 'dropped'] as const;
@@ -35,7 +35,7 @@ export function changedNothing(t: Task): boolean {
   if (!t.worktree || !t.base_commit || db.prepare("select 1 from events where task_id = ? and kind = 'snapshot' limit 1").get(t.id)) return false;
   const key = `${t.id} ${t.updated_at}`, had = unchanged.get(key); if (had !== undefined) return had;
   let same = false;
-  try { same = execFileSync('git', ['-C', t.worktree, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }).trim() === t.base_commit; } catch { /* its copy is gone: say what's recorded */ }
+  try { same = copiesOf(t).every(c => execFileSync('git', ['-C', c.worktree!, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }).trim() === c.base_commit); } catch { /* its copy is gone: say what's recorded */ }
   unchanged.set(key, same); return same;
 }
 
@@ -126,10 +126,11 @@ export function records(): Rec[] {
 
   const parts = new Map<string, any[]>();   // notes merged into a plan are found as the plan
   for (const i of rows('ideas', 'select * from ideas where merged_into is not null')) parts.set(i.merged_into, [...parts.get(i.merged_into) ?? [], i]);
+  const within = (id: string): any[] => (parts.get(id) ?? []).flatMap(p => [p, ...within(p.id)]);   // a merged note can be merged again
   for (const i of rows('ideas', 'select * from ideas where merged_into is null')) {
-    const c = talk.get(i.chat_id ?? ''), t = built(i.task_id), from = parts.get(i.id) ?? [];
+    const c = talk.get(i.chat_id ?? ''), t = built(i.task_id), from = within(i.id);
     out.push({ id: `note:${i.id}`, kind: i.kind === 'reminder' ? 'reminder' : 'note', project: i.project, title: i.title, ...noteStands(i, c?.replies ?? 0),
-      body: [i.text, i.transcript, ...from.map(p => `${p.title} ${p.text}`), c?.text, buildWords(t)].filter(Boolean).join(' '),
+      body: [i.text, i.transcript, ...from.map(p => `${p.project} ${p.title} ${p.text}`), c?.text, buildWords(t)].filter(Boolean).join(' '),
       gist: clip(i.text, 180), created: i.created_at, at: t && t.updated_at > i.updated_at ? t.updated_at : i.updated_at });
   }
   for (const a of rows('activities', 'select * from activities')) {

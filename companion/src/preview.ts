@@ -12,9 +12,14 @@
 // leads to the dev server on that port here. That covers the public variables in its .env files (VITE_,
 // NEXT_PUBLIC_, …), set at launch, which win over the files, so the project's files don't change. The address
 // is the page's own origin, so the browser makes no cross-origin (CORS) check.
+//
+// Since 2026-12-25 it opens inside DevOS, on the phone and in the Mac app (ADR 0039), and the same server may be opened
+// from both, each at its own address of this Mac. So the scripts a frontend sends are corrected on the way: a backend
+// address written for the other device, or a plain http://localhost:<port> in a dev server you started yourself, becomes
+// this preview's /__port/<port>/ as seen from the device that asks.
 import { spawn, execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { createServer, request, type Server, type IncomingMessage } from 'node:http';
+import { createServer, request, type Server, type IncomingMessage, type ServerResponse } from 'node:http';
 import { connect } from 'node:net';
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
@@ -101,7 +106,7 @@ function taskOf(dir: string): string | null {
 // ---- Dev servers started from the phone ----
 
 type Started = { id: string; folder: string; project: string; task_id: string | null; pgid: number; slot: number;
-  command: string; status: 'starting' | 'running' | 'exited'; port: number | null; log: string[]; started_at: string; exit: string | null };
+  command: string; status: 'starting' | 'running' | 'exited'; port: number | null; log: string[]; started_at: string; exit: string | null; origin: string };
 const started = new Map<string, Started>();
 
 let known: DevServer[] = []; let knownAt = 0;
@@ -110,7 +115,7 @@ const devPorts = () => new Set(known.filter(s => s.port).map(s => s.port!));
 /** The dev servers running now (and those starting from the phone), newest scan at most `maxAgeMs` old. */
 let scanning: Promise<DevServer[]> | null = null;
 export async function devServers(maxAgeMs = 0): Promise<DevServer[]> {
-  if (Date.now() - knownAt <= maxAgeMs) return known;
+  if (maxAgeMs > 0 && Date.now() - knownAt <= maxAgeMs) return known;   // 0: always a new scan, even within the same millisecond (a server just started was missing)
   scanning ??= scan().finally(() => { scanning = null; });
   return scanning;
 }
@@ -240,7 +245,7 @@ export async function startDev(o: { project?: string; task_id?: string; host: st
   const command = `${d.pm} run ${d.script}`;
   const c = spawn('/bin/zsh', ['-lc', command], { cwd: folder, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const s: Started = { id: randomBytes(4).toString('hex'), folder, project, task_id, pgid: c.pid!, slot: slot.port, command, status: 'starting',
-    port: null, log: [`$ ${command}  (in ${folder.replace(HOME, '~')})`, ...(d.note ? [`DevOS: ${d.note}`] : []), ...pointed.map(p => `DevOS: ${p}`)], started_at: new Date().toISOString(), exit: null };
+    port: null, log: [`$ ${command}  (in ${folder.replace(HOME, '~')})`, ...(d.note ? [`DevOS: ${d.note}`] : []), ...pointed.map(p => `DevOS: ${p}`)], started_at: new Date().toISOString(), exit: null, origin };
   slot.started = s.id; slot.target = null; slot.usedAt = Date.now();
   started.set(s.id, s);
   const add = (b: Buffer) => { for (const l of b.toString().split('\n')) { const t = l.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').trimEnd(); if (t) s.log.push(t); } if (s.log.length > 300) s.log.splice(0, s.log.length - 300); };
@@ -286,7 +291,7 @@ export function stopAllDev() { for (const s of started.values()) if (s.status !=
 type Slot = { port: number; target: number | null; started: string | null; usedAt: number; server: Server | null };
 const slots: Slot[] = PREVIEW_PORTS.map(port => ({ port, target: null, started: null, usedAt: 0, server: null }));
 const sessions = new Map<string, number>();
-const codes = new Map<string, { slot: number; until: number }>();
+const codes = new Map<string, { slot: number; until: number; to: string }>();
 
 function freeSlot(port: number | null): Slot {
   const byStart = port != null ? slots.find(s => s.started && started.get(s.started)?.port === port) : undefined;
@@ -300,15 +305,22 @@ function freeSlot(port: number | null): Slot {
 
 /** Open a dev server on the phone: its preview port, and a one-time code for the browser (good for 2 minutes). */
 export async function openPreview(port: number) {
-  const s = (await devServers(2000)).find(x => x.port === port);
-  if (!s) throw new Error('nothing is running on that port now');
-  const slot = freeSlot(port);
-  if (!slot.started) slot.target = port;
-  slot.usedAt = Date.now();
+  if (!(await devServers(2000)).some(x => x.port === port)) throw new Error('nothing is running on that port now');
+  return openPath(port, '/');
+}
+/** The same, on one page of it (`to`). port null: a page of DevOS's own that needs no dev server, on any preview port. */
+export function openPath(port: number | null, to: string): { slot: number; path: string } {
+  const slot = port == null ? slots[0] : freeSlot(port);
+  if (port != null) { if (!slot.started) slot.target = port; slot.usedAt = Date.now(); }
   const code = randomBytes(16).toString('base64url');
-  codes.set(code, { slot: slot.port, until: Date.now() + CODE_MS });
+  codes.set(code, { slot: slot.port, until: Date.now() + CODE_MS, to });
   return { slot: slot.port, path: `/__devos/enter?c=${code}` };
 }
+
+/** DevOS's own pages on the preview ports (/__devos/…, tune.ts): asked only once the browser is logged in. */
+type DevosPath = (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean>;
+let devosPath: DevosPath | null = null;
+export const onDevosPath = (f: DevosPath) => { devosPath = f; };
 
 const targetOf = (slot: Slot) => slot.started ? started.get(slot.started)?.port ?? null : slot.target;
 const cookieOf = (req: IncomingMessage) => (req.headers.cookie ?? '').split(/;\s*/).find(c => c.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
@@ -356,6 +368,25 @@ function rewriteLocation(loc: string, slot: Slot): string {
   return reachable(slot).has(p) ? `/__port/${p}${rest}` : loc;
 }
 
+/** The frontend's scripts name its backend by an address this browser can't use: one written for the other device, or
+ *  localhost. How to correct them for this request; null when there's nothing to correct. */
+function pointHere(slot: Slot, req: IncomingMessage): ((script: string) => string) | null {
+  const host = req.headers.host ?? ''; if (!/^[\w.-]+:\d+$|^\[[0-9a-f:]+\]:\d+$/i.test(host)) return null;
+  const s = slot.started ? started.get(slot.started) : undefined;
+  if (s) return s.origin === `http://${host}` ? null : js => js.replaceAll(`${s.origin}/__port/`, `http://${host}/__port/`);
+  const ports = known.find(x => x.port === slot.target)?.calls.map(c => c.port) ?? [];   // running now or not: route() decides what's reachable
+  if (!ports.length) return null;
+  const at = new RegExp(`\\b(http|ws)://(?:localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0):(${ports.join('|')})(?!\\d)`, 'g');
+  return js => js.replace(at, `$1://${host}/__port/$2`);
+}
+/** Shown in the tuning page's frame, at the same address: an app that refuses every frame (or names who may) is let in. */
+function framable(h: Record<string, string | string[]>) {
+  if (/deny/i.test(String(h['x-frame-options'] ?? ''))) delete h['x-frame-options'];
+  for (const k of ['content-security-policy', 'content-security-policy-report-only']) {
+    if (h[k]) h[k] = [h[k]].flat().map(p => p.split(',').map(x => x.split(';').filter(d => !/^\s*frame-ancestors\b/i.test(d)).join(';')).join(','));
+  }
+}
+
 const page = (title: string, body: string) => `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>`
   + `<body style="font-family:system-ui;margin:2em;line-height:1.5"><h2>${title}</h2><p>${body}</p></body>`;
 
@@ -368,14 +399,24 @@ function serve(slot: Slot) {
         res.writeHead(403, { 'content-type': 'text/html' }); return res.end(page('Link expired', 'Open the preview again from the DevOS app.'));
       }
       const sid = randomBytes(24).toString('base64url'); sessions.set(sid, Date.now() + SESSION_MS);
-      res.writeHead(302, { location: '/', 'cache-control': 'no-store', 'set-cookie': `${COOKIE}=${sid}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_MS / 1000}` });
+      res.writeHead(302, { location: e.to, 'cache-control': 'no-store', 'set-cookie': `${COOKIE}=${sid}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_MS / 1000}` });
       return res.end();
     }
-    if (!authed(req)) { res.writeHead(401, { 'content-type': 'text/html' }); return res.end(page('DevOS preview', 'Open this preview from the DevOS app on your phone.')); }
+    if (!authed(req)) { res.writeHead(401, { 'content-type': 'text/html' }); return res.end(page('DevOS: not logged in', 'Open this page again from the DevOS app.')); }   // the app reads this title, and opens it again by itself (web_page.dart)
+    if (url.startsWith('/__devos/')) {
+      if (req.method !== 'GET' && req.headers.origin !== `http://${req.headers.host}`) { res.writeHead(403); return res.end(); }   // another preview's page, on another port
+      try { if (await devosPath?.(req, res, new URL(url, 'http://x'))) return; } catch (e) { console.log(`[preview] ${url}: ${(e as Error).message}`); }
+      if (!res.headersSent) { res.writeHead(404, { 'content-type': 'text/html' }); res.end(page('Not found', 'Open it again from the DevOS app.')); }
+      return;
+    }
     const r = await route(slot, url);
     if (!r) { res.writeHead(502, { 'content-type': 'text/html' }); return res.end(page('Nothing running here', 'The dev server for this preview has stopped. Start it again from the DevOS app.')); }
     slot.usedAt = Date.now();
-    const up = request({ host: 'localhost', port: r.port, method: req.method, path: r.path, headers: upstreamHeaders(req.rawHeaders, r.port, targetOf(slot)).flat() }, ur => {
+    const fix = r.prefix ? null : pointHere(slot, req);
+    let sent = upstreamHeaders(req.rawHeaders, r.port, targetOf(slot));
+    // Scripts that get corrected come whole and as text; "unchanged since" would keep one corrected differently.
+    if (fix) sent = [...sent.filter(([k]) => !/^(accept-encoding|if-none-match|if-modified-since)$/i.test(k)), ['accept-encoding', 'identity']];
+    const up = request({ host: 'localhost', port: r.port, method: req.method, path: r.path, headers: sent.flat() }, ur => {
       const h: Record<string, string | string[]> = {};
       for (const [k, v] of Object.entries(ur.headers)) if (v != null) h[k] = v;
       if (typeof h.location === 'string') h.location = rewriteLocation(h.location, slot);
@@ -384,6 +425,17 @@ function serve(slot: Slot) {
         if (r.prefix) x = /;\s*Path=/i.test(x) ? x.replace(/;\s*Path=([^;]*)/i, (_, p) => `; Path=${r.prefix}${p.startsWith('/') ? p : '/' + p}`) : `${x}; Path=${r.prefix}/`;
         return x;
       });
+      framable(h);
+      if (fix && ur.statusCode === 200 && /javascript/i.test(String(h['content-type'] ?? '')) && !h['content-encoding'] && req.method === 'GET') {
+        const parts: Buffer[] = []; ur.on('data', b => parts.push(b));
+        ur.on('error', () => res.destroy());
+        ur.on('end', () => {
+          const out = Buffer.from(fix(Buffer.concat(parts).toString('utf8')));
+          for (const k of ['etag', 'last-modified', 'transfer-encoding']) delete h[k];
+          h['content-length'] = String(out.length); res.writeHead(200, h); res.end(out);
+        });
+        return;
+      }
       res.writeHead(ur.statusCode ?? 502, ur.statusMessage, h);
       ur.pipe(res);
     });

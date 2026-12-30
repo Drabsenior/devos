@@ -7,11 +7,13 @@ import 'package:flutter/material.dart';
 import 'choices.dart';
 import 'inbox_screen.dart' show CaptureBar;
 import 'kept.dart' show Sent;
+import 'needs_card.dart';
 import 'note_screen.dart' show ChatBubble;
 import 'phone_notes.dart' show WaitingLines;
 import 'run_status.dart';
 import 'screens.dart' show TaskEntry, ApprovalCard, workingLine, withoutRepeat, DontAskSwitch, EnvSwitch, ChangesScreen, TaskScreen;
 import 'store.dart';
+import 'tune.dart';
 
 const _working = ['running', 'waiting_approval', 'queued', 'paused_offline'];
 
@@ -31,6 +33,7 @@ List<Widget> sessionTimeline(BuildContext context, Store store,
     for (final m in msgs) ('${m['at']}', 'msg', m),
     if (t != null) ('${t['created_at']}', 'start', t),
     for (final e in log) ('${e['at']}', 'ev', e),
+    for (final x in store.tuningsFor(chatId: chatId, taskId: taskId)) ('${x['created_at']}', 'tune', x),
   ]..sort((a, b) => a.$1.compareTo(b.$1));
 
   final out = <Widget>[];
@@ -46,13 +49,16 @@ List<Widget> sessionTimeline(BuildContext context, Store store,
     if (kind == 'msg') {
       flush();
       out.add(ChatBubble(m: x, store: store, onKeep: onKeep));
+    } else if (kind == 'tune') {
+      flush();
+      out.add(TuneCard(key: ValueKey('tune-${x['id']}'), store: store, tuning: x));
     } else if (kind == 'start') {
       flush();
       out.add(_YouToBuild(text: 'Build started', small: true));
     } else if (x['kind'] == 'resumed') {
       flush();
       final d = x['data'] as Json;
-      out.add(_YouToBuild(text: d['auto'] == true ? 'Resumed automatically' : '${d['message']}'.split('\n\n(What the developer discussed').first));
+      out.add(_YouToBuild(text: d['auto'] == true ? 'Resumed automatically' : yourWords('${d['message']}')));
     } else {
       block.add(x);
     }
@@ -61,17 +67,21 @@ List<Widget> sessionTimeline(BuildContext context, Store store,
   flush(last: true);
 
   // Waiting to be sent when the build finishes; and its questions, at the end where you're looking.
-  if (t?['next_message'] != null) out.add(_YouToBuild(text: '${t!['next_message']}', waiting: true));
+  if (t?['next_message'] != null) out.add(_YouToBuild(text: yourWords('${t!['next_message']}'), waiting: true));
   if (taskId != null) {
     for (final ap in store.pending(taskId)) {
       out.add(Padding(padding: const EdgeInsets.only(top: 6), child: ApprovalCard(key: ValueKey('s-approval-${ap['id']}'), store: store, approval: ap)));
+    }
+    // What the build asked you for: answered here too, not only on its own page and Home.
+    for (final n in store.needsFor(taskId).where((n) => n['status'] == 'open')) {
+      out.add(NeedCard(key: ValueKey('s-need-${n['id']}'), store: store, need: n));
     }
   }
   for (final ap in store.pendingChat(chatId)) {
     out.add(ApprovalCard(key: ValueKey('c-approval-${ap['id']}'), store: store, approval: ap));
   }
   // The answers to the question at the very end: the chat's last reply, or the build when it was the last to speak.
-  final newest = items.where((x) => x.$2 != 'start').lastOrNull;
+  final newest = items.where((x) => x.$2 != 'start' && x.$2 != 'tune').lastOrNull;
   if (newest?.$2 == 'msg' && onSay != null && replyOptions(newest!.$3).isNotEmpty) {
     out.add(OptionButtons(key: ValueKey('options-${newest.$3['id']}'), options: replyOptions(newest.$3), onSend: onSay));
   } else if (newest?.$2 == 'ev' && buildOptions(store, taskId).isNotEmpty) {

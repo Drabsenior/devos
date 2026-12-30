@@ -20,7 +20,7 @@ import { CONTINUE, hitLimit, setAutoRun, usedUp } from './autorun.ts';
 import { codeGuard } from './chat.ts';
 import { projectKnowledge } from './context.ts';
 import { bypassOn, linkedFolder, projectFolders, repoDir, whyNoTasks } from './folders.ts';
-import { GENERAL, REMINDER, getIdea, hasCode, ideaToTask, notePrompt } from './ideas.ts';
+import { GENERAL, REMINDER, alsoProjects, getIdea, hasCode, ideaToTask, notePrompt } from './ideas.ts';
 import { danger, proposeRules } from './memory.ts';
 import { answeredMessage, openNeeds } from './needs.ts';
 import type { Report } from './batchrules.ts';
@@ -85,7 +85,11 @@ function whyNot(i: NonNullable<ReturnType<typeof getIdea>>): string | null {
   if (i.project === GENERAL) return 'It belongs to no project yet: move it to one.';
   if (!hasCode(i.project)) return linkedFolder(i.project) ? whyNoTasks(i.project)
     : `${i.project} has no code folder on this Mac: link one on its page, or move the note to another project.`;
-  try { currentBranch(repoDir(i.project)!); } catch { return `${i.project}'s folder has no branch checked out, or no commit yet: fix that at the Mac first.`; }
+  // Merged across projects, it works in each of them.
+  for (const p of [i.project, ...alsoProjects(i)]) {
+    if (!hasCode(p)) return whyNoTasks(p);
+    try { currentBranch(repoDir(p)!); } catch { return `${p}'s folder has no branch checked out, or no commit yet: fix that at the Mac first.`; }
+  }
   return null;
 }
 

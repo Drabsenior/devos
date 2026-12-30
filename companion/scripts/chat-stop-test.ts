@@ -72,6 +72,23 @@ try {
     const m = lastReply(cid);
     check('Stop while a card waits: the card goes and nothing runs', getApproval(a.id)!.status === 'expired' && m.status === 'done' && m.text.includes('> Not run:') && m.text.includes('> Stopped.') && !existsSync(`${scratch}/live`), m.text);
   })();
+<<<<<<< HEAD
+=======
+  // 5. An investigation from the queue, stopped: not taken for a finding.
+  await (async () => {
+    const { db, now } = await import('../src/db.ts');
+    const { bulk, getActivity } = await import('../src/ingest.ts');
+    db.prepare("insert into sources (id, kind, name, project, config) values ('t', 'none', 'TestCRM', 'shop-frontend', '{}')").run();
+    db.prepare(`insert into activities (id, source, external_id, project, title, description, status, created_at, updated_at)
+      values ('t:1', 't', '1', 'shop-frontend', 'Orders page is empty', 'The orders page shows nothing.', 'assessed', ?, ?)`).run(now(), now());
+    await bulk(['t:1'], 'investigate');
+    const cid = await until(() => getActivity('t:1')!.investigate === 'running' && (getActivity('t:1') as any).chat_id);
+    if (!cid) return check('an investigation started', false, String(getActivity('t:1')!.investigate_note));
+    stopReply(cid as string);
+    const a = await until(() => getActivity('t:1')!.investigate !== 'running' && getActivity('t:1'), 15_000);
+    check('a stopped investigation says so, not a finding', !!a && a.investigate === 'failed' && a.investigate_note === 'You stopped it.', a ? `${a.investigate}: ${a.investigate_note}` : 'still running');
+  })();
+>>>>>>> main
 } finally {
   try { execFileSync('pkill', ['-f', '^sleep 481']); } catch {}
   clean(); rmSync(scratch, { recursive: true, force: true });

@@ -17,9 +17,10 @@ class ProjectScreen extends StatelessWidget {
   final String project;
 
   static const _taskGroups = [
-    ('Needs you', {'waiting_approval', 'needs_you'}),
+    ('Needs you', {'waiting_approval', 'waiting_you', 'needs_you'}),
     ('Running', {'running', 'paused_offline'}),
-    ('To review', {'done', 'failed', 'interrupted'}),
+    ('Stopped', {'interrupted'}),
+    ('To review', {'done', 'failed'}),
     ('Queued', {'queued'}),
   ];
 
@@ -120,11 +121,11 @@ class ProjectScreen extends StatelessWidget {
                 ],
               folded('Finished', [for (final t in finished) task(t)]),
               Padding(padding: const EdgeInsets.fromLTRB(4, 24, 4, 0), child: Text('Notes', style: theme.textTheme.titleLarge)),
-              if (notes.every((i) => const {'deployed', 'dropped'}.contains(i['status'])))
+              if (notes.every((i) => const {'deployed', 'done', 'dropped'}.contains(i['status'])))
                 Padding(padding: const EdgeInsets.all(8), child: Text('No open notes.', style: theme.textTheme.bodyMedium)),
               for (final (name, list) in openNoteGroups)
                 if (list.isNotEmpty) ...[heading(name, list.length), for (final i in list) note(i)],
-              folded(project == general ? 'Done' : 'Deployed', [for (final i in notes.where((i) => i['status'] == 'deployed')) note(i)]),
+              folded('Done', [for (final i in notes.where((i) => const {'deployed', 'done'}.contains(i['status']))) note(i)]),
               folded('Dropped', [for (final i in notes.where((i) => i['status'] == 'dropped')) note(i)]),
             ]),
           );

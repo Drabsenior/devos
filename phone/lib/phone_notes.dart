@@ -15,10 +15,10 @@ import 'store.dart';
 
 /// Where something you sent is, in words.
 String keptState(Kept k) => k.sending
-    ? 'Saved on your phone · sending to your Mac…'
+    ? 'Saved on $thisDevice · sending to $theOther…'
     : k.refused
-        ? "Still on your phone. Your Mac didn't take it: ${k.error}"
-        : 'Saved on your phone · goes to your Mac when it answers${k.tries > 1 && k.error != null ? '. Last try: ${k.error}' : ''}';
+        ? "Still on $thisDevice. $theOtherUp didn't take it: ${k.error}"
+        : 'Saved on $thisDevice · goes to $theOther when it answers${k.tries > 1 && k.error != null ? '. Last try: ${k.error}' : ''}';
 
 /// What you sent to one place and the Mac doesn't have yet, by the box it came from. Tap: all of it, with Send now.
 class WaitingLines extends StatelessWidget {
@@ -81,10 +81,10 @@ void sayKept(ScaffoldMessengerState? m, NavigatorState nav, Store store, [String
       persist: false,
       duration: const Duration(seconds: 8),
       content: Text(refused != null
-          ? "Saved on your phone, but your Mac didn't take it: $refused"
+          ? "Saved on $thisDevice, but $theOther didn't take it: $refused"
           : store.live
-              ? "Saved on your phone. It's still on its way to your Mac."
-              : "Saved on your phone. Your Mac isn't answering: it goes there by itself when it does."),
+              ? "Saved on $thisDevice. It's still on its way to $theOther."
+              : "Saved on $thisDevice. $theOtherUp isn't answering: it goes there by itself when it does."),
       action: SnackBarAction(label: 'See it', onPressed: () => nav.push(MaterialPageRoute(builder: (_) => PhoneNotesScreen(store: store)))),
     ));
 
@@ -326,16 +326,16 @@ class _PhoneNotesScreenState extends State<PhoneNotesScreen> {
               ]),
             );
         return Scaffold(
-          appBar: AppBar(title: const Text('Notes on this phone')),
+          appBar: AppBar(title: Text(onMac ? 'Notes still on this Mac' : 'Notes on this phone')),
           body: ListView(padding: const EdgeInsets.fromLTRB(16, 16, 16, 32), children: [
             Text(
               waiting.isEmpty
-                  ? 'Nothing waiting: your Mac has everything you sent.'
+                  ? 'Nothing waiting: $theOther has everything you sent.'
                   : waiting.every((k) => k.refused)
-                      ? "Your Mac didn't take ${waiting.length == 1 ? 'this' : 'these'}. It stays here until you decide what to do with it."
+                      ? "$theOtherUp didn't take ${waiting.length == 1 ? 'this' : 'these'}. It stays here until you decide what to do with it."
                   : store.live
-                      ? "Your Mac doesn't have these yet. They go to it by themselves."
-                      : "Your Mac isn't answering. These wait here, and go to it by themselves when DevOS is open and it answers.",
+                      ? "$theOtherUp doesn't have these yet. They go to it by themselves."
+                      : "$theOtherUp isn't answering. These wait here, and go to it by themselves when DevOS is open and it answers.",
               style: theme.textTheme.bodyMedium,
             ),
             if (waiting.length > 1)

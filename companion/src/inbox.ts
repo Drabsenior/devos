@@ -229,6 +229,8 @@ function place(s: Suggestion): Suggestion {
   return { ...s, task_id: '' };
 }
 
+/** The latest sorting of each thought: words corrected meanwhile start a new one. */
+const sorting = new Map<string, symbol>();
 export async function route(id: string) {
   let item = get(id); if (!item) return;
   // "Ask Claude": start answering at once, in parallel with filing; the conversation joins the note when it's filed.
@@ -237,6 +239,7 @@ export async function route(id: string) {
     update(id, { chat_id: say(null, item.text, null, null).chat.id });
     item = get(id)!;
   }
+  const run = Symbol(); sorting.set(id, run);
   update(id, { status: 'routing', error: null });
   const clean = item.source === 'voice' && !!item.transcript && item.text === item.transcript;
   const typed = item.source === 'typed' && !item.transcript;   // typed and not yet fixed: fix the typos, keep the original
@@ -250,16 +253,23 @@ export async function route(id: string) {
     const { clean_text, ...suggestion } = out as Suggestion & { clean_text?: string };
     const fixed = typed && clean_text?.trim() && clean_text.trim() !== item.text.trim() && clean_text.trim().length < item.text.length * 1.3 + 20
       ? clean_text.trim() : null;   // a fix, not a rewrite: anything much longer is ignored
-    const text = clean && clean_text?.trim() ? clean_text.trim() : fixed ?? item.text;
+    // As it is now: while this was being sorted its words may have been corrected, or the box it came from closed (2026-12-29).
+    if (sorting.get(id) !== run) return;   // corrected and being sorted again: that one counts
+    const cur = get(id)!;
+    const corrected = cur.text !== item.text;
+    const text = corrected ? cur.text : clean && clean_text?.trim() ? clean_text.trim() : fixed ?? item.text;
     let s = check(suggestion as Suggestion);
     if (item.ask && s.decision !== 'idea') s = check({ ...s, decision: 'idea' });   // they asked to talk it through: keep it as a note
     const answerNow = !!(out as any).answer_now;
-    update(id, { status: 'new', text, ...(clean && clean_text?.trim() ? { clean: text } : {}), ...(fixed ? { transcript: item.text } : {}), suggestion: JSON.stringify(s), cost_usd: (item.cost_usd ?? 0) + (res.total_cost_usd ?? 0) });   // adds to transcription
+    update(id, { status: 'new', text, ...(!corrected && clean && clean_text?.trim() ? { clean: text } : {}), ...(!corrected && fixed ? { transcript: item.text } : {}), suggestion: JSON.stringify(s), cost_usd: (item.cost_usd ?? 0) + (res.total_cost_usd ?? 0) });   // adds to transcription
     // A note is filed straight away, with DevOS's guess of project and urgency (marked as guessed; the developer can change
     // both later). A repeat of an open note is filed on its own and linked, so the developer can merge it or keep both.
-    if (s.decision === 'idea' && !get(id)?.hold) await fileNote(id);   // read again: the sheet may have closed meanwhile. Held (the + sheet): the developer picks from the buttons instead
+    if (s.decision === 'idea' && !cur.hold) await fileNote(id);   // held (the + sheet, the Mac's note box): the developer picks from the buttons instead
   } catch (e) {
+    if (sorting.get(id) !== run) return;
     update(id, { status: 'new', error: `Couldn't sort this automatically: ${(e as Error).message}`.slice(0, 300) });
+  } finally {
+    if (sorting.get(id) === run) sorting.delete(id);
   }
 }
 
@@ -328,7 +338,7 @@ export function act(id: string, c: Choice): InboxItem {
   const item = get(id); if (!item) throw new Error('no such thought');
   if (!['new', 'note'].includes(item.status)) throw new Error(`this thought is already ${item.status}`);
   if (!item.text.trim() && c.action !== 'dismiss') throw new Error('there is no text yet: transcribe it first');
-  const s: Suggestion | null = item.suggestion ? JSON.parse(item.suggestion) : null;
+  const s: (Suggestion & { kind?: string }) | null = item.suggestion ? JSON.parse(item.suggestion) : null;
   // Did the developer take the suggestion? Dismissing counts as disagreeing, unless the router said "note".
   const decided: string = c.action === 'start' || c.action === 'queue' ? 'new_task' : c.action === 'dismiss' ? 'note' : c.action;
   const agreed = s ? Number(s.decision === decided && (decided === 'note' || (s.project === c.project && (decided !== 'follow_up' || s.task_id === c.task_id)))) : null;
@@ -341,7 +351,7 @@ export function act(id: string, c: Choice): InboxItem {
     const idea = c.merge_into
       ? appendToIdea(c.merge_into, item.text, c.urgency ?? guess)
       : createIdea({ project, text: item.text, title: s?.title, transcript, urgency: c.urgency ?? guess, inbox_id: id,
-          by: { project: c.project ? 'you' : 'ai', urgency: c.urgency ? 'you' : 'ai' } });
+          by: { project: c.project ? 'you' : 'ai', urgency: c.urgency ? 'you' : 'ai' }, similar_to: s?.duplicate_of || null, kind: s?.kind ?? null });
     if (c.action === 'chat') void import('./chat.ts').then(m => m.askNote(idea.id)).catch(e => console.error(`[inbox] chat: ${(e as Error).message}`));
     return update(id, { status: 'filed', idea_id: idea.id, ...record });
   }

@@ -51,6 +51,10 @@ typedef Json = Map<String, dynamic>;
 
 /// The desktop app on the Mac itself (same code as the phone): no push, no Run on phone, the companion on 127.0.0.1.
 bool onMac = Platform.isMacOS;   // a test (they run on a Mac) turns it off to see the phone's pages
+/// This device, and what it sends to, in words: the Mac app isn't "your phone" (2026-12-29).
+String get thisDevice => onMac ? 'this Mac' : 'your phone';
+String get theOther => onMac ? "DevOS's companion" : 'your Mac';
+String get theOtherUp => onMac ? "DevOS's companion" : 'Your Mac';
 
 /// Where a task started from the phone runs: true, Claude Code in the project's own folder as at the Mac; false, a build in its own copy.
 /// One choice for New task, the + box and a memo's Start; it lasts until the app closes.
@@ -836,8 +840,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  /// Jot a note (the reply has its inbox item).
-  Sent addThought(String text) => _keep('notes', '/api/inbox', {'text': text}, text: text);
+  /// Jot a note (the reply has its inbox item). [hold]: the box it came from asks what it becomes; otherwise the Mac files it.
+  Sent addThought(String text, {bool hold = false}) => _keep('notes', '/api/inbox', {'text': text, if (hold) 'hold': true}, text: text);
 
   /// `choice`: {action: start|queue|follow_up|new_project|note|dismiss, project?, task_id?, queue?, where?: copy}
   /// Throws [FolderBusy] when it would start in your folder and another session works there.
@@ -846,7 +850,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> resortThought(String id) => _post('/api/inbox/$id/route');
   Future<void> retranscribe(String id) => _post('/api/inbox/$id/transcribe');
   /// A memo held in the + sheet, closed without a choice: file it like any other.
-  Future<void> releaseThought(String id) => _post('/api/inbox/$id/release');
+  Future<void> releaseThought(String id) async => _upsertInbox(await _post('/api/inbox/$id/release'));
   // ---- Run on phone (ADR 0017): the developer's Flutter apps, run from the Mac onto this phone over Tailscale. ----
   static const _runChannel = MethodChannel('devos/run');
   /// Linked projects that are Flutter apps (for the Run on phone button on their tasks).
@@ -1071,7 +1075,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
               if (k.text.isNotEmpty) 'x-devos-text': base64Encode(utf8.encode(k.text)),
               if (k.text.isNotEmpty && k.edited) 'x-devos-text-edited': '1',
             }, body: await audio!.readAsBytes()).timeout(const Duration(minutes: 5))
-          : await client.post(uri, headers: {..._headers, 'x-devos-cid': k.cid}, body: jsonEncode({...k.body, if (late) 'late': true})).timeout(const Duration(seconds: 90));
+          : await client.post(uri, headers: {..._headers, 'x-devos-cid': k.cid}, body: jsonEncode({...k.body, if (late) 'late': true, if (late && k.body['hold'] == true) 'hold': false})).timeout(const Duration(seconds: 90));
       Json? j;
       try {
         j = jsonDecode(r.body) as Json;

@@ -23,6 +23,7 @@ The real DevOS code. Plan: `docs/BUILD_PLAN.md`. Decisions: `docs/adr/` (follow 
 - Usage: `npx tsx scripts/usage-test.ts <scratch dir>` (no Claude calls); `GET /api/usage`, `POST /api/usage/refresh`.
 - The switch between two Claude accounts (`src/accounts.ts`, on the Claude usage page, ADR 0036): `npx tsx scripts/accounts-test.ts <scratch dir>` (no Claude calls: a made-up home folder and a stand-in); with the two real accounts `scripts/accounts-live-test.ts` (four short Haiku turns; both need room in their session); `phone/test/accounts_test.dart`; `POST /api/accounts/switch {"id": "main" | "second"}`.
 - Inbox and router: `npx tsx scripts/inbox-test.ts <scratch dir>` (six Haiku router calls, no agent runs).
+- Send on a note, held for your pick (Keep as note, Start task, Chat): `npx tsx scripts/hold-test.ts <scratch dir>` (no Claude calls, a stand-in sorter); the screens in `phone/test/send_choices_test.dart`.
 - Full access (chats and builds as at the Mac): `npx tsx scripts/access-test.ts <scratch dir>` (about ten small Haiku turns, 40 s); on the phone, in a separate "DevOS test" app beside the real one, `scripts/access-phone-test.ts` (its header says how to build that app). The assessments' fence: `ONLY=fence npx tsx scripts/code-chat-test.ts <scratch dir>` (no Claude calls).
 - Buttons (the push/deploy card in chats and builds, answers to closing questions, ADR 0019): `npx tsx scripts/go-ahead-test.ts <scratch dir>` (small Haiku turns).
 - Stop for a chat reply (ADR 0020): `npx tsx scripts/chat-stop-test.ts <scratch dir>` (small Haiku turns).

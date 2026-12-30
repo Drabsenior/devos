@@ -300,10 +300,11 @@ try {
     for (const i of (await api('/api/inbox')).items) if (i.text.includes(P) && ['new', 'note'].includes(i.status)) await api(`/api/inbox/${i.id}/act`, { action: 'dismiss' });
     sql('delete from ideas where project = ?', P); sql("delete from inbox where text like ?", `%${P}%`); sql('delete from projects where name = ?', P);
   };
-  const jot = async (text: string) => {   // the "+" opens one rounded box; Enter adds it and the note opens
+  const jot = async (text: string) => {   // the "+" opens one rounded box; Enter sends it, then you pick what it becomes
     await tap(/^Add$/); await sleep(900); await waitFor(/^Record$/);
     const field = screen().find(n => n.cls === 'android.widget.EditText')!; tapAt(field); await sleep(900);
-    typeText(text); await sleep(600); enter(); await sleep(800);
+    typeText(text); await sleep(600); enter();
+    await tap(/^Keep as note$/, 60_000); await waitFor(/^Kept as a note in /, 10_000); await tap(/^Open$/); await sleep(800);
   };
   const testNote = async () => (await api('/api/ideas')).ideas.find((i: any) => i.project === P);
   await cleanup();
@@ -311,7 +312,7 @@ try {
   try {
     await toTaskList();
     await step('open Notes', async () => { await menu('Notes'); await waitFor(/^Add$/); });
-    await step('a typed note opens once added, files itself with guesses and a kind', async () => {
+    await step('a typed note: Keep as note says where it went and opens it, with guesses and a kind', async () => {
       await jot(`${P}: a streak counter for workouts would be nice`);
       for (let i = 0; i < 60 && !(await testNote()); i++) await sleep(1000);   // filed on the Mac
       await waitFor(/streak counter/i, 15_000); await waitFor(/^Chat$/, 15_000);   // the note itself is open: Chat is offered
@@ -615,22 +616,23 @@ try {
   const TOKEN = readFileSync(new URL('../data/token', import.meta.url), 'utf8').trim();
   const api = async (path: string, body?: unknown) => (await fetchRetry(`http://${bindHost()}:${PORT}${path}`, { method: body ? 'POST' : 'GET',
     headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })).json() as any;
-  const jot = async (text: string) => {   // the "+" opens one rounded box; Enter adds it and the note opens
+  const jot = async (text: string, keep: boolean) => {   // Enter sends it; then Keep as note, or close the box without a pick (it waits for a decision)
     await tap(/^Add$/); await sleep(900); await waitFor(/^Record$/);
     const field = screen().find(n => n.cls === 'android.widget.EditText')!; tapAt(field); await sleep(900);
-    typeText(text); await sleep(600); enter(); await sleep(800);
+    typeText(text); await sleep(600); enter();
+    await waitFor(/^Keep as note$/, 60_000); keep ? await tap(/^Keep as note$/) : back(); await tap(/^Open$/, 10_000); await sleep(800);
   };
   for (const i of (await api('/api/inbox')).items) if (/cube function|renew the domain/.test(i.text) && ['new', 'note'].includes(i.status)) await api(`/api/inbox/${i.id}/act`, { action: 'dismiss' });
   await toTaskList();
   await step('open Notes', async () => { await menu('Notes'); await waitFor(/^Add$/); });
   await step('a request for work now is suggested as a task for project-a', async () => {
-    await jot('start a task now: add a cube function to the math utils');
+    await jot('start a task now: add a cube function to the math utils', false);
     await waitFor(/^Queue$/, 60_000); const it = (await api('/api/inbox')).items.find((i: any) => /cube function/.test(i.text) && i.status === 'new'); const sg = JSON.parse(it?.suggestion ?? '{}'); if (sg.decision !== 'new_task' || sg.project !== 'project-a') throw new Error(`suggested ${sg.decision} ${sg.project}`); shot('11-inbox-suggestion');
   });
   await step('queue it from the suggestion', async () => { await tap(/^Queue$/); await waitFor(/^Open task$/, 15_000); back(); await sleep(800); });
-  await step('a personal reminder files itself under Unclassified', async () => {
+  await step('a personal reminder is kept under Unclassified', async () => {
     await waitFor(/^Add$/, 10_000);
-    await jot('remember to renew the domain next week');
+    await jot('remember to renew the domain next week', true);
     await waitFor(/^Unclassified/, 60_000); await waitFor(/renew the domain/i, 10_000); shot('12-general-note'); back(); await sleep(800);
     const n = (await api('/api/ideas')).ideas.find((i: any) => /renew the domain/i.test(i.text));
     if (n?.project !== 'general') throw new Error(`filed in ${n?.project}`);

@@ -37,6 +37,8 @@ if (!icols.has('priority_rank')) db.exec('alter table ideas add column priority_
 // Due dates, as on threads (due.ts): found in the note (due_by 'ai', unconfirmed until due_ok = 'yes') or set by the
 // developer ('you'). due_seen: looked for one; cleared when the note's words change, so it's looked at again.
 for (const c of ['due_at', 'due_text', 'due_by', 'due_ok', 'due_set_at', 'due_seen']) if (!icols.has(c)) db.exec(`alter table ideas add column ${c} text`);
+// Why DevOS marked it done, when it found it in the code (donecheck.ts); cleared when its status changes.
+if (!icols.has('done_why')) db.exec('alter table ideas add column done_why text');
 
 /** A due date: YYYY-MM-DD, within a year back and two ahead; else null. */
 export const dueDate = (d: unknown) => { const s = String(d ?? '').trim(); if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
@@ -96,7 +98,7 @@ export type Idea = { id: string; project: string; title: string; text: string; t
   remind_by: 'you' | null;      // 'you': the next reminder is a date and time the developer picked
   priority: Priority | null; priority_rank: number | null; priority_at: string | null; merged_into: string | null;
   due_at: string | null; due_text: string | null; due_by: string | null; due_ok: string | null; due_set_at: string | null; due_seen: string | null;
-  refs?: string | null; refs_at?: string | null; back_at?: string | null };
+  refs?: string | null; refs_at?: string | null; done_why?: string | null; back_at?: string | null };
 
 // How soon an idea comes back, by urgency: the first reminder, then every so often until it's deployed or dropped.
 const H = 3_600_000, D = 24 * H;
@@ -217,7 +219,7 @@ export function updateIdea(id: string, b: { urgency?: unknown; status?: unknown;
   }
   if (b.keep_separate) f.similar_to = null;
   if (b.urgency !== undefined) { f.urgency = checkUrgency(b.urgency); f.urgency_by = 'you'; }
-  if (b.status !== undefined) { if (!STATUS.includes(b.status as Status)) throw new Error('unknown status'); f.status = b.status as Status; }
+  if (b.status !== undefined) { if (!STATUS.includes(b.status as Status)) throw new Error('unknown status'); f.status = b.status as Status; f.done_why = null; }
   if (b.project !== undefined) {
     const p = String(b.project); f.project = allProjects().includes(p) ? p : addIdeaProject(p); f.project_by = 'you';
     if (f.project !== i.project) { f.refs = null; f.refs_at = null; (f as any).based_on = null; }   // its links are found again, in the new project
@@ -352,6 +354,10 @@ export function notePrompt(id: string): string {
   return prompt;
 }
 
+let before: (keys: string[]) => Promise<unknown> = async () => {};
+/** donecheck.ts: look in the code before these come back, so finished ones don't. */
+export const setBeforeReminding = (f: typeof before) => { before = f; };
+
 /** In a reminder: a build that has ended says what it waits for. */
 function standing(i: Idea): string {
   if (i.status === 'built') return ' (built, not deployed)';
@@ -359,11 +365,19 @@ function standing(i: Idea): string {
   return n?.ask ? ' (built, asks you something)' : n?.merge === 'nothing' ? ' (finished, nothing to merge)' : n ? ' (built, ready to review)' : b === 'stopped' ? ' (build stopped)' : '';
 }
 
+let reminding: Promise<string[]> | null = null;
 /** Send what has come due as one push, and schedule each idea's next reminder. Returns the ideas that came due. */
-export async function checkReminders(nowMs = Date.now()) {
-  const due = (db.prepare(`select * from ideas where status in ('idea', 'building', 'built') and ${NOT_IN_DONE} and merged_into is null and remind_at is not null and remind_at <= ?
+export function checkReminders(nowMs = Date.now()): Promise<string[]> {
+  return reminding ??= remind(nowMs).finally(() => { reminding = null; });
+}
+async function remind(nowMs: number) {
+  const pick = () => (db.prepare(`select * from ideas where status in ('idea', 'building', 'built') and ${NOT_IN_DONE} and merged_into is null and remind_at is not null and remind_at <= ?
     order by case urgency when 'today' then 0 when 'week' then 1 when 'month' then 2 else 3 end, created_at`).all(at(nowMs)) as Idea[])
     .filter(i => buildState(i) !== 'running');   // it comes back when the build has ended, saying what's next
+  let due = pick();
+  if (!due.length) return [];
+  await before(due.map(i => `note:${i.id}`));
+  due = pick();
   if (!due.length) return [];
   for (const i of due) save(i.id, { reminded_at: at(nowMs), reminders: i.reminders + 1,
     remind_at: i.urgency ? at(nextReminder(i.urgency, nowMs, false)) : null, remind_by: null }, false);

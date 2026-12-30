@@ -23,6 +23,7 @@ import { startPrompts } from './prompts.ts';
 import { startThreads } from './threads.ts';
 import { startPlans } from './plans.ts';
 import { startDue } from './due.ts';
+import { startDoneCheck } from './donecheck.ts';
 import { startWaiting } from './waiting.ts';
 import { startLive } from './live.ts';
 import { startPreview, stopAllDev } from './preview.ts';
@@ -46,6 +47,7 @@ startPrompts();
 startThreads();   // replaces Unfinished work (sessions.ts) and its daily push
 startPlans();     // finds plans in notes and suggests merging a project's parts of one plan
 startDue();       // due and overdue across threads, notes and CRM activities; pushes the day before and the day of
+startDoneCheck(); // before something is shown as due, looks for it in the main code; found there, it's marked done (ADR 0032)
 startWaiting();   // finished work that still needs a step from you: builds to keep, DevOS's own apps to install (ADR 0029)
 startRefs();      // what each note refers to: files, memory notes, threads (refs.ts)
 startIngest();

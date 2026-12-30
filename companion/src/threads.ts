@@ -58,6 +58,8 @@ db.exec('create table if not exists briefs (day text primary key, chat_id text n
   for (const c of ['due_at', 'due_text', 'due_by', 'due_ok', 'due_set_at', 'due_seen']) if (!tc.has(c)) db.exec(`alter table threads add column ${c} text`);
   // moved_from: the project a thread was found in, when you moved it to another (its old folder's sessions still continue it)
   if (!tc.has('moved_from')) db.exec('alter table threads add column moved_from text');
+  // done_why: DevOS found it in the code and marked it done (donecheck.ts); set_by is then 'check'.
+  if (!tc.has('done_why')) db.exec('alter table threads add column done_why text');
   const bc = new Set((db.prepare('pragma table_info(briefs)').all() as { name: string }[]).map(c => c.name));
   if (!bc.has('questions')) db.exec(`alter table briefs add column questions text not null default '[]'`);
 }
@@ -68,7 +70,7 @@ export type Thread = { id: string; project: string; cwd: string | null; title: s
   next_step: string; kind: string; first_at: string; last_at: string; done_at: string | null; sessions: string; set_by: string; set_at: string | null;
   snooze_until: string | null; task_id: string | null; ask: string | null; ask_after: string | null; answer: string | null; answered_at: string | null;
   due_at: string | null; due_text: string | null; due_by: string | null; due_ok: string | null; due_set_at: string | null; due_seen: string | null;
-  moved_from: string | null };
+  moved_from: string | null; done_why: string | null };
 
 /** The question to put to the developer now, if any. */
 const asking = (t: Thread) => (t.status === 'open' || t.status === 'later') && !!t.ask && (!t.ask_after || t.ask_after <= now()) ? t.ask : null;
@@ -210,8 +212,9 @@ export function applyReading(o: { project: string; cwd: string; sessionId: strin
     const last = atTurn(r.last_turn, end), first = atTurn(r.first_turn, last);
     const ex = r.match && ids.has(r.match) ? get(r.match) : undefined;
     if (ex) {
-      // The developer's own word (on the phone or in the brief) stands until the work moves again after it.
-      const theirs = ex.set_by === 'you' && !!ex.set_at && ex.set_at >= last;
+      // The developer's own word (on the phone or in the brief), and a "done" found in the code, stand until the work moves
+      // again after them.
+      const theirs = ex.set_by !== 'reader' && !!ex.set_at && ex.set_at >= last;
       const st = theirs ? ex.status : status;
       const sessions = [...new Set([...JSON.parse(ex.sessions) as string[], o.sessionId])];
       const ask = theirs ? ex.ask : st === 'open' || st === 'later' ? String(r.ask ?? '').slice(0, 200) : '';
@@ -219,7 +222,8 @@ export function applyReading(o: { project: string; cwd: string; sessionId: strin
         set_by = ?, cwd = coalesce(cwd, ?) where id = ?`).run(ask, ask === ex.ask ? ex.ask_after : null, st, String(r.done || ex.done_text).slice(0, 600),
         String(theirs ? ex.left_text : r.left ?? '').slice(0, 600), String(theirs ? ex.next_step : r.next ?? '').slice(0, 200),
         last > ex.last_at ? last : ex.last_at, st === 'done' ? (ex.status === 'done' && ex.done_at ? ex.done_at : last) : null,
-        JSON.stringify(sessions), theirs ? 'you' : 'reader', o.cwd, ex.id);
+        JSON.stringify(sessions), theirs ? ex.set_by : 'reader', o.cwd, ex.id);
+      if (st !== 'done') db.prepare('update threads set done_why = null where id = ?').run(ex.id);
       // A date named now replaces the reader's earlier one; their own (set or "no deadline") stands until the work moves after it.
       const due = dueDate(r.due);
       if (due && !(ex.due_by === 'you' && !!ex.due_set_at && ex.due_set_at >= last) && due !== ex.due_at)
@@ -327,7 +331,7 @@ export function threadView(t: Thread, code: (p: string) => boolean = hasCode) {
   return { id: t.id, project: t.project, folder: t.cwd ? short(t.cwd) : null, title: t.title, status: t.status, done: t.done_text, left: t.left_text,
     next: t.next_step, kind: t.kind, first_at: t.first_at, last_at: t.last_at, done_at: t.done_at, set_by: t.set_by, task_id: t.task_id,
     session_id: sessions[sessions.length - 1] ?? null, sessions: sessions.length, has_code: code(t.project), stale: isStale(t),
-    ask: asking(t), answer: t.answer, answered_at: t.answered_at,
+    ask: asking(t), answer: t.answer, answered_at: t.answered_at, done_why: t.done_why,
     due_at: t.due_at, due_text: t.due_text, due_sure: !!t.due_at && (t.due_by === 'you' || t.due_ok === 'yes'),
     resume: t.cwd && sessions.length ? `cd ${short(t.cwd)} && claude --resume ${sessions[sessions.length - 1]}` : null };
 }
@@ -359,7 +363,7 @@ export function setThread(id: string, action: string, note = '') {
     const status = action === 'drop' ? 'dropped' : action;
     if (!(STATUSES as readonly string[]).includes(status)) throw new Error('unknown action');
     const at = now();
-    db.prepare(`update threads set status = ?, set_by = 'you', set_at = ?, snooze_until = null, done_at = ?,
+    db.prepare(`update threads set status = ?, set_by = 'you', set_at = ?, snooze_until = null, done_at = ?, done_why = null,
       ask = case when ? in ('done', 'dropped') then '' else ask end,
       left_text = case when ? != '' and ? in ('open', 'later') then ? else left_text end,
       done_text = case when ? != '' and ? = 'done' then trim(done_text || ' ' || ?) else done_text end where id = ?`)
@@ -410,7 +414,7 @@ export async function answerThread(id: string, answer: string, text = '') {
       `Next: ${t.next_step || '-'}`, `Question asked: ${q}`, `Their answer: ${text.trim()}`].join('\n'), answerSchema);
     const st: Status = (STATUSES as readonly string[]).includes(out.status) ? out.status : t.status;
     db.prepare(`update threads set status = ?, done_text = ?, left_text = ?, next_step = ?, ask = ?, ask_after = null, answer = ?, answered_at = ?,
-      set_by = 'you', set_at = ?, done_at = ? where id = ?`).run(st, String(out.done || t.done_text).slice(0, 600), String(out.left ?? '').slice(0, 600),
+      set_by = 'you', set_at = ?, done_at = ?, done_why = null where id = ?`).run(st, String(out.done || t.done_text).slice(0, 600), String(out.left ?? '').slice(0, 600),
       String(out.next ?? '').slice(0, 200), st === 'open' || st === 'later' ? String(out.ask ?? '').slice(0, 200) : '', text.trim(), at, at,
       st === 'done' ? (t.done_at ?? at) : null, id);
   } else throw new Error('answer yes, no or other');
@@ -451,7 +455,7 @@ export function buildThread(id: string, instructions = '') {
     instructions.trim() && `The developer's instruction: ${instructions.trim()}`, 'Check the code for what is really there before building: the notes above can be out of date.']
     .filter(Boolean).join('\n\n');
   const task = startTask(t.project, prompt);
-  db.prepare("update threads set task_id = ?, status = 'open', set_by = 'you', set_at = ? where id = ?").run(task.id, now(), id);
+  db.prepare("update threads set task_id = ?, status = 'open', set_by = 'you', set_at = ?, done_why = null where id = ?").run(task.id, now(), id);
   emit(null, 'threads', { id });
   return { thread: threadView(get(id)!), task };
 }

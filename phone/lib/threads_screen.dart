@@ -10,7 +10,7 @@ import 'ideas_screen.dart' show projectLabel;
 import 'live_screen.dart' show LiveSessionScreen;
 import 'prompts_screen.dart' show ago;
 import 'screens.dart' show HomeButton, TaskScreen;
-import 'due_screen.dart' show DueEditor, dueDay, daysUntil;
+import 'due_screen.dart' show DoneWhy, DueEditor, dueDay, daysUntil;
 import 'look.dart';
 import 'phone_notes.dart' show WaitingLines, closeSheet, tellSent;
 import 'project_picker.dart';
@@ -225,6 +225,7 @@ class _ThreadSheetState extends State<_ThreadSheet> {
             style: theme.textTheme.bodySmall,
           ),
           if (status != 'done' && status != 'dropped') DueEditor(store: widget.store, source: 'thread', id: t['id'] as String, fallback: t),
+          if (status == 'done' && t['done_why'] != null) DoneWhy(store: widget.store, source: 'thread', id: t['id'] as String, why: t['done_why'] as String),
           if (t['ask'] != null) ...[
             const SizedBox(height: 12),
             QuestionCard(store: widget.store, thread: t, showThread: false, onAnswered: () {

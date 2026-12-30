@@ -60,6 +60,7 @@ export function buildStands(t: Task): Stand {
 
 function noteStands(i: any, replies: number): Stand {
   const t = i.task_id ? getTask(i.task_id) : undefined;
+  if (i.status === 'deployed' && i.done_why) return { state: 'done', says: `Done: DevOS found it in the main code and marked it (${clip(i.done_why, 200)}); not known to be deployed` };
   if (i.kind === 'reminder') return i.status === 'deployed' ? { state: 'done', says: 'A reminder, marked done' }
     : i.status === 'dropped' ? { state: 'dropped', says: 'A reminder, dropped' }
     : { state: 'not_started', says: `A reminder, not marked done${i.remind_at ? ` (comes back ${day(i.remind_at)})` : ''}` };
@@ -74,6 +75,7 @@ function noteStands(i: any, replies: number): Stand {
 
 function activityStands(a: any): Stand {
   const t = a.task_id ? getTask(a.task_id) : undefined, r = parse(a.assessment);
+  if (a.status === 'done' && a.done_why) return { state: 'done', says: `Done: DevOS found it in the main code and marked it (${clip(a.done_why, 200)}); not marked done in the client system by that` };
   if (a.status === 'done') return t?.status === 'merged' ? { state: 'done', says: `Done: its build was merged (${day(t.updated_at)})` }
     : !a.crm_open ? { state: 'done', says: `Closed or reassigned in the client system (${day(a.done_at)}): DevOS didn't build it, so check the code before calling it built` }
     : { state: 'done', says: `Marked done (${day(a.done_at)})` };
@@ -85,6 +87,7 @@ function activityStands(a: any): Stand {
 
 function threadStands(t: any): Stand {
   const by = t.set_by === 'you' ? ', set by the developer' : '';
+  if (t.status === 'done' && t.done_why) return { state: 'done', says: `Done: DevOS found it in the main code and marked it (${clip(t.done_why, 200)})` };
   if (t.status === 'done') return { state: 'done', says: `Done (${day(t.done_at ?? t.last_at)}${by || ', as read from the session'})` };
   if (t.status === 'dropped') return { state: 'dropped', says: `Dropped${by}` };
   if (t.status === 'later') return { state: 'put_off', says: `Put off for later${by}${t.done_text ? '; partly done' : ''}` };

@@ -11,7 +11,8 @@ import 'threads_screen.dart' show showThread;
 
 /// Due and overdue (asked 2026-12-22): one list across threads, notes and CRM activities. A date DevOS found in your
 /// words ("closes Jan 10", "by Friday") waits for your word: Right, No deadline, or Change date. Your own date stands.
-/// CRM deadlines come from the CRM and are changed there.
+/// CRM deadlines come from the CRM and are changed there. What DevOS finds already in a project's main code leaves the
+/// list, and is shown under it with why (ADR 0032).
 const _days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -100,6 +101,65 @@ class DueButtons extends StatelessWidget {
       BusyButton.text(onPressed: pick, label: const Text('Change date')),
       BusyButton.text(onPressed: () => store.answerDue(source, id, 'no'), label: const Text('No deadline')),
     ]);
+  }
+}
+
+/// Why DevOS marked something done (it looked in the main code), and the way to say it isn't.
+class DoneWhy extends StatelessWidget {
+  const DoneWhy({super.key, required this.store, required this.source, required this.id, required this.why});
+  final Store store;
+  final String source, id, why;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: Text('Found done in the code: $why', style: theme.textTheme.bodySmall),
+      ),
+      BusyButton.text(onPressed: () => store.notDone(source, id), icon: Icons.undo, label: const Text('Not done')),
+    ]);
+  }
+}
+
+/// What DevOS marked done in the last two weeks: each with why, and "Not done".
+class DoneByCheck extends StatelessWidget {
+  const DoneByCheck({super.key, required this.store});
+  final Store store;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final done = (store.due?['checked'] as List? ?? const []).cast<Json>();
+    if (done.isEmpty) return const SizedBox.shrink();
+    return Theme(
+      data: theme.copyWith(dividerColor: Colors.transparent),
+      child: ExpansionTile(
+        tilePadding: const EdgeInsets.symmetric(horizontal: 4),
+        childrenPadding: const EdgeInsets.symmetric(horizontal: 4),
+        expandedCrossAxisAlignment: CrossAxisAlignment.start,
+        initiallyExpanded: done.length <= 5,
+        title: Text('Found done in the code · ${done.length}', style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.primary)),
+        children: [
+          for (final i in done) ...[
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              leading: Icon(Icons.check_circle_outline, color: theme.colorScheme.primary),
+              minLeadingWidth: 20,
+              title: Text('${i['title']}', maxLines: 2, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodyLarge),
+              subtitle: Text('${i['kind'] == 'reminder' ? 'Reminder' : projectLabel(i['project'])} · ${i['why']}'),
+              onTap: () => openDue(context, store, i),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(left: 36, bottom: 4),
+              child: BusyButton.text(onPressed: () => store.notDone(i['source'] as String, i['id'] as String), icon: Icons.undo, label: const Text('Not done')),
+            ),
+          ],
+        ],
+      ),
+    );
   }
 }
 
@@ -312,11 +372,14 @@ class _DueScreenState extends State<DueScreen> {
                 Padding(
                   padding: const EdgeInsets.all(24),
                   child: Text(
-                    'Nothing has a due date yet. DevOS finds dates in your sessions and notes ("by Friday", "closes Jan 10") and asks you to check them. You can add one on any thread or note.',
+                    (store.due?['checked'] as List?)?.isNotEmpty ?? false
+                        ? 'Nothing is due.'
+                        : 'Nothing has a due date yet. DevOS finds dates in your sessions and notes ("by Friday", "closes Jan 10") and asks you to check them. You can add one on any thread or note.',
                     style: theme.textTheme.bodyMedium,
                     textAlign: TextAlign.center,
                   ),
                 ),
+              DoneByCheck(store: store),
             ],
           ),
         ),

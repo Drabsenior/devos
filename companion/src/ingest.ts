@@ -38,7 +38,9 @@ db.exec(`
 `);
 { const have = new Set((db.prepare('pragma table_info(activities)').all() as { name: string }[]).map(c => c.name));
   // investigate: queued, running, done or failed (below); its note: the finding's first line, or why it failed.
-  for (const c of ['chat_id', 'investigate', 'investigate_at', 'investigated_at', 'investigate_note']) if (!have.has(c)) db.exec(`alter table activities add column ${c} text`); }
+  for (const c of ['chat_id', 'investigate', 'investigate_at', 'investigated_at', 'investigate_note']) if (!have.has(c)) db.exec(`alter table activities add column ${c} text`);
+  // done_why: DevOS found it in the code and marked it done (donecheck.ts).
+  if (!have.has('done_why')) db.exec('alter table activities add column done_why text'); }
 
 export type Source = { id: string; kind: string; name: string; project: string; config: string; every_hours: number; enabled: number;
   last_run: string | null; last_ok: string | null; last_error: string | null; next_run: string | null; last_new: number | null };
@@ -47,7 +49,7 @@ export type Activity = { id: string; source: string; external_id: string; projec
   crm_open: number; status: string; assessment: string | null; assess_error: string | null; assessed_at: string | null; assess_usd: number | null;
   priority: number | null; priority_why: string | null; task_id: string | null; background: number; crm_done_at: string | null;
   done_at: string | null; created_at: string; updated_at: string; hash: string | null; chat_id: string | null;
-  investigate: string | null; investigate_at: string | null; investigated_at: string | null; investigate_note: string | null };
+  investigate: string | null; investigate_at: string | null; investigated_at: string | null; investigate_note: string | null; done_why?: string | null };
 
 const ADAPTERS: Record<string, (cfg: any) => Adapter> = { cutcrm };
 /** For tests: a stand-in for a real system. */
@@ -118,16 +120,17 @@ export async function pull(id: string): Promise<{ added: number; changed: number
         emit(null, 'activity', getActivity(aid)); added++;
       } else if (old.hash !== h || !old.crm_open) {
         // Changed in the other system: take the new words; an assessment of the old words is redone.
-        const reassess = old.hash !== h && ['assessed', 'new'].includes(old.status);
+        // One DevOS marked done from the code opens again: what it asks has changed since.
+        const reassess = old.hash !== h && (['assessed', 'new'].includes(old.status) || !!old.done_why);
         save(aid, { title: i.title, description: i.description, type: i.type, contact: i.contact, assigned_by: i.by, deadline: i.deadline, notes: i.notes,
-          crm_open: 1, hash: h, ...(reassess ? { status: 'new', assessment: null } : {}), ...(dp && !old.assessment ? { priority: dp.p, priority_why: dp.why } : {}) });
+          crm_open: 1, hash: h, ...(reassess ? { status: 'new', assessment: null, done_at: null, done_why: null } : {}), ...(dp && !old.assessment ? { priority: dp.p, priority_why: dp.why } : {}) });
         changed++;
       }
     }
     // Open here but no longer open there: done (or reassigned) in the other system.
     for (const a of db.prepare("select * from activities where source = ? and crm_open = 1").all(s.id) as Activity[]) {
       if (seen.has(a.id)) continue;
-      save(a.id, { crm_open: 0, ...(['building', 'built'].includes(a.status) ? {} : { status: 'done', done_at: now() }) }); closed++;
+      save(a.id, { crm_open: 0, ...(['building', 'built'].includes(a.status) ? {} : { status: 'done', done_at: now(), done_why: null }) }); closed++;
     }
     db.prepare('update sources set last_ok = ?, last_error = null, last_new = ?, next_run = ? where id = ?')
       .run(now(), added, new Date(Date.now() + s.every_hours * 3_600_000).toISOString(), id);
@@ -262,7 +265,7 @@ export function setBackground(id: string, on: boolean) {
   return save(id, { background: on ? 1 : 0 });
 }
 
-export const markDone = (id: string, done = true) => save(id, done ? { status: 'done', done_at: now() } : { status: getRow(id)?.assessment ? 'assessed' : 'new', done_at: null });
+export const markDone = (id: string, done = true) => save(id, { done_why: null, ...(done ? { status: 'done', done_at: now() } : { status: getRow(id)?.assessment ? 'assessed' : 'new', done_at: null }) });
 export const reassess = (id: string) => { save(id, { status: 'new', assessment: null, assess_error: null }); void assessQueue(); return getActivity(id)!; };
 
 /** Mark it done in the other system too (the phone asks first). */
@@ -271,7 +274,7 @@ export async function markDoneThere(id: string) {
   const s = getSource(a.source); if (!s) throw new Error('its source is gone');
   const ad = adapter(s); if (!ad.markDone) throw new Error(`${s.name} can't be updated from DevOS`);
   await ad.markDone(a.external_id);
-  return save(id, { crm_open: 0, crm_done_at: now(), ...(a.status === 'done' ? {} : { status: 'done', done_at: now() }) });
+  return save(id, { crm_open: 0, crm_done_at: now(), done_why: null, ...(a.status === 'done' ? {} : { status: 'done', done_at: now() }) });
 }
 
 // ---- Investigate (asked 2026-12-24: "an ingest button for the activities I select, in a queue, or all of them; it gives me

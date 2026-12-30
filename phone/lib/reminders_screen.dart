@@ -87,10 +87,13 @@ class _RemindersScreenState extends State<RemindersScreen> {
       subtitle: Text(
         [
           // A done one no longer says when it's due or how often it comes back.
-          if (!done && due != null) '${dueDay(due)} · ${dueWhen(days!).toLowerCase()}',
-          if (!done) _often[r['urgency']] ?? '',
-          addedText(r['created_at'] as String?),
-        ].where((s) => s.isNotEmpty).join(' · '),
+          [
+            if (!done && due != null) '${dueDay(due)} · ${dueWhen(days!).toLowerCase()}',
+            if (!done) _often[r['urgency']] ?? '',
+            addedText(r['created_at'] as String?),
+          ].where((s) => s.isNotEmpty).join(' · '),
+          if (done && r['done_why'] != null) 'Found done in the code: ${r['done_why']}',
+        ].where((s) => s.isNotEmpty).join('\n'),
         style: theme.textTheme.bodySmall?.copyWith(color: done || days == null ? null : dueColor(days)),
       ),
       onTap: () => _open(r),
@@ -112,6 +115,8 @@ class _RemindersScreenState extends State<RemindersScreen> {
               return '${b['created_at']}'.compareTo('${a['created_at']}');
             });
           final done = all.where((r) => r['status'] == 'deployed').toList();
+          final found = done.where((r) => r['done_why'] != null).length;
+          final foundInWork = (store.due?['checked'] as List? ?? const []).cast<Json>().where((i) => i['kind'] != 'reminder').length;
           final work = (store.due?['items'] as List? ?? const [])
               .cast<Json>()
               .where((i) => i['kind'] != 'reminder' && i['source'] != 'activity' && (i['days'] as num) <= 14)
@@ -153,12 +158,21 @@ class _RemindersScreenState extends State<RemindersScreen> {
                 header('From your work · next two weeks'),
                 for (final i in work) DueRow(store: store, item: i),
               ],
+              if (foundInWork > 0)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    icon: const Icon(Icons.check_circle_outline, size: 18),
+                    label: Text('$foundInWork found done in the code: see why'),
+                    onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DueScreen(store: store))),
+                  ),
+                ),
               if (done.isNotEmpty)
                 Theme(
                   data: theme.copyWith(dividerColor: Colors.transparent),
                   child: ExpansionTile(
                     tilePadding: EdgeInsets.zero,
-                    title: Text('Done (${done.length})'),
+                    title: Text('Done (${done.length})${found > 0 ? ' · $found found in the code' : ''}'),
                     children: [for (final r in done) _row(r, done: true)],
                   ),
                 ),

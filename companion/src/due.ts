@@ -12,6 +12,10 @@ import { notify } from './push.ts';
 import { GENERAL, NOT_IN_DONE, dueDate, outOfQuiet, getIdea } from './ideas.ts';
 
 db.exec('create table if not exists due_pushes (key text primary key, at text not null)');
+// What DevOS found when it looked in the code for something due (donecheck.ts, ADR 0032): what it read (words, at which
+// commit of main), the verdict, and, when it marked the item done, why and what it was before.
+db.exec(`create table if not exists done_checks (source text not null, id text not null, words text, sha text, project text, verdict text,
+  why text, commit_ref text, at text not null, marked_at text, marked_words text, was text, about text, about_words text, primary key (source, id))`);
 
 const DAY = 86_400_000;
 const localDay = (ms = Date.now()) => new Date(ms).toLocaleDateString('en-CA');
@@ -41,9 +45,23 @@ export function dueItems(nowMs = Date.now()): DueItem[] {
   return out.sort((x, y) => x.due.localeCompare(y.due) || x.source.localeCompare(y.source));
 }
 
+/** What DevOS marked done in the last two weeks because it found it in the code, newest first, with why. */
+export function doneByCheck(nowMs = Date.now()) {
+  const tables = { note: ['ideas', 'deployed'], thread: ['threads', 'done'], activity: ['activities', 'done'] } as const;
+  return (db.prepare('select source, id, marked_at from done_checks where marked_at > ? order by marked_at desc limit 40')
+    .all(new Date(nowMs - 14 * DAY).toISOString()) as { source: keyof typeof tables; id: string; marked_at: string }[]).flatMap(m => {
+    const [table, status] = tables[m.source];
+    const r = hasTable(table) ? db.prepare(`select * from ${table} where id = ?`).get(m.id) as any : undefined;
+    // Reopened since (their "not done", or the work moved on): no longer one of these.
+    if (!r?.done_why || r.status !== status) return [];
+    return [{ source: m.source, id: m.id, ...(r.kind === 'reminder' ? { kind: 'reminder' as const } : {}), project: r.project as string, title: r.title as string,
+      why: `${r.done_why}${m.source === 'activity' && r.crm_open ? ' Still open in the client system.' : ''}`, at: m.marked_at }];
+  });
+}
+
 export function dueView(nowMs = Date.now()) {
   const items = dueItems(nowMs);
-  return { items, today: localDay(nowMs), counts: { late: items.filter(i => i.days < 0).length, today: items.filter(i => i.days === 0).length,
+  return { items, today: localDay(nowMs), checked: doneByCheck(nowMs), counts: { late: items.filter(i => i.days < 0).length, today: items.filter(i => i.days === 0).length,
     week: items.filter(i => i.days > 0 && i.days <= 7).length, unsure: items.filter(i => !i.sure).length } };
 }
 
@@ -127,11 +145,23 @@ export async function fillDues(batches = 2) {
 
 // ---- Pushes: the morning before, and the morning of ----
 
+let before: (keys: string[]) => Promise<unknown> = async () => {};
+/** donecheck.ts: look in the code before these are announced as due, so finished ones aren't. */
+export const setBeforeDue = (f: typeof before) => { before = f; };
+
+let ticking: Promise<number> | null = null;
 /** Once per item and day: "Due today" / "Due tomorrow", together in one push, outside quiet hours. */
-export async function dueTick(nowMs = Date.now()) {
+export function dueTick(nowMs = Date.now()): Promise<number> {
+  return ticking ??= announceDue(nowMs).finally(() => { ticking = null; });
+}
+async function announceDue(nowMs: number) {
   if (outOfQuiet(nowMs) !== nowMs) return 0;
   const key = (i: DueItem) => `${i.source}:${i.id}:${i.due}:${i.days === 0 ? 'today' : 'tomorrow'}`;
-  const fresh = dueItems(nowMs).filter(i => (i.days === 0 || i.days === 1) && !db.prepare('select 1 from due_pushes where key = ?').get(key(i)));
+  const pick = () => dueItems(nowMs).filter(i => (i.days === 0 || i.days === 1) && !db.prepare('select 1 from due_pushes where key = ?').get(key(i)));
+  let fresh = pick();
+  if (!fresh.length) return 0;
+  await before(fresh.map(i => `${i.source}:${i.id}`));
+  fresh = pick();
   if (!fresh.length) return 0;
   for (const i of fresh) db.prepare('insert or ignore into due_pushes (key, at) values (?, ?)').run(key(i), now());
   const line = (i: DueItem) => `${i.project === GENERAL ? '' : `${i.project}: `}${i.what || i.title}${i.sure ? '' : ' (date not confirmed)'}`;

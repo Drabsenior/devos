@@ -6,7 +6,7 @@
 // A run that ends with requests still open waits ('waiting_you') and carries on by itself when the last is answered.
 // An environment variable's value goes straight into the project's .env file: Claude is told it's set, never what it is,
 // and the value is stored nowhere else (not in the database, the events or the logs).
-// A piece of information that can be answered by choosing has buttons (ADR 0024): Claude's own, or found by findOptions.
+// A piece of information that can be answered by choosing has buttons (ADR 0038): Claude's own, or found by findOptions.
 // Questions about what to build still go through AskUserQuestion, as always.
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
@@ -161,7 +161,7 @@ export function needTools(taskId: string) {
 export const NEED_TOOLS = ['mcp__devos__request_from_developer', 'mcp__devos__check_requests', OPTIONS_TOOL, REPORT_TOOL, ...RECORD_TOOLS];
 
 /** Told to every task: ask early for what only the developer can do. */
-export const NEEDS_RULES = `Things only the developer can do (connect a device such as their phone for wireless debugging, create a database or an account, enable something in a console, give an API key or another value for an environment variable, tell you which test account or data to use): ask for each with the devos request_from_developer tool as soon as you know you'll need it, ideally before you start coding, so they can do it while you work. Don't wait until the end to mention them. Then carry on with everything that doesn't depend on them. For an environment variable use kind "env" with its name: they type the value on their phone and DevOS writes it into the .env file; you never see it. For kind "info", give the answers they can choose from as options whenever there are any: they show as buttons. If you reach a step you can't do without an open request, end your turn saying what you're waiting for: DevOS carries on with you when they're done. Questions about what to build still go through AskUserQuestion as usual.`;
+export const NEEDS_RULES = `Things only the developer can do (connect a device such as their phone for wireless debugging, create a database or an account, enable something in a console, give an API key or another value for an environment variable, tell you which test account or data to use): ask for each with the devos request_from_developer tool as soon as you know you'll need it, ideally before you start coding, so they can do it while you work. Don't wait until the end to mention them. Then carry on with everything that doesn't depend on them. For an environment variable use kind "env" with its name: they type the value on their phone and DevOS writes it into the .env file; you never see it. For kind "info", give the answers they can choose from as options whenever there are any: they show as buttons. If you reach a step you can't do without an open request, end your turn saying what you're waiting for: DevOS carries on with you when they're done. Questions about what to build still go through AskUserQuestion as usual. Never ask them whether code work is done or whether you should check it: check it. When something is left to try by hand, say what you tested yourself and ask how they want to test the rest, with the ways as answers.`;
 
 // ---- The developer answers (from the phone) ----
 
@@ -208,7 +208,7 @@ export function answerNeed(id: string, b: { action?: unknown; note?: unknown; va
   const n = get(id); if (!n) throw new Error('no such request');
   if (n.status !== 'open') throw new Error('this request is already answered');
   const action = String(b.action ?? '');
-  const note = typeof b.note === 'string' && b.note.trim() ? b.note.trim().slice(0, 2000) : null;
+  const note = typeof b.note === 'string' && b.note.trim() ? b.note.trim().slice(0, 20_000) : null;
   let status: 'done' | 'skipped' = 'done';
   if (action === 'skip') status = 'skipped';
   else if (n.kind === 'env') {

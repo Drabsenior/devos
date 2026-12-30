@@ -4,7 +4,7 @@
 // for it, so it also works hours later. Questions a
 // build can't go on without are AskUserQuestion's, and a push or deploy has its own card (asks.ts).
 // When a reply asks several things, each question has its own buttons. A build that asks a choice and forgets the buttons
-// gets them from findOptions (ADR 0024).
+// gets them from findOptions (ADR 0038).
 import { query, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { CLAUDE_BIN, DATA, MODEL, agentEnv } from './config.ts';

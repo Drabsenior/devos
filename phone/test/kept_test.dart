@@ -1,0 +1,476 @@
+// Nothing typed or recorded on the phone is lost (ADR 0024): it stays on the phone until the Mac answers that it has it. The
+// Mac here is a small real server that can be off, refuse, break off halfway, or answer something that only looks right; it
+// takes an item once by its id, as the companion does (companion/scripts/kept-test.ts checks that side).
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:devos_phone/compose.dart';
+import 'package:devos_phone/inbox_screen.dart';
+import 'package:devos_phone/memo.dart';
+import 'package:devos_phone/phone_notes.dart';
+import 'package:devos_phone/store.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+/// What the Mac does with the next requests.
+enum Does { take, takeThenBreakOff, breakOff, refuse, html, okWithoutReceipt, otherReceipt, error500, forbid, old }
+
+class FakeMac {
+  HttpServer? _s;
+  int port = 0;
+  Does does = Does.take;
+  Duration slow = Duration.zero;
+  String words = 'the words you said';
+  final taken = <String, Map<String, dynamic>>{};   // by the phone's id: what it holds
+  final asked = <String>[];   // every request that brought something
+  Iterable<String> get texts => taken.values.map((t) => '${t['text'] ?? t['message']}');
+
+  Future<void> on() async {
+    final s = _s = await HttpServer.bind('127.0.0.1', port);
+    port = s.port;
+    s.listen(_answer);
+  }
+  Future<void> off() async => _s?.close(force: true);
+
+  Future<void> _answer(HttpRequest q) async {
+    final path = q.uri.path, res = q.response;
+    void say(int status, Object body) => res..statusCode = status..headers.contentType = ContentType.json..write(body is String ? body : jsonEncode(body))..close().ignore();
+    if (q.method != 'POST') return say(200, path == '/api/status' ? {'receipts': does != Does.old} : {});
+    final bytes = await q.fold(<int>[], (List<int> a, b) => a..addAll(b)), cid = q.headers.value('x-devos-cid');
+    if (path == '/api/transcribe') return words.isEmpty ? say(422, {'error': "Didn't catch any words"}) : say(200, {'text': words});
+    if (cid == null) return say(200, {});
+    asked.add('$path $cid');
+    await Future<void>.delayed(slow);
+    void take() => taken.putIfAbsent(cid, () => path.endsWith('/voice') ? {'path': '${q.uri}', 'text': 'audio', 'bytes': bytes.length} : {'path': path, ...jsonDecode(utf8.decode(bytes)) as Json});
+    Future<void> breakOff() async => (await res.detachSocket(writeHeaders: false)).destroy();
+    switch (does) {
+      case Does.take || Does.old:
+        take();
+        say(200, {'item': {'id': 'i-$cid', 'text': '', 'status': 'routing', 'created_at': '2026-12-27T10:00:00Z'}, 'received': cid});
+      case Does.takeThenBreakOff:
+        take();
+        await breakOff();
+      case Does.breakOff:
+        await breakOff();
+      case Does.refuse:
+        say(400, {'error': 'no such chat'});
+      case Does.html:   // a page of a hotel's Wi-Fi, say
+        say(200, '<html>Please log in</html>');
+      case Does.okWithoutReceipt:
+        say(200, {'item': {'id': 'x'}});
+      case Does.otherReceipt:
+        say(200, {'item': {'id': 'x'}, 'received': 'someoneelses'});
+      case Does.error500:
+        say(500, {'error': 'oops'});
+      case Does.forbid:
+        say(403, {'error': 'forbidden'});
+    }
+  }
+}
+
+late Directory home;
+late FakeMac mac;
+
+/// The app as it starts: whatever is on the phone is all it knows.
+Future<Store> start() async {
+  Store.home = () async => home;
+  final s = Store();
+  await s.load();
+  return s..pairing = Pairing('127.0.0.1', mac.port, 'x' * 20);
+}
+
+List<String> onDisk([String dir = 'kept']) => Directory('${home.path}/$dir').listSync().map((f) => f.uri.pathSegments.last).toList();
+File sound(String name, {int seconds = 2, String dir = 'voice-recording', bool finished = true}) {
+  final n = seconds * 32000;
+  return File('${home.path}/$dir/$name')..parent.createSync(recursive: true)..writeAsBytesSync([...(name.endsWith('.wav') ? wavHeader(finished ? n : 0) : const []), ...List.filled(n, 7)]);
+}
+
+void main() {
+  HttpOverrides? was;
+  setUp(() async {
+    was = HttpOverrides.current;
+    HttpOverrides.global = null;   // a real network, to the server above
+    TestWidgetsFlutterBinding.ensureInitialized();
+    SharedPreferences.setMockInitialValues({});
+    home = Directory.systemTemp.createTempSync('devos-kept-');
+    mac = FakeMac();
+    await HttpOverrides.runZoned(() => mac.on());
+  });
+  tearDown(() async {
+    HttpOverrides.global = was;
+    await mac.off();
+    home.deleteSync(recursive: true);
+  });
+
+  /// Past the test framework, which answers every request with an error.
+  Future<void> real(Future<void> Function() f) => HttpOverrides.runWithHttpOverrides(f, _Real());
+
+  group('sending', () {
+    test('the Mac is off: it is on the phone before anything is tried, and still there after', () => real(() async {
+          final s = await start();
+          await mac.off();
+          final sent = s.addThought('written on the train');
+          expect(onDisk(), ['${sent.kept.cid}.json']);   // at once: before the first moment of waiting
+          final w = await sent.went;
+          expect(w.reply, isNull);
+          expect(w.refused, isNull);
+          expect(s.waiting().single.text, 'written on the train');
+          expect(keptState(s.waiting().single), contains('goes to your Mac when it answers'));
+          expect(onDisk(), hasLength(1));
+        }));
+
+    test('it goes when the Mac answers again, once, and only then leaves the phone', () => real(() async {
+          final s = await start();
+          await mac.off();
+          await s.addThought('one').went;
+          await s.addThought('two').went;
+          await mac.on();
+          await s.sendKept();
+          expect(mac.texts, ['one', 'two']);
+          expect(s.waiting(), isEmpty);
+          expect(onDisk(), isEmpty);
+        }));
+
+    for (final d in [Does.breakOff, Does.html, Does.okWithoutReceipt, Does.otherReceipt, Does.error500, Does.forbid]) {
+      test('an answer that is not a clear yes keeps it: ${d.name}', () => real(() async {
+            final s = await start();
+            mac.does = d;
+            final w = await s.addThought('kept through ${d.name}').went;
+            expect((w.reply, w.refused), (null, null));
+            expect(s.waiting().single.refused, isFalse);
+            expect(onDisk(), hasLength(1));
+            mac.does = Does.take;
+            await s.sendKept();
+            expect(mac.texts, ['kept through ${d.name}']);
+            expect(onDisk(), isEmpty);
+          }));
+    }
+
+    test('the Mac took it but the answer was lost: sent again, with the same id, it is there once', () => real(() async {
+          final s = await start();
+          mac.does = Does.takeThenBreakOff;
+          final sent = s.addThought('only once');
+          expect((await sent.went).reply, isNull);
+          expect(s.waiting(), hasLength(1));
+          mac.does = Does.take;
+          await s.sendKept();
+          expect(mac.asked, ['/api/inbox ${sent.kept.cid}', '/api/inbox ${sent.kept.cid}']);
+          expect(mac.taken, hasLength(1));
+          expect(s.waiting(), isEmpty);
+        }));
+
+    test('Send now while it is already being sent: one request', () => real(() async {
+          final s = await start();
+          mac.slow = const Duration(milliseconds: 150);
+          final sent = s.addThought('no hurry');
+          await Future.wait([sent.went, s.sendKept(), s.sendKept(only: sent.kept)]);
+          expect(mac.taken, hasLength(1));
+          expect(s.waiting(), isEmpty);
+        }));
+    test("what Android's recorder puts before the sound is left out: macOS wouldn't open the recording", () {
+      final setup = [0xff, 0xf9, 0x60, 0x40, 0x01, 0x3f, 0xfc, 0x14, 0x08], sound = [0xff, 0xf9, 0x60, 0x40, 0x20, 0xff, 0xfc, ...List.filled(256, 0x2d)];
+      expect(withoutSetup(Uint8List.fromList(setup)), isEmpty);
+      expect(withoutSetup(Uint8List.fromList([...setup, ...sound])), sound);
+      expect(withoutSetup(Uint8List.fromList(sound)), sound);
+      expect(withoutSetup(Uint8List.fromList([1, 2, 3])), [1, 2, 3]);
+    });
+
+
+    test('the app is closed and opened again: everything is still there, and goes', () => real(() async {
+          await mac.off();
+          final s = await start();
+          await s.noteSay('0a0a0a0a', 'fix the login', code: true).went;
+          await s.startTask('demo', 'add a footer').went;
+          await s.addReminder('renew the domain', due: '2027-02-01').went;
+          await s.sayAnswers('ff00', {'Which one?': 'The blue one'}).went;
+          await mac.on();
+          final again = await start();
+          expect(again.waiting().map((k) => k.text), ['fix the login', 'add a footer', 'renew the domain', 'The blue one']);
+          await again.sendKept();
+          expect(mac.taken.values.map((t) => t['path']), unorderedEquals(['/api/ideas/0a0a0a0a/say', '/api/tasks', '/api/ideas', '/api/approvals/ff00']));
+          expect(mac.taken.values.map((t) => t['late']), everyElement(true));   // said earlier: a "yes" in it approves nothing new
+          expect(mac.taken.values.firstWhere((t) => t['path'] == '/api/ideas')['due_at'], '2027-02-01');
+          expect(again.waiting(), isEmpty);
+          expect((await start()).waiting(), isEmpty);
+        }));
+
+    test('closed in the middle of sending: sent again after the restart, there once', () => real(() async {
+          final s = await start();
+          mac.slow = const Duration(milliseconds: 200);
+          final sent = s.addThought('halfway');
+          await Future<void>.delayed(const Duration(milliseconds: 80));   // the Mac has the request, the phone no answer
+          final again = await start();
+          expect(again.waiting().single.text, 'halfway');
+          await Future.wait([again.sendKept(), sent.went]);
+          expect(mac.taken, hasLength(1));
+          expect(again.waiting(), isEmpty);
+        }));
+
+    test('refused: kept with the reason, not tried over and over, and it can go as a new note', () => real(() async {
+          final s = await start();
+          mac.does = Does.refuse;
+          final w = await s.chatSay('c1', 'to a chat that is gone').went;
+          expect(w.refused, 'no such chat');
+          final k = s.waiting().single;
+          expect(keptState(k), "Still on your phone. Your Mac didn't take it: no such chat");
+          await s.sendKept();   // the first round after a start tries it once more
+          final n = mac.asked.length;
+          await s.sendKept();
+          expect(mac.asked, hasLength(n));
+          mac.does = Does.take;
+          await s.sendAsNote(k).went;
+          expect(mac.texts, ['to a chat that is gone']);
+          expect(mac.taken.values.single['path'], '/api/inbox');
+          expect(onDisk(), isEmpty);
+        }));
+
+    test('messages to one place arrive in order; one refused does not hold up the next', () => real(() async {
+          final s = await start();
+          await mac.off();
+          await s.chatSay('c1', 'first').went;
+          await s.chatSay('c1', 'second').went;
+          await mac.on();
+          await s.chatSay('c1', 'third').went;
+          expect(mac.texts, ['first', 'second', 'third']);
+          mac.does = Does.refuse;
+          await s.chatSay('c1', 'refused').went;
+          mac.does = Does.take;
+          await s.chatSay('c1', 'fourth').went;
+          expect(mac.texts.last, 'fourth');
+          expect(s.waiting().single.text, 'refused');
+        }));
+
+    test('a Mac whose DevOS is too old to know what it has: nothing goes, nothing is lost', () => real(() async {
+          final s = await start();
+          mac.does = Does.old;
+          await s.addThought('patience').went;
+          expect(mac.asked, isEmpty);
+          expect(s.waiting().single.error, contains('older than this app'));
+        }));
+
+    test('unpaired: it stays, and goes once paired again', () => real(() async {
+          final s = await start();
+          s.pairing = null;
+          await s.addThought('no Mac at all').went;
+          expect(s.waiting(), hasLength(1));
+          s.pairing = Pairing('127.0.0.1', mac.port, 'x' * 20);
+          await s.sendKept();
+          expect(mac.texts, ['no Mac at all']);
+        }));
+
+    test('a phone that cannot write says so, and nothing is sent', () => real(() async {
+          final s = await start();
+          Directory('${home.path}/kept').deleteSync(recursive: true);
+          expect(() => s.addThought('no room'), throwsA(predicate((e) => '$e'.contains("couldn't save it"))));
+          expect(s.waiting(), isEmpty);
+          expect(mac.asked, isEmpty);
+          Directory('${home.path}/kept').createSync();
+        }));
+  });
+
+  group('recordings', () {
+    test('a voice note: the file goes whole, and leaves the phone only after the yes', () => real(() async {
+          final s = await start();
+          final f = sound('1766800000000aa.wav');
+          mac.does = Does.breakOff;
+          await s.sendRecording(f.path).went;
+          expect(f.existsSync(), isTrue);
+          mac.does = Does.take;
+          await s.sendKept();
+          expect(mac.taken['1766800000000aa']!['bytes'], 64044);
+          expect(f.existsSync(), isFalse);
+          expect(onDisk(), isEmpty);
+        }));
+
+    test('said into a chat: no words heard keeps the recording; later its words go, once', () => real(() async {
+          final s = await start();
+          final f = sound('1766800000001bb.aac');
+          mac.words = '';
+          expect((await s.chatSay('c1', '', audio: f.path).went).refused, "Didn't catch any words");
+          expect(f.existsSync(), isTrue);
+          mac.words = 'heard this time';
+          await s.sendKept(all: true);
+          expect(mac.taken['1766800000001bb'], containsPair('text', 'heard this time'));
+          expect(f.existsSync(), isFalse);
+        }));
+
+    test('the app was closed while recording: what was said until then is found and sent, once', () => real(() async {
+          await start();   // the first start of this version has been
+          sound('1766800000002cc.wav', finished: false);   // its length was never written
+          sound('1766800000003dd.aac', seconds: 1);
+          sound('1766800000004ee.wav', seconds: 0);   // a slip of the finger
+          final s = await start();
+          expect(s.waiting().map((k) => k.cid), ['1766800000002cc', '1766800000003dd']);
+          final wav = File('${home.path}/voice-recording/1766800000002cc.wav').readAsBytesSync();
+          expect(ByteData.sublistView(wav).getUint32(40, Endian.little), 64000);   // playable again
+          await s.sendKept();
+          expect(mac.taken.keys, ['1766800000002cc', '1766800000003dd']);
+          expect((await start()).waiting(), isEmpty);
+        }));
+
+    test('what waited in the old outbox goes on waiting, with its words; older leftovers are put aside, not sent', () => real(() async {
+          sound('1766800000005ff.note.hold.m4a', dir: 'voice-outbox');
+          sound('1766800000006aa.0b0b0b0b.code.m4a', dir: 'voice-outbox');
+          File('${home.path}/voice-outbox/1766800000005ff.txt').writeAsStringSync('as I corrected it');
+          File('${home.path}/voice-outbox/1766800000005ff.edited').writeAsStringSync('1');
+          sound('1766700000000bb.m4a');   // left in voice-recording by the version before
+          final s = await start();
+          expect(s.waiting().map((k) => (k.cid, k.text, k.edited)), [('1766800000005ff', 'as I corrected it', true), ('1766800000006aa', '', false)]);
+          expect(s.keeper.found, hasLength(1));
+          await s.sendKept();
+          expect(mac.taken.values.map((t) => t['path']), unorderedEquals([
+            '/api/inbox/voice?ext=m4a&cid=1766800000005ff&late=1', '/api/ideas/0b0b0b0b/voice?ext=m4a&cid=1766800000006aa&code=1&late=1',
+          ]));
+          expect(onDisk('voice-outbox'), isEmpty);
+          final again = await start();
+          expect(again.waiting(), isEmpty);
+          expect(again.keeper.found, hasLength(1));   // still there to look at
+          await again.sendFound(again.keeper.found.single).went;
+          expect(mac.taken.keys, contains('1766700000000bb'));
+          expect(again.keeper.found, isEmpty);
+        }));
+
+    test('said into a box: the words land in it; without the Mac the recording becomes a voice note', () => real(() async {
+          final s = await start();
+          final box = s.draftText('task:t1')..text = 'Also';
+          var f = sound('1766800000007cc.aac');
+          expect(await dictate(s, f.path, box), isNull);
+          expect(box.text, 'Also the words you said');
+          expect(f.existsSync(), isFalse);
+          box.dispose();   // left the page while the Mac was still listening: still in the box when it's opened again
+          f = sound('1766800000008dd.aac');
+          await dictate(s, f.path, box);
+          expect(s.draftText('task:t1').text, 'Also the words you said the words you said');
+          await mac.off();
+          f = sound('1766800000009ee.aac');
+          expect(await dictate(s, f.path, box), contains('kept as a voice note'));
+          expect(f.existsSync(), isTrue);
+          expect(s.waiting().single.cid, '1766800000009ee');
+        }));
+  });
+
+  group('on screen', () {
+    setUp(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('com.llfbandit.record/messages'), (_) async => null);
+    });
+
+    Future<Store> open(WidgetTester tester, Widget Function(Store s) page) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(411, 890);
+      addTearDown(tester.view.reset);
+      final s = (await tester.runAsync(start))!;
+      await tester.pumpWidget(MaterialApp(home: page(s)));
+      await tester.pumpAndSettle();
+      return s;
+    }
+
+    Future<void> settle(WidgetTester tester) async {
+      for (var i = 0; i < 8; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
+
+    // As it happened on 2026-12-27: the Mac off, Send, the keyboard goes, and the next touch closes the sheet.
+    testWidgets('the + sheet, Mac off: Send saves it on the phone and says so, also when a touch closes the sheet', (tester) async {
+      mac.port = 1;   // nothing answers
+      final s = await open(tester, (s) => Scaffold(floatingActionButton: AddFab(store: s)));
+      await tester.tap(find.byTooltip('Add'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'the note that vanished');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Send'));
+      await tester.pump();
+      expect(s.waiting().single.text, 'the note that vanished');
+      expect(onDisk(), hasLength(1));
+      expect(find.text('the note that vanished'), findsOneWidget);
+      expect(find.textContaining('Saved on your phone'), findsOneWidget);
+      await tester.tapAt(const Offset(200, 60));   // beside the sheet
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.byType(AddFab), findsOneWidget);   // the page underneath is still there
+      expect(find.byType(TextField), findsNothing);
+      expect(find.textContaining("Saved on your phone. Your Mac isn't answering"), findsOneWidget);
+      expect(s.waiting().single.text, 'the note that vanished');
+      await tester.tap(find.text('See it'));
+      await tester.pumpAndSettle();
+      expect(find.text('the note that vanished'), findsOneWidget);
+      expect(find.text('Send now'), findsOneWidget);
+    });
+
+    testWidgets('typed and not sent: there again after the sheet was closed, and after the app was', (tester) async {
+      final s = await open(tester, (s) => Scaffold(floatingActionButton: AddFab(store: s)));
+      await tester.tap(find.byTooltip('Add'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'half a thou');
+      await tester.tapAt(const Offset(200, 60));
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsNothing);
+      expect(s.waiting(), isEmpty);
+      await tester.tap(find.byTooltip('Add'));
+      await tester.pumpAndSettle();
+      expect(find.text('half a thou'), findsOneWidget);
+      final again = (await tester.runAsync(start))!;
+      expect(again.draftText('compose').text, 'half a thou');
+      expect(again.keeper.drafts.single.where, 'New note');
+    });
+
+    testWidgets('a box in a conversation: it empties at once, shows what waits above it, and keeps each place apart', (tester) async {
+      mac.port = 1;
+      final to = ValueNotifier('note:n1');
+      final s = await open(tester, (s) => Scaffold(body: ValueListenableBuilder(valueListenable: to, builder: (_, t, _) => CaptureBar(store: s, to: t, onText: (x) => s.noteSay(t.substring(5), x)))));
+      await tester.enterText(find.byType(TextField), 'about the first');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Send'));
+      await settle(tester);
+      expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, isEmpty);
+      expect(find.text('about the first'), findsOneWidget);
+      expect(find.textContaining('goes to your Mac when it answers'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'not finished');
+      to.value = 'note:n2';
+      await tester.pumpAndSettle();
+      expect(find.text('about the first'), findsNothing);
+      expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, isEmpty);
+      to.value = 'note:n1';
+      await tester.pumpAndSettle();
+      expect(find.text('not finished'), findsOneWidget);
+      expect(s.waiting('note:n1'), hasLength(1));
+    });
+
+    testWidgets('the page of notes on this phone: what waits, what was never sent, older recordings; Delete asks first', (tester) async {
+      sound('1766700000000bb.m4a');
+      mac.port = 1;
+      final s = (await tester.runAsync(() async {
+        final s = await start();
+        await s.addThought('waiting').went;
+        s.keeper.setDraft('reminder', 'never sent', 'Reminder');
+        return s;
+      }))!;
+      tester.view.physicalSize = const Size(411, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(MaterialApp(home: PhoneNotesScreen(store: s)));
+      await tester.pumpAndSettle();
+      expect(find.text('waiting'), findsOneWidget);
+      expect(find.text('never sent'), findsOneWidget);
+      expect(find.text('Send as a voice note'), findsOneWidget);
+      await tester.tap(find.descendant(of: find.byKey(ValueKey('kept-${s.waiting().single.cid}')), matching: find.text('Delete')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(s.waiting(), hasLength(1));
+      await tester.tap(find.descendant(of: find.byKey(ValueKey('kept-${s.waiting().single.cid}')), matching: find.text('Delete')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+      await tester.pumpAndSettle();
+      expect(s.waiting(), isEmpty);
+      expect(find.text('Nothing waiting: your Mac has everything you sent.'), findsOneWidget);
+    });
+  });
+}
+
+class _Real extends HttpOverrides {}

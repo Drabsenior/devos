@@ -21,7 +21,7 @@ import { onRateLimitEvent, addTaskTokens } from './usage.ts';
 import { repoDir, isReal, projectFolders, workingProjects, SECRET, PROTECTED, bypassOn, envOn } from './folders.ts';
 import { sessionActivity, liveSessions } from './live.ts';
 import { queueAsk, dropAsk, describe } from './asks.ts';
-import { OPTIONS_RULE, DEPLOY_RULE, beforeOptions } from './options.ts';
+import { OPTIONS_RULE, DEPLOY_RULE, beforeOptions, findOptions } from './options.ts';
 import { needTools, NEED_TOOLS, NEEDS_RULES, deliverHook, openNeeds, undelivered, undeliveredCount, ownRecord } from './needs.ts';
 import { overview, recordsRule } from './knowledge.ts';
 import { projectKnowledge } from './context.ts';
@@ -588,14 +588,24 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   if (waitingFor.length) {
     void notify(`Claude is waiting for you · ${task.project}`, waitingFor.length === 1 ? waitingFor[0].title : `${waitingFor.length} things: ${waitingFor.map(n => n.title).join('; ')}`,
       { task_id: task.id }, `waiting-${task.id}`, true).catch(() => {});
-  } else if (status === 'done' && undeliveredCount(task.id)) {   // answered just as it finished: tell it, and let it finish with that
-    setTimeout(() => { try { resume(task.id, `${undelivered(task.id)}\n\nCarry on with that, then finish.`, batched); } catch {} }, 500);
   }
+  if (status === 'done' && undeliveredCount(task.id)) {   // answered just as it finished: tell it, and let it finish with that
+    setTimeout(() => { try { resume(task.id, `${undelivered(task.id)}\n\nCarry on with that, then finish.`, batched); } catch {} }, 500);
+  } else if (status === 'done' || waitingFor.length) void addButtons(task.id, outcome.result, waitingFor.map(n => n.title)).catch(() => {});
   refreshBusy();
   if (!task.folder && ['done', 'failed', 'interrupted', 'waiting_you'].includes(status)) {   // never commits in the developer's own checkout
     try { if (snapshot(getTask(task.id)!)) emit(task.id, 'snapshot', { branch: task.branch }); }
     catch (e) { emit(task.id, 'error', { message: `couldn't commit the task's changes: ${(e as Error).message.slice(0, 300)}` }); }
   }
+}
+
+/** The build's last words ask a choice and it offered no buttons: DevOS adds them (ADR 0040), unless the build has gone on or
+ *  was merged meanwhile. The phone shows the buttons offered since the build last started (choices.dart, buildOptions). */
+async function addButtons(taskId: string, text: string, apart: string[] = []) {
+  const latest = () => db.prepare("select id, kind from events where task_id = ? and kind in ('options', 'resumed') order by id desc limit 1").get(taskId) as { id: number; kind: string } | undefined;
+  const before = latest(); if (before?.kind === 'options') return;
+  const options = await findOptions(text, apart);
+  if (options.length && latest()?.id === before?.id && ['done', 'waiting_you'].includes(getTask(taskId)?.status ?? '')) emit(taskId, 'options', { options });
 }
 
 /** A failed run is "paused: offline" when it looks like the network, not the task (ADR 0009). */

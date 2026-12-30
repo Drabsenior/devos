@@ -1,5 +1,5 @@
 // The end-of-day summary (asked 2026-12-26: "a summary of what I did on the day … the things I implemented, what I started
-// but did not finish, anything else … my mind gets overloaded, I can't remember which tasks I did", ADR 0038). At 9 pm
+// but did not finish, anything else … my mind gets overloaded, I can't remember which tasks I did", ADR 0043). At 9 pm
 // Claude starts a chat, as in the morning (threads.ts), and pushes it. Their answers: only what DevOS has recorded, only
 // that day's work, corrected by talking in the chat.
 //
@@ -110,6 +110,7 @@ export function dayItems(since: string, until: string): Item[] {
       else if (b) add((r.state === 'built' && getCheck(r.id)?.outcome !== 'step') || r.state === 'done' ? 'finished' : r.state === 'dropped' ? 'other' : b.section, b.says, b.detail, b.sure || r.state !== 'in_progress');
       else if (i.status === 'built' && became(key, 'built')) add('finished', 'They marked it built; not marked deployed');
       else if (i.status === 'dropped' && became(key, 'dropped')) add('other', `They dropped this ${what}`);
+      else if (within(i.created_at) && i.merged_from) add('other', `They merged ${i.merged_from.length} of their notes into this one: nothing started`);
       else if (within(i.created_at)) add('other', `A new ${what}${talked.has(i.chat_id ?? '') ? ', talked through with Claude' : ''}: written down, nothing started`);
       else if (talked.has(i.chat_id ?? '')) add('other', `Talked through with Claude. ${r.says}`);
     }

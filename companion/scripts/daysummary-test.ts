@@ -1,4 +1,4 @@
-// The end-of-day summary (daysummary.ts, ADR 0038): what a day held and where each thing goes, what the model may and may
+// The end-of-day summary (daysummary.ts, ADR 0043): what a day held and where each thing goes, what the model may and may
 // not say, when it is written, and corrections. A throwaway database; nothing of the developer's.
 // Without --claude: no Claude at all. With --claude: one Haiku reading, one Sonnet summary and one reply in its chat (the Claude chosen for chats).
 // Usage: npx tsx scripts/daysummary-test.ts <scratch dir> [--claude]
@@ -70,6 +70,8 @@ act('crm:found', { status: 'done', done_at: D, crm_open: 1 }); saveCheck('activi
 task('b-step', 'done', D, ['session', 'result', 'snapshot'], { worktree: '/gone/8' });
 const stepped = note('Store upload', [['idea', Y], ['building', D]]); db.prepare("update ideas set task_id = 'b-step' where id = ?").run(stepped);
 saveCheck(`note:${stepped}`, { outcome: 'step', step: 'Upload it to the store', checked_at: D });
+const merged = note('Checkout overhaul', [['idea', D]]), part = note('Faster checkout', [['idea', Y]]);
+db.prepare('update ideas set merged_into = ? where id = ?').run(merged, part);
 task('b-moved', 'interrupted', D, ['session'], { worktree: '/gone/9', moved_to: 'other-shop' });
 
 const items = dayItems(T(0), T(21)), where = (id: string) => items.find(i => i.id === id)?.section ?? '-';
@@ -78,6 +80,7 @@ check('finished: merged, a thread done, a note deployed, a reminder ticked, a no
 check("started, not finished: a build not merged is never finished", ...is({ 'build:b-review': 'started', 'build:b-failed': 'started', 'build:b-own': 'started', 'thread:t-open': 'started', 'thread:t-late': 'started', [`note:${building}`]: 'started' }));
 check('anything else: new notes, what only came up, what the client closed, conversations', ...is({ [`note:${written}`]: 'other', 'thread:t-asked': 'other', 'thread:t-again': 'other', 'activity:crm:theirs': 'other', 'chat:c-loose': 'other' }));
 check("only that day's: nothing from yesterday, and nothing only listed, reminded or pulled in today", ...is({ 'build:b-old': '-', 'thread:t-yesterday': '-', [`note:${before}`]: '-', [`note:${untouched}`]: '-', 'activity:crm:new': '-', 'chat:c-brief': '-' }));
+check('a note merged from others says so, and its parts are not listed', where(`note:${part}`) === '-' && /merged 1 of their notes/.test(items.find(i => i.id === `note:${merged}`)?.says ?? ''));
 check("a note's build isn't listed twice", where('build:b-note') === '-' && new Set(items.map(i => i.id)).size === items.length);
 check('work in their own checkout is marked unclear', items.filter(i => !i.sure).map(i => i.id).join() === 'build:b-own');
 setThread('t-yesterday', 'done');

@@ -1,4 +1,4 @@
-# ADR 0020: Limits that keep the Mac up, and tasks that wait for room
+# ADR 0040: Limits that keep the Mac up, and tasks that wait for room
 
 ## Status
 Proposed (2026-12-24).

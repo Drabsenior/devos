@@ -1,4 +1,4 @@
-// The Mac's limits (ADR 0020), no Claude calls, about 30 s: what counts as full, tasks waiting in line for room (new, in
+// The Mac's limits (ADR 0040), no Claude calls, about 30 s: what counts as full, tasks waiting in line for room (new, in
 // your folder, follow-ups), the memory guard on made-up test workers with made-up readings (it only looks at this
 // test's own processes), and the Claude Code hook that limits Jest and Vitest.
 // Usage: npx tsx scripts/capacity-test.ts <scratch dir inside your home folder>
@@ -25,6 +25,7 @@ const guard = await import('../src/memguard.ts');
 const { discard } = await import('../src/review.ts');
 const { leaveCheck } = await import('../src/leave.ts');
 const { setAutoRun } = await import('../src/autorun.ts');
+const { moveTask } = await import('../src/movetask.ts');
 const { startPush, listNotices } = await import('../src/push.ts');
 
 const part = (n: string) => !process.env.ONLY || process.env.ONLY === n;
@@ -62,12 +63,19 @@ check('when one stops, the oldest waiting starts', await until(() => st(c.id) ==
 const folder = agent.startInFolder('demo', 'in my folder');
 check('a session in your folder waits too, behind the others', folder.status === 'queued');
 check('…and holds its folder: a second one there is refused', !!throws(() => agent.startInFolder('demo', 'again')));
+mkdirSync(`${scratch}/projects/other`);
+const g2 = (...x: string[]) => execFileSync('git', ['-C', `${scratch}/projects/other`, ...x], { stdio: 'pipe' });
+g2('init', '-q', '-b', 'main'); g2('-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-q', '--allow-empty', '-m', 'init');
+const moved = (await moveTask(folder.id, 'other')).task;
+check('moving a waiting folder session takes it to the new folder', moved.status === 'queued' && !!moved.folder?.endsWith('/projects/other'), moved.folder);
 check('removing it only removes it', agent.cancelWaiting(folder.id)?.status === 'discarded');
 
 // A follow-up on a finished build
 await until(() => st(a.id) !== 'running'); updateTask(a.id, { status: 'done', session_id: 'fake', next_message: 'and this' });
 const f = agent.resume(a.id, 'one more thing');
 check('a follow-up waits', f.status === 'queued' && !!f.wait_reason);
+const refused = await moveTask(a.id, 'other').then(() => '', (e: Error) => e.message);
+check('a build with a waiting message can\'t be moved', /waiting to be sent/.test(refused) && getTask(a.id)!.project === 'demo', refused);
 const notices = listNotices().length;
 const back = agent.cancelWaiting(a.id); await sleep(300);
 check('taking it back leaves the build done, with its copy', back?.status === 'done' && !!back.worktree && !back.next_message);

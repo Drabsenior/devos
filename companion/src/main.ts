@@ -18,10 +18,12 @@ import { startTerminals } from './terminal.ts';
 import { startIdeas } from './ideas.ts';
 import { reconcileMerged } from './review.ts';
 import { startAutorun } from './autorun.ts';
+import { startBatches } from './batch.ts';
 import { startPrompts } from './prompts.ts';
 import { startThreads } from './threads.ts';
 import { startPlans } from './plans.ts';
 import { startDue } from './due.ts';
+import { startChecker } from './checker.ts';
 import { startLive } from './live.ts';
 import { startPreview, stopAllDev } from './preview.ts';
 import { killRun, restoreRun } from './phonerun.ts';
@@ -30,7 +32,7 @@ markInterrupted();
 console.log(`${new Date().toISOString()} DevOS companion starting (pid ${process.pid})`);
 startPowerMonitor();
 startWatchdog();
-startMemguard();   // pauses test runs before the Mac runs out of memory (ADR 0020)
+startMemguard();   // pauses test runs before the Mac runs out of memory (ADR 0040)
 startLine();       // tasks waiting for room on the Mac
 startPush();
 startAudioCleanup();
@@ -41,12 +43,14 @@ startIdeas();   // its listener first, so a build found merged by hand also mark
 const merged = () => { try { const f = reconcileMerged(); if (f.length) console.log(`[review] merged outside DevOS: ${f.join(', ')}`); } catch (e) { console.error('[review] reconcile:', e); } };
 setTimeout(merged, 20_000).unref(); setInterval(merged, 30 * 60_000).unref();
 startAutorun();
+startBatches();   // several notes built as one batch (ADR 0023): goes on where a restart cut it off
 startPrompts();
 startThreads();   // replaces Unfinished work (sessions.ts) and its daily push
 startPlans();     // finds plans in notes and suggests merging a project's parts of one plan
 startDue();       // due and overdue across threads, notes and CRM activities; pushes the day before and the day of
 startRefs();      // what each note refers to: files, memory notes, threads (refs.ts)
 startIngest();
+startChecker();   // looks in the code whether open items are already done (ADR 0027)
 startSessions();
 startLive();
 startPreview();

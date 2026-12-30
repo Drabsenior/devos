@@ -1,4 +1,4 @@
-// Tasks waiting for room on the Mac (ADR 0020).
+// Tasks waiting for room on the Mac (ADR 0040).
 import 'package:devos_phone/screens.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,6 +11,7 @@ void main() {
     expect(statusLabel({'status': 'queued', 'auto_run': 1}), 'Waits for an automatic run');
     expect(waitsForRoom({'status': 'running', 'run_request': null}), isFalse);
     expect([followUpWaits(fresh), followUpWaits(message)], [false, true]);
+    expect([canMoveTask(fresh), canMoveTask(message)], [true, false]);   // a waiting message is taken back first
   });
 
   testWidgets('the limit: what is working and waiting, and changing it', (tester) async {

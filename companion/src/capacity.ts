@@ -1,4 +1,4 @@
-// How much this Mac can take (ADR 0020). Readings come from the kernel in one `sysctl` (about 3 ms). The one that
+// How much this Mac can take (ADR 0040). Readings come from the kernel in one `sysctl` (about 3 ms). The one that
 // matters most is the compressor's segments: macOS panicked on 2026-12-23 when they reached 100% of their limit.
 // Tasks beyond what fits wait in line (agent.ts admits them); the memory guard (memguard.ts) uses the same readings.
 import { execFileSync } from 'node:child_process';

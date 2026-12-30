@@ -7,11 +7,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import 'busy.dart';
+import 'folded.dart';
+import 'kept.dart' show Sent;
 import 'session.dart';
 import 'note_screen.dart' show replyStyle;
 import 'screens.dart' show ConnectionChip, HomeButton, ChangesScreen;
 import 'notices.dart' show ShowsTask, askingTask, askingChat;
 import 'store.dart';
+import 'checked.dart' show CheckCard, CheckLine;
+import 'windows.dart' show OwnWindowButton;
 import 'scroll_down.dart';
 
 const _built = {'yes': 'Built', 'partly': 'Partly built', 'no': 'Not built', 'unclear': 'Unclear'};
@@ -26,6 +30,15 @@ Color priorityColor(BuildContext context, Object? p) => switch (p) {
 /// What's happening with it, in a few words.
 String activityState(Json a) {
   final r = a['assessment'] as Json?;
+  final inv = a['investigate'] as String?;
+  if (inv != null && !const ['building', 'built', 'done'].contains(a['status'])) {
+    return switch (inv) {
+      'queued' => 'Queued to investigate',
+      'running' => 'Investigating…',
+      'done' => 'Investigated: your word',
+      _ => 'Investigation failed',
+    };
+  }
   return switch (a['status']) {
     'new' => 'Waiting to be assessed',
     'assessing' => 'Assessing…',
@@ -43,14 +56,23 @@ String _date(String? iso) {
   return '${m[t.month - 1]} ${t.day}';
 }
 
+/// Investigated, and nothing done about it yet: it waits for the developer's word.
+bool waitsForWord(Json a) => a['investigate'] == 'done' && !const ['building', 'built', 'done'].contains(a['status']);
+
+/// Can be investigated: open, no build on it, not investigated (or it failed), not in the queue.
+bool _canInvestigate(Json a) =>
+    !const ['building', 'built', 'done'].contains(a['status']) && (a['investigate'] == null || a['investigate'] == 'failed');
+
 bool _overdue(String? iso) {
   final t = DateTime.tryParse(iso ?? '');
   return t != null && t.isBefore(DateTime.now());
 }
 
 class ActivitiesScreen extends StatefulWidget {
-  const ActivitiesScreen({super.key, required this.store, this.project});
+  const ActivitiesScreen({super.key, required this.store, this.project, this.show = 'open'});
   final Store store;
+  /// The list it opens on: open, word (investigated, waiting for your word), done, all.
+  final String show;
   /// One project's, or every project's (null: from the side menu).
   final String? project;
 
@@ -60,7 +82,7 @@ class ActivitiesScreen extends StatefulWidget {
 
 class _ActivitiesScreenState extends State<ActivitiesScreen> {
   final Set<String> _picked = {};
-  String _show = 'open';   // open, done, all
+  late String _show = widget.show;   // open, word, done, all
   bool _busy = false;
 
   Store get store => widget.store;
@@ -80,7 +102,7 @@ class _ActivitiesScreenState extends State<ActivitiesScreen> {
       setState(_picked.clear);
       m.showSnackBar(SnackBar(
         content: Text(errors.isEmpty
-            ? '$n ${n == 1 ? 'activity' : 'activities'}: ${{'assess': 'assessing again', 'build': 'building', 'background': on ? 'in the background' : 'out of the background', 'done': 'marked done'}[action]}'
+            ? '$n ${n == 1 ? 'activity' : 'activities'}: ${{'investigate': on ? 'queued to investigate' : 'off the queue', 'assess': 'assessing again', 'build': 'building', 'background': on ? 'in the background' : 'out of the background', 'done': 'marked done'}[action]}'
             : '${errors.length} couldn\'t: ${errors.first}'),
         duration: const Duration(seconds: 5),
       ));
@@ -89,6 +111,28 @@ class _ActivitiesScreenState extends State<ActivitiesScreen> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  /// "Investigate all" (asked 2026-12-24): every open one not investigated yet, in the list's order.
+  Future<void> _investigateAll(List<Json> todo) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Investigate ${todo.length} ${todo.length == 1 ? 'activity' : 'activities'}?'),
+        content: const Text('Claude reads the code for each one, one at a time, and answers in its conversation: what\'s going on, '
+            'the cause, the fix, and any question for you. It changes nothing. You give your word on each one afterwards.\n\n'
+            'Your Mac stays light: it waits while another build or chat is running, or memory is low. With Auto, Sonnet does it.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Investigate')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    _picked
+      ..clear()
+      ..addAll(todo.map((a) => a['id'] as String));
+    await _bulk('investigate');
   }
 
   Future<void> _pull() async {
@@ -112,7 +156,20 @@ class _ActivitiesScreenState extends State<ActivitiesScreen> {
         builder: (context, _) {
           final theme = Theme.of(context);
           final all = store.activitiesOf(widget.project);
-          final list = all.where((a) => _show == 'all' || (_show == 'done') == (a['status'] == 'done')).toList();
+          final list = all
+              .where((a) => switch (_show) {
+                    'open' => a['status'] != 'done',
+                    'done' => a['status'] == 'done',
+                    'word' => waitsForWord(a),
+                    _ => true,
+                  })
+              .toList();
+          // The investigation queue: the one running, those waiting their turn (oldest first), and what holds them.
+          final running = all.where((a) => a['investigate'] == 'running').toList();
+          final queued = all.where((a) => a['investigate'] == 'queued').toList()
+            ..sort((x, y) => '${x['investigate_at']}'.compareTo('${y['investigate_at']}'));
+          final held = queued.isNotEmpty && '${queued.first['investigate_note'] ?? ''}'.startsWith('waiting for room') ? queued.first['investigate_note'] as String : null;
+          final todo = all.where(_canInvestigate).toList();
           final selecting = _picked.isNotEmpty;
           final assessing = all.where((a) => a['status'] == 'new' || a['status'] == 'assessing').length;
           final srcs = store.sources.where((s) => widget.project == null || s['project'] == widget.project).toList();
@@ -139,36 +196,112 @@ class _ActivitiesScreenState extends State<ActivitiesScreen> {
                   onRefresh: store.refreshActivities,
                   child: ListView(padding: const EdgeInsets.fromLTRB(12, 4, 12, 24), children: [
                     for (final s in srcs) _SourceLine(source: s, assessing: assessing),
+                    if (running.isNotEmpty || queued.isNotEmpty)
+                      Card(
+                        margin: const EdgeInsets.only(top: 8),
+                        color: theme.colorScheme.secondaryContainer,
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+                          child: Row(children: [
+                            running.isNotEmpty
+                                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                                : const Icon(Icons.hourglass_top, size: 18),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                Text(running.isNotEmpty ? 'Investigating: ${running.first['title']}' : 'Investigations waiting',
+                                    style: theme.textTheme.titleSmall, maxLines: 1, overflow: TextOverflow.ellipsis),
+                                Text(
+                                    [
+                                      if (queued.isNotEmpty) '${queued.length} more in line',
+                                      'one at a time',
+                                      if (held != null) held.replaceFirst('waiting for room: ', 'waiting while '),
+                                    ].join(' · '),
+                                    style: theme.textTheme.bodySmall),
+                              ]),
+                            ),
+                            if (queued.isNotEmpty)
+                              TextButton(
+                                onPressed: _busy
+                                    ? null
+                                    : () {
+                                        _picked
+                                          ..clear()
+                                          ..addAll(queued.map((a) => a['id'] as String));
+                                        _bulk('investigate', on: false);
+                                      },
+                                child: const Text('Stop the rest'),
+                              ),
+                          ]),
+                        ),
+                      ),
+                    if (!selecting && todo.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: OutlinedButton.icon(
+                            onPressed: _busy ? null : () => _investigateAll(todo),
+                            icon: const Icon(Icons.manage_search, size: 18),
+                            label: Text('Investigate all open (${todo.length})'),
+                          ),
+                        ),
+                      ),
                     Padding(
                       padding: const EdgeInsets.symmetric(vertical: 8),
-                      child: SegmentedButton<String>(
-                        segments: [
-                          ButtonSegment(value: 'open', label: Text('Open ${all.where((a) => a['status'] != 'done').length}')),
-                          ButtonSegment(value: 'done', label: Text('Done ${all.where((a) => a['status'] == 'done').length}')),
-                          const ButtonSegment(value: 'all', label: Text('All')),
-                        ],
-                        selected: {_show},
-                        onSelectionChanged: (v) => setState(() => _show = v.first),
-                      ),
+                      // Chips, not a segmented bar: they wrap in the desktop's narrow list column ("Investigated" broke in two).
+                      child: Wrap(spacing: 6, runSpacing: 6, children: [
+                        for (final (value, label) in [
+                          ('open', 'Open ${all.where((a) => a['status'] != 'done').length}'),
+                          ('word', 'Investigated ${all.where(waitsForWord).length}'),
+                          ('done', 'Done ${all.where((a) => a['status'] == 'done').length}'),
+                          ('all', 'All'),
+                        ])
+                          ChoiceChip(
+                            label: Text(label),
+                            selected: _show == value,
+                            showCheckmark: false,
+                            onSelected: (_) => setState(() => _show = value),
+                          ),
+                      ]),
                     ),
                     if (list.isEmpty)
-                      Padding(padding: const EdgeInsets.all(24), child: Text(all.isEmpty ? 'No activities yet.' : 'Nothing here.', textAlign: TextAlign.center)),
+                      Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Text(
+                              all.isEmpty
+                                  ? 'No activities yet.'
+                                  : _show == 'word'
+                                  ? 'None waiting for your word. Select some and tap Investigate, or investigate all open ones.'
+                                  : 'Nothing here.',
+                              textAlign: TextAlign.center)),
                     if (!selecting && list.isNotEmpty)
                       Padding(
                         padding: const EdgeInsets.only(left: 4, bottom: 6),
-                        child: Text('Long-press to select several.', style: theme.textTheme.bodySmall),
+                        child: Text(Theme.of(context).platform == TargetPlatform.macOS ? 'Right-click to select several.' : 'Long-press to select several.',
+                            style: theme.textTheme.bodySmall),
                       ),
-                    for (final a in list)
-                      _ActivityTile(
-                        store: store,
-                        a: a,
-                        showProject: widget.project == null,
-                        picked: _picked.contains(a['id']),
-                        onTap: selecting
-                            ? () => setState(() => _picked.contains(a['id']) ? _picked.remove(a['id']) : _picked.add(a['id'] as String))
-                            : () => Navigator.push(context, MaterialPageRoute(builder: (_) => ActivityScreen(store: store, id: a['id'] as String))),
-                        onLongPress: () => setState(() => _picked.add(a['id'] as String)),
-                      ),
+                    // The first few; the rest behind Show more. All of them while selecting, so "Select all" hides nothing.
+                    FoldedSection(
+                      key: ValueKey('activities-$_show'),
+                      total: list.length,
+                      limit: FoldedSection.firstDue,
+                      all: selecting,
+                      builder: (open) => [
+                        for (final a in open ? list : list.take(FoldedSection.firstDue))
+                          _ActivityTile(
+                            key: ValueKey(a['id']),
+                            store: store,
+                            a: a,
+                            showProject: widget.project == null,
+                            picked: _picked.contains(a['id']),
+                            onTap: selecting
+                                ? () => setState(() => _picked.contains(a['id']) ? _picked.remove(a['id']) : _picked.add(a['id'] as String))
+                                : () => Navigator.push(context, MaterialPageRoute(builder: (_) => ActivityScreen(store: store, id: a['id'] as String))),
+                            onLongPress: () => setState(() => _picked.add(a['id'] as String)),
+                          ),
+                      ],
+                    ),
                   ]),
                 ),
               ),
@@ -178,9 +311,9 @@ class _ActivitiesScreenState extends State<ActivitiesScreen> {
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
                     child: Wrap(spacing: 8, runSpacing: 8, alignment: WrapAlignment.center, children: [
-                      BusyButton(onPressed: _busy ? null : () => _bulk('build'), icon: Icons.play_arrow, label: const Text('Build')),
-                      BusyButton.tonal(onPressed: _busy ? null : () => _bulk('background'), icon: Icons.nights_stay_outlined, label: const Text('Background')),
-                      BusyButton.outlined(onPressed: _busy ? null : () => _bulk('assess'), icon: Icons.manage_search, label: const Text('Assess again')),
+                      BusyButton(onPressed: _busy ? null : () => _bulk('investigate'), icon: Icons.manage_search, label: const Text('Investigate')),
+                      BusyButton.tonal(onPressed: _busy ? null : () => _bulk('build'), icon: Icons.play_arrow, label: const Text('Build')),
+                      BusyButton.outlined(onPressed: _busy ? null : () => _bulk('background'), icon: Icons.nights_stay_outlined, label: const Text('Background')),
                       BusyButton.outlined(onPressed: _busy ? null : () => _bulk('done'), icon: Icons.check, label: const Text('Mark done')),
                     ]),
                   ),
@@ -230,7 +363,7 @@ class _SourceLine extends StatelessWidget {
 }
 
 class _ActivityTile extends StatelessWidget {
-  const _ActivityTile({required this.store, required this.a, required this.picked, required this.onTap, required this.onLongPress, this.showProject = false});
+  const _ActivityTile({super.key, required this.store, required this.a, required this.picked, required this.onTap, required this.onLongPress, this.showProject = false});
   final Store store;
   final Json a;
   final bool showProject;
@@ -243,12 +376,15 @@ class _ActivityTile extends StatelessWidget {
     final r = a['assessment'] as Json?;
     final due = a['deadline'] as String?;
     final overdue = a['status'] != 'done' && _overdue(due);
+    // What the investigation found (its first line), or why it failed.
+    final finding = const ['done', 'failed'].contains(a['investigate']) ? a['investigate_note'] as String? : null;
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
       color: picked ? theme.colorScheme.secondaryContainer : null,
       child: InkWell(
         onTap: onTap,
         onLongPress: onLongPress,
+        onSecondaryTap: onLongPress,   // right-click selects too, on the Mac
         child: Padding(
           padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
           child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -262,14 +398,17 @@ class _ActivityTile extends StatelessWidget {
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text(a['title'] as String, style: theme.textTheme.titleSmall, maxLines: 2, overflow: TextOverflow.ellipsis),
-                if (r?['summary'] != null)
+                if (finding != null || r?['summary'] != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 2),
-                    child: Text(r!['summary'] as String, style: theme.textTheme.bodySmall, maxLines: 2, overflow: TextOverflow.ellipsis),
+                    child: Text(finding ?? r!['summary'] as String,
+                        style: theme.textTheme.bodySmall?.copyWith(color: a['investigate'] == 'failed' ? theme.colorScheme.error : null),
+                        maxLines: 2, overflow: TextOverflow.ellipsis),
                   ),
+                CheckLine(a),
                 const SizedBox(height: 4),
                 Wrap(spacing: 6, runSpacing: 2, crossAxisAlignment: WrapCrossAlignment.center, children: [
-                  if (a['status'] == 'assessing' || (a['status'] == 'building' && a['task_status'] == 'running'))
+                  if (a['status'] == 'assessing' || a['investigate'] == 'running' || (a['status'] == 'building' && a['task_status'] == 'running'))
                     const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2)),
                   Text(activityState(a), style: theme.textTheme.labelMedium?.copyWith(color: theme.colorScheme.primary)),
                   if (due != null)
@@ -343,9 +482,10 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
         if (_scroll.hasClients) _scroll.animateTo(_scroll.position.maxScrollExtent, duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
       });
 
-  Future<void> _ask(String text) async {
-    await store.activitySay(widget.id, text);
+  Sent _ask(String text, {String? audio}) {
+    final s = store.activitySay(widget.id, text, audio: audio);
     _toBottom();
+    return s;
   }
 
   Future<void> _build(String text) async {
@@ -364,6 +504,16 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
       m.showSnackBar(SnackBar(content: Text('$e'.replaceFirst('Exception: ', ''))));
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _investigate() async {
+    final m = ScaffoldMessenger.of(context);
+    try {
+      final errors = await store.activitiesBulk([widget.id], 'investigate');
+      m.showSnackBar(SnackBar(content: Text(errors.isEmpty ? 'Queued: Claude reads the code and answers here.' : errors.first)));
+    } catch (e) {
+      m.showSnackBar(SnackBar(content: Text('$e'.replaceFirst('Exception: ', ''))));
     }
   }
 
@@ -416,6 +566,7 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
               title: Text(a['title'] as String, maxLines: 1, overflow: TextOverflow.ellipsis),
               actions: [
                 const HomeButton(),
+                OwnWindowButton('activity:${widget.id}'),
                 IconButton(
                   tooltip: 'Build settings',
                   icon: const Icon(Icons.tune),
@@ -441,9 +592,12 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
                     'undone' => _do('done', {'on': false}),
                     'crm' => _crmDone(a),
                     'assess' => _do('assess'),
+                    'investigate' => _investigate(),
                     _ => null,
                   },
                   itemBuilder: (_) => [
+                    if (a['investigate'] != 'queued' && a['investigate'] != 'running')
+                      const PopupMenuItem(value: 'investigate', child: Text('Investigate (reads the code, answers here)')),
                     if (a['status'] != 'done') const PopupMenuItem(value: 'done', child: Text('Mark done')) else const PopupMenuItem(value: 'undone', child: Text('Not done')),
                     if (a['crm_open'] == 1) PopupMenuItem(value: 'crm', child: Text('Mark done in ${a['source_name'] ?? 'the CRM'}')),
                     if (a['status'] != 'assessing' && a['status'] != 'new') const PopupMenuItem(value: 'assess', child: Text('Assess again (with the conversation)')),
@@ -465,6 +619,7 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
                     ),
                     Text(activityState(a), style: theme.textTheme.labelLarge?.copyWith(color: theme.colorScheme.primary)),
                   ]),
+                  if (ts != 'done') CheckCard(store: store, kind: 'activity', item: a),
                   if (ts == 'done' || ts == 'merged')
                     Card(
                       margin: const EdgeInsets.only(top: 8),
@@ -490,7 +645,8 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
                     child: ExpansionTile(
                       key: PageStorageKey('details-${widget.id}'),
                       tilePadding: EdgeInsets.zero,
-                      initiallyExpanded: !talked,
+                      // Folded once there's a conversation, even before it loads (it opened over an investigation's answer).
+                      initiallyExpanded: !talked && a['chat_id'] == null && a['investigate'] == null,
                       title: Text(r?['summary'] as String? ?? 'What was asked', style: theme.textTheme.titleSmall),
                       subtitle: Text(
                         [a['type'], if (a['assigned_by'] != null) 'from ${a['assigned_by']}', if (r != null) (const {'yes': 'built', 'partly': 'partly built', 'no': 'not built'}[r['built']] ?? r['built'])]
@@ -521,10 +677,10 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
                   if (!talked)
                     Padding(
                       padding: const EdgeInsets.only(top: 8),
-                      child: Text('Ask about it or push back, then switch the box to Build when you want it done. You decide the scope.',
+                      child: Text('Ask about it, or tell Claude to build it: you decide the scope. ⋮ → Investigate: Claude reads the code and tells you what\'s going on.',
                           style: theme.textTheme.bodySmall),
                     ),
-                  ...sessionTimeline(context, store, chatId: cid, taskId: taskId, onSay: _ask),
+                  ...sessionTimeline(context, store, chatId: cid, taskId: taskId, onSay: (t) async => _ask(t)),
                 ]),
               ),
               SessionComposer(
@@ -532,7 +688,9 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
                 writing: writing,
                 held: store.pendingChat(cid).isNotEmpty,
                 buildWorking: working,
+                to: 'activity:${widget.id}',
                 onAsk: _ask,
+                onVoice: (path) => _ask('', audio: path),
                 onBuild: _build,
               ),
             ]),

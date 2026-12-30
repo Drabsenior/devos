@@ -1,15 +1,19 @@
 // Buttons instead of typing (2026-12-23, ADR 0019): a held push or deploy shows its whole command and its own button, in
-// a chat and on a build; the question a reply or a build ends with has its answers as buttons.
+// a chat and on a build; the question a reply or a build ends with has its answers as buttons. Picking them only selects;
+// Send sends (ADR 0020). A reply being written has a Stop button.
 import 'dart:convert';
 
 import 'package:devos_phone/busy.dart';
 import 'package:devos_phone/choices.dart';
+import 'package:devos_phone/kept.dart';
 import 'package:devos_phone/note_screen.dart';
 import 'package:devos_phone/screens.dart';
 import 'package:devos_phone/session.dart';
 import 'package:devos_phone/store.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _command = "ssh prod 'cd /var/www/widget && git checkout -- dist && git pull --ff-only origin main && npm run build && chown -R www-data:www-data dist' && curl -sI https://chat.example.com/embed.js | head -1 && echo deployed-and-checked";
@@ -21,9 +25,22 @@ class _Store extends Store {
   @override
   Future<void> answer(String approvalId, String decision, {Map<String, String>? answers}) async => sent.add('$approvalId $decision');
   @override
-  Future<void> noteSay(String ideaId, String text, {bool code = false}) async => fails != null ? throw fails! : sent.add('chat: $text');
+  Sent noteSay(String ideaId, String text, {bool code = false}) => _say('chat', text);
   @override
-  Future<void> resume(String taskId, [String message = 'continue']) async => sent.add('build: $message');
+  Sent taskSay(String taskId, String message) => _say('build', message);
+  Sent _say(String to, String text) {
+    if (fails != null) throw fails!;   // it couldn't be saved on the phone
+    sent.add('$to: $text');
+    return Sent(Kept(cid: newCid(), at: DateTime.now(), to: to, where: to, path: '/', text: text), Future.value(const Went(reply: {})));
+  }
+}
+
+FilledButton _send(WidgetTester tester) => tester.widget<FilledButton>(find.ancestor(of: find.text('Send'), matching: find.bySubtype<FilledButton>()));
+bool _picked(WidgetTester tester, String label) => tester.widget<FilterChip>(find.widgetWithText(FilterChip, label)).selected;
+
+Future<void> _tap(WidgetTester tester, String label) async {
+  await tester.tap(find.text(label), warnIfMissed: false);
+  await tester.pump();
 }
 
 Json _ask({String? chat, String task = '', String action = 'Deploy', String command = _command}) => {
@@ -54,7 +71,7 @@ Future<void> _open(WidgetTester tester, Widget page, {double width = 411}) async
 }
 
 Widget _timeline(Store s) => Builder(
-    builder: (context) => ListView(children: sessionTimeline(context, s, chatId: 'c1', taskId: s.tasks.keys.firstOrNull, onSay: (t) => s.noteSay('n1', t))));
+    builder: (context) => ListView(children: sessionTimeline(context, s, chatId: 'c1', taskId: s.tasks.keys.firstOrNull, onSay: (t) async => s.noteSay('n1', t))));
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
@@ -98,25 +115,89 @@ void main() {
     expect(s.sent, ['a1 allow']);
   });
 
-  testWidgets("a reply's answers are buttons: a tap sends the full answer, once", (tester) async {
+  testWidgets("a reply's answers: a tap only selects, Send is off until something is picked", (tester) async {
     final s = _chat(options: [{'label': 'Dental site', 'send': 'Start with the dental site'}, {'label': 'Not now', 'send': 'Not now'}]);
     await _open(tester, _timeline(s));
-    await tester.tap(find.text('Dental site'));
-    await tester.pump();
-    await tester.tap(find.text('Not now'), warnIfMissed: false);
-    await tester.pump();
-    expect(s.sent, ['chat: Start with the dental site']);
+    expect(_send(tester).onPressed, isNull);
+    await _tap(tester, 'Dental site');
+    expect(_picked(tester, 'Dental site'), isTrue);
+    expect(_picked(tester, 'Not now'), isFalse);
+    expect(_send(tester).onPressed, isNotNull);
+    expect(s.sent, isEmpty);
+    await _tap(tester, 'Dental site');   // changed their mind
+    expect(_picked(tester, 'Dental site'), isFalse);
+    expect(_send(tester).onPressed, isNull);
+    await _tap(tester, 'Send');
+    expect(s.sent, isEmpty);
   });
 
-  testWidgets('if the Mac is not reached, the buttons can be tapped again', (tester) async {
+  testWidgets('several can be picked and one unpicked; Send sends them in the order shown, once, then all is locked', (tester) async {
+    final s = _chat(options: [{'label': 'One', 'send': 'Do one'}, {'label': 'Two', 'send': 'Do two'}, {'label': 'Three'}]);
+    await _open(tester, _timeline(s));
+    for (final label in ['Three', 'Two', 'One', 'Two']) {
+      await _tap(tester, label);
+    }
+    await _tap(tester, 'Send');
+    expect(s.sent, ['chat: Do one\nThree']);
+    await _tap(tester, 'Two');
+    await _tap(tester, 'Send');
+    expect(s.sent, hasLength(1));
+    expect(_send(tester).onPressed, isNull);
+    expect(tester.widget<FilterChip>(find.widgetWithText(FilterChip, 'Two')).onSelected, isNull);
+    expect(_picked(tester, 'One'), isTrue);
+  });
+
+  testWidgets('a single choice still needs Send', (tester) async {
+    final s = _chat(options: [{'label': 'Go on', 'send': 'Go on'}]);
+    await _open(tester, _timeline(s));
+    await _tap(tester, 'Go on');
+    expect(s.sent, isEmpty);
+    await _tap(tester, 'Send');
+    expect(s.sent, ['chat: Go on']);
+  });
+
+  testWidgets('if the Mac is not reached, what was picked stays and Send can be tapped again', (tester) async {
     final s = _chat(options: [{'label': 'Yes', 'send': 'Yes, do it'}, {'label': 'No', 'send': 'No'}])..fails = Exception('offline');
     await _open(tester, _timeline(s));
-    await tester.tap(find.text('Yes'));
-    await tester.pump();
+    await _tap(tester, 'Yes');
+    await _tap(tester, 'Send');
+    expect(_picked(tester, 'Yes'), isTrue);
     s.fails = null;
-    await tester.tap(find.text('Yes'));
-    await tester.pump();
+    await _tap(tester, 'Send');
     expect(s.sent, ['chat: Yes, do it']);
+  });
+
+  testWidgets('a reply being written has a Stop; it goes when the reply ends', (tester) async {
+    final s = _chat(status: 'writing');
+    for (final m in s.chatMessages['c1']!) {
+      m['chat_id'] = 'c1';
+    }
+    final posts = <String>[];
+    var reachable = false;
+    s.pairing = Pairing('mac', 1, 'token');
+    final mac = MockClient((r) async {
+      if (!reachable) throw http.ClientException('offline');
+      posts.add('${r.url.path} ${r.body}');
+      return http.Response(jsonEncode({'state': 'stopped', 'chat': s.chats['c1'],
+        'message': {...s.chatMessages['c1']!.last, 'status': 'done', 'text': 'Start with\n\n> Stopped.'}}), 200);
+    });
+    await http.runWithClient(() async {
+      await _open(tester, ListenableBuilder(listenable: s, builder: (_, _) => _timeline(s)));
+      expect(find.widgetWithText(BusyButton, 'Stop'), findsOneWidget);
+      await _tap(tester, 'Stop');
+      expect(find.textContaining('Stop is waiting for your Mac'), findsOneWidget);   // kept until the Mac has it
+      expect(s.stopState, {'c1/m2': 'pending'});
+      reachable = true;
+      await s.stop('c1/m2');   // what a reconnect does
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(posts, ['/api/chats/c1/stop {"message_id":"m2"}']);
+      expect(s.stopState, isEmpty);
+      expect(s.chatMessages['c1']!.last['status'], 'done');
+      expect(find.text('Stop'), findsNothing);
+      expect(find.textContaining('Stopped.'), findsOneWidget);
+    }, () => mac);
   });
 
   testWidgets('the buttons go once something newer is said', (tester) async {
@@ -135,9 +216,15 @@ void main() {
     await _open(tester, TaskScreen(store: s, taskId: 't1'));
     expect(tester.takeException(), isNull);
     expect(find.text('options'), findsNothing, reason: 'the event itself is not a line in the log');
-    await tester.tap(find.text('Add it'));
+    await _tap(tester, 'Add it');
+    s.log['t1']!.add({'id': 9, 'task_id': 't1', 'kind': 'stuck_cleared', 'at': '2026-12-23T19:01:06Z', 'data': <String, dynamic>{}});
+    s.notifyListeners();
     await tester.pump();
+    expect(_picked(tester, 'Add it'), isTrue, reason: 'another line in the log keeps what was picked');
+    expect(s.sent, isEmpty);
+    await _tap(tester, 'Send');
     expect(s.sent, ['build: Add .env to the .gitignore']);
+    s.log['t1']!.removeLast();
     s.tasks['t1']!['status'] = 'merged';
     expect(buildOptions(s, 't1'), isEmpty);
     s.tasks['t1']!['status'] = 'done';

@@ -1,4 +1,4 @@
-// The memory guard (ADR 0020): keeps this Mac from running out of memory, whoever started the work: a terminal, Cursor,
+// The memory guard (ADR 0040): keeps this Mac from running out of memory, whoever started the work: a terminal, Cursor,
 // a Claude Code session or DevOS. On 2026-12-23 three `jest --shard` runs started 27 workers (28 GB on a 16 GB Mac),
 // and macOS froze and restarted.
 // It touches only test workers (Jest, Vitest, flutter test), which can be frozen and continued without harm:

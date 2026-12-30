@@ -1,4 +1,4 @@
-// Notes merged by hand (ADR 0024): picking them on the Notes page (the picking button, or a long press), one Merge, the
+// Notes merged by hand (ADR 0038): picking them on the Notes page (the picking button, or a long press), one Merge, the
 // merged note saying which projects it is one task for, and a build and its review naming them.
 import 'package:devos_phone/ideas_screen.dart';
 import 'package:devos_phone/note_screen.dart';

@@ -500,7 +500,7 @@ Future<String?> moveTask(BuildContext context, Store store, Json t) async {
   var inFolder = t['folder'] != null;   // where it worked before, unless changed here
   if (t['status'] != 'queued') {
     final worked = (store.log[id] ?? const []).any((e) => e['kind'] == 'tool');
-    final where = await _askMove(context, to: to, from: from, inFolder: inFolder, worked: worked);
+    final where = await _askMove(context, to: to, from: from, inFolder: inFolder, worked: worked, several: t['also'] != null);
     if (where == null) return null;
     inFolder = where;
   }
@@ -517,7 +517,7 @@ Future<String?> moveTask(BuildContext context, Store store, Json t) async {
 }
 
 /// Where it starts in the new project. True: your folder; false: its own copy; null: cancelled.
-Future<bool?> _askMove(BuildContext context, {required String to, required String from, required bool inFolder, required bool worked}) {
+Future<bool?> _askMove(BuildContext context, {required String to, required String from, required bool inFolder, required bool worked, bool several = false}) {
   final before = lastInFolder;
   lastInFolder = inFolder;   // the choice shown; your usual one comes back after
   return showDialog<bool>(
@@ -529,8 +529,8 @@ Future<bool?> _askMove(BuildContext context, {required String to, required Strin
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text('It starts again there from the beginning, with the same request.'
                 '${worked && inFolder ? ' Anything it already changed in your ${projectLabel(from)} folder stays as it is.' : ''}'),
-            const SizedBox(height: 16),
-            WhereChoice(onChanged: () => set(() {})),
+            // Across several projects it always works in its own copy of each.
+            if (!several) ...[const SizedBox(height: 16), WhereChoice(onChanged: () => set(() {}))],
           ]),
         ),
         actions: [
@@ -624,13 +624,6 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
         return Scaffold(
           appBar: AppBar(
             bottom: answering ? null : chatBuildBar(context, store, onBuild: true, taskId: taskId),
-<<<<<<< HEAD
-            title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(t == null || t['project'] == null ? 'Task' : taskProjects(t)),
-              Text(t == null ? '' : statusLabel(t), style: Theme.of(context).textTheme.bodySmall),
-            ]),
-=======
->>>>>>> main
             actions: [
               OwnWindowButton('task:$taskId'),
               if (t != null && t['worktree'] != null && !const ['merged', 'discarded', 'queued'].contains(t['status']))
@@ -654,9 +647,9 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 if (t != null && (canMoveTask(t) || const {'running', 'waiting_approval'}.contains(t['status'])))
-                  ProjectButton(label: t['project'] as String, style: Theme.of(context).textTheme.titleLarge, onTap: () => _move(t))
+                  ProjectButton(label: taskProjects(t), style: Theme.of(context).textTheme.titleLarge, onTap: () => _move(t))
                 else
-                  Text(t?['project'] as String? ?? 'Task', maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.titleLarge),
+                  Text(t?['project'] == null ? 'Task' : taskProjects(t!), maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.titleLarge),
                 if (t != null) Text(statusLabel(t), style: Theme.of(context).textTheme.bodySmall),
               ]),
             ),

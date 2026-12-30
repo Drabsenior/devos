@@ -11,7 +11,7 @@ import { emit, subscribe } from './events.ts';
 import { listProjects, startTask } from './agent.ts';
 import { setAutoRun } from './autorun.ts';
 import { notify } from './push.ts';
-import { linkedFolder, repoDir } from './folders.ts';
+import { linkedFolder, repoDir, whyNoTasks } from './folders.ts';
 import { SURE, basedOnText, createProject } from './newproject.ts';
 import { keyOf, settle, standing } from './checks.ts';
 
@@ -132,12 +132,8 @@ export function view(i: Idea) {
   const replies = i.chat_id ? (db.prepare("select count(*) n from chat_messages where chat_id = ? and role = 'claude'").get(i.chat_id) as { n: number } | undefined)?.n ?? 0 : 0;
   const from = db.prepare('select id, project, title, text, created_at from ideas where merged_into = ? order by created_at').all(i.id) as { id: string; project: string; title: string; text: string; created_at: string }[];
   let refs: Ref[] | null = null; try { refs = i.refs ? JSON.parse(i.refs) : null; } catch {}
-<<<<<<< HEAD
-  return { ...i, refs, build: buildState(i), start_hint: startHint(i), has_code: hasCode(i.project), can_read: hasCode(i.project) || !!linkedFolder(i.project), replies, merged_from: from.length ? from : null, also_projects: from.length ? alsoProjects(i) : [],
-=======
   const check = standing('note', i);   // what DevOS found out itself: already done, waiting for review, what's left (checks.ts)
-  return { ...i, refs, check, build: buildState(i), start_hint: startHint(i), has_code: hasCode(i.project), can_read: hasCode(i.project) || !!linkedFolder(i.project), replies, merged_from: from.length ? from : null,
->>>>>>> main
+  return { ...i, refs, check, build: buildState(i), start_hint: startHint(i), has_code: hasCode(i.project), can_read: hasCode(i.project) || !!linkedFolder(i.project), replies, merged_from: from.length ? from : null, also_projects: from.length ? alsoProjects(i) : [],
     due_sure: !!i.due_at && (i.due_by === 'you' || i.due_ok === 'yes'),
     due: OPEN.includes(i.status) && check?.state !== 'review' && !!i.reminded_at && (!i.touched_at || i.touched_at <= i.reminded_at) };
 }
@@ -340,7 +336,7 @@ export function ideaToTask(id: string, queue = false, auto = false, when: 'lefto
   const i = getRow(id); if (!i) throw new Error('no such note');
   if (!hasCode(i.project)) throw new Error(`${i.project} is notes only: DevOS has no code for it on this Mac`);
   const also = alsoProjects(i), closed = also.filter(p => !hasCode(p));
-  if (closed.length) throw new Error(`Tasks can't work in ${closed.join(', ')} yet: turn on "Tasks can work here" on its page.`);
+  if (closed.length) throw new Error(closed.map(whyNoTasks).join(' '));
   let t = startTask(i.project, notePrompt(id) + (extra.trim() ? `\n\nThe developer's instruction for this build: ${extra.trim()}` : ''), queue || auto, also);
   if (auto) t = setAutoRun(t.id, true, when);
   return { idea: save(id, { status: 'building', task_id: t.id }), task: t };

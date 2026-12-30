@@ -1,4 +1,4 @@
-# ADR 0024: Notes merged by hand, built as one task, across projects too
+# ADR 0038: Notes merged by hand, built as one task, across projects too
 
 ## Status
 Proposed (2026-12-26). Builds on ADR 0005 (a worktree and branch per task).

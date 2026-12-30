@@ -4,7 +4,7 @@
 // developer picks which of its notes go in, or keeps them separate (not suggested again). The merged plan is a new note
 // written from them (Sonnet); the notes it came from are hidden, not deleted, and "Unmerge" brings them back as they were.
 // Notes DevOS didn't suggest are merged by hand (asked 2026-12-26: "a couple of nodes with a similar fix … and the system did
-// not merge them automatically"): the developer picks them, from any projects, and they are built as one task (ADR 0024).
+// not merge them automatically"): the developer picks them, from any projects, and they are built as one task (ADR 0038).
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { randomBytes, createHash } from 'node:crypto';
 import { CLAUDE_BIN, PROJECTS_DIR, agentEnv } from './config.ts';
@@ -210,7 +210,7 @@ export async function mergeNotes(pick: unknown) {
     if (!n) throw new Error('one of these notes was deleted');
     if (n.kind === REMINDER) throw new Error(`"${clip(n.title, 60)}" is a reminder, not work on a project.`);
     if (n.merged_into) throw new Error(`"${clip(n.title, 60)}" was merged already: pull to refresh.`);
-    if (n.status !== 'idea') throw new Error(`"${clip(n.title, 60)}" can't be merged: ${n.status === 'building' ? 'it already has a build' : n.status === 'dropped' ? 'it was dropped' : 'it is built already'}.`);
+    if (n.status !== 'idea') throw new Error(`"${clip(n.title, 60)}" can't be merged: ${n.status === 'building' ? 'it already has a build' : n.status === 'dropped' ? 'it was dropped' : n.status === 'done' ? 'it is done already' : 'it is built already'}.`);
     return n;
   });
   // A merged note picked again brings the projects of its own notes with it, so it counts towards them.

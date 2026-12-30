@@ -1,4 +1,4 @@
-// Notes merged by hand, and the one build that then works in several projects (ADR 0024), on their own data and made-up
+// Notes merged by hand, and the one build that then works in several projects (ADR 0038), on their own data and made-up
 // repositories. No Claude calls: a small stand-in speaks Claude Code's protocol, writes the merged plan and changes a
 // file in every folder the build is given. Checked: merging picked notes over the API (and what can't be merged),
 // unmerging, moving, the build's copies and instructions, one review of all of them, a merge that takes all or nothing,

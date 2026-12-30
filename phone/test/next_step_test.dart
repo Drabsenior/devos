@@ -19,8 +19,8 @@ class _Store extends Store {
   }
 
   @override
-  Sent taskSay(String taskId, String message) {
-    did.add('$taskId: $message');
+  Sent taskSay(String taskId, String message, {bool choice = false}) {
+    did.add('$taskId: $message${choice ? ' (picked)' : ''}');
     return Sent(Kept(cid: newCid(), at: DateTime.now(), to: 'task:$taskId', where: '', path: '/', text: message), Future.value(const Went(reply: {})));
   }
 
@@ -70,11 +70,9 @@ void main() {
     await _open(tester, HomeScreen(store: s));
     expect(find.text('Built. Claude has a question for you'), findsOneWidget);
     expect(find.text('Answer'), findsNothing);
-    await tester.tap(find.text('Yes, deploy'));
-    await tester.pump();
-    await tester.tap(find.text('Send'));
+    await tester.tap(find.text('Yes, deploy'));   // one tap sends (ADR 0031)
     await tester.pump(const Duration(milliseconds: 100));
-    expect(s.did, ['t1: Yes, deploy it']);
+    expect(s.did, ['t1: Yes, deploy it (picked)']);   // so another can be picked on the build's page
   });
 
   testWidgets('a clash has a way forward, here and on the review page', (tester) async {

@@ -10,7 +10,9 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { CLAUDE_BIN, PROJECTS_DIR, agentEnv } from './config.ts';
-import { db, now, getTask, listTasks } from './db.ts';
+import { db, now, getTask, listTasks, updateTask } from './db.ts';
+import { checkpoint, type Point } from './review.ts';
+import { added, giveUp, halt, inTurn, putBack } from './takeback.ts';
 import { emit } from './events.ts';
 import { listProjects, startTask, startInFolder, resume } from './agent.ts';
 import { basedOnText, codeOf, createProject } from './newproject.ts';
@@ -321,7 +323,8 @@ export function addThought(text: string, source: 'typed' | 'voice' = 'typed', as
 
 // ---- Acting on a thought: always the developer's choice. ----
 
-type Choice = { action: 'idea' | 'chat' | 'start' | 'queue' | 'follow_up' | 'new_project' | 'note' | 'dismiss'; project?: string; task_id?: string; queue?: boolean;
+type Choice = { /** Another pick for a thought that already went somewhere: the first is taken back. */
+  change?: boolean; action: 'idea' | 'chat' | 'start' | 'queue' | 'follow_up' | 'new_project' | 'note' | 'dismiss'; project?: string; task_id?: string; queue?: boolean;
   /** new_project: the project it takes after, read as the reference and never changed. */
   based_on?: string;
   /** 'folder': Start runs Claude Code in the project's own checkout, as at the Mac (what the phone's "Your folder" picks). */
@@ -334,7 +337,8 @@ function promptOf(item: InboxItem): string {
     ? `${item.text}\n\n(From a voice memo. Exact words: "${item.transcript}")` : item.text;
 }
 
-export function act(id: string, c: Choice): InboxItem {
+/** `after`: added to what a build is told, when an earlier pick of this thought was stopped. */
+export function act(id: string, c: Choice, after = ''): InboxItem {
   const item = get(id); if (!item) throw new Error('no such thought');
   if (!['new', 'note'].includes(item.status)) throw new Error(`this thought is already ${item.status}`);
   if (!item.text.trim() && c.action !== 'dismiss') throw new Error('there is no text yet: transcribe it first');
@@ -357,19 +361,62 @@ export function act(id: string, c: Choice): InboxItem {
   }
   if (c.action === 'note') return update(id, { status: 'note', ...record });
   if (c.action === 'follow_up') {
+    const before = getTask(String(c.task_id ?? ''));
+    const point = before ? checkpoint(before) : null;   // a way back, if they pick something else
     const t = resume(String(c.task_id ?? ''), promptOf(item));
-    return update(id, { status: 'sent', task_id: t.id, ...record });
+    const event = (db.prepare("select max(id) n from events where task_id = ? and kind = 'resumed'").get(t.id) as { n: number }).n;
+    return update(id, { status: 'sent', task_id: t.id, ...record, chosen: JSON.stringify({ ...c, point, event }) });
   }
   if (c.action === 'new_project') {
     createProject(String(c.project ?? ''), s?.title ?? item.text.slice(0, 80), c.based_on);
-    const t = startTask(String(c.project), promptOf(item) + basedOnText(c.based_on), !!c.queue);
+    const t = startTask(String(c.project), promptOf(item) + after + basedOnText(c.based_on), !!c.queue);
     return update(id, { status: 'sent', task_id: t.id, ...record });
   }
   const t = c.action === 'start' && c.where === 'folder'
-    ? startInFolder(String(c.project ?? ''), promptOf(item))
-    : startTask(String(c.project ?? ''), promptOf(item), c.action === 'queue');
+    ? startInFolder(String(c.project ?? ''), promptOf(item) + after)
+    : startTask(String(c.project ?? ''), promptOf(item) + after, c.action === 'queue');
   return update(id, { status: 'sent', task_id: t.id, ...record });
 }
+
+/** Take back where a thought went (ADR 0031), so it can go somewhere else. Returns what to add to the next build. */
+async function unpick(item: InboxItem): Promise<string> {
+  if (['new', 'note'].includes(item.status)) return '';
+  const c = JSON.parse(item.chosen ?? '{}') as Choice & { point?: Point | null; event?: number };
+  let after = '';
+  if (item.status === 'sent') {
+    const t = item.task_id ? getTask(item.task_id) : undefined;
+    if (t && t.status !== 'discarded') {
+      if (t.status === 'merged') throw new Error(`It's already merged into ${t.project}: that can't be taken back. Write a note with what to change.`);
+      if (added(t.id, c.action === 'follow_up' ? c.event : 0)) throw new Error("You've added to that build since. Stop or discard it on its own page.");
+      if (c.action === 'follow_up') {
+        const undone = putBack(await halt(t.id), c.point);
+        updateTask(t.id, { took_back: `(DevOS: the developer took back their last message and it was stopped. ${undone ? 'The files are back to how they were before it.' : 'Undo what you changed for it.'})` });
+      } else {
+        await giveUp(t.id);
+        if (t.folder) after = '\n\n(An earlier session on this was stopped because the developer changed their mind. If `git status` shows changes it left in this folder, say so and ask before undoing them.)';
+      }
+    }
+  } else if (item.status === 'filed') {
+    const idea = item.idea_id ? getIdea(item.idea_id) : null;
+    if (idea?.task_id) throw new Error('That note is being built now: change it on the note.');
+    if (c.merge_into) throw new Error('Those words were added to another note: edit that note.');
+    if (idea) {
+      if (idea.chat_id) (await import('./chat.ts')).stopReply(idea.chat_id);
+      updateIdea(idea.id, { status: 'dropped' });
+    }
+  } else if (item.status !== 'dismissed') throw new Error(`this thought is ${item.status}: wait a moment`);
+  update(item.id, { status: 'new', task_id: null, idea_id: null, chat_id: null, chosen: null, agreed: null });
+  return after;
+}
+
+/** Another pick for a thought: stop what the first one started, then do the second from the start. */
+export const changeThought = (id: string, c: Choice): Promise<InboxItem> => inTurn(`memo:${id}`, async () => {
+  const item = get(id); if (!item) throw new Error('no such thought');
+  const { change: _, ...choice } = c;
+  const had = JSON.parse(item.chosen ?? 'null') as Choice | null;
+  if (had && (['action', 'project', 'task_id', 'based_on', 'where'] as const).every(k => had[k] === choice[k])) return item;   // the same again
+  return act(id, choice, await unpick(item));
+});
 
 /** Fix a thought's words (a misheard memo, a typo) and sort it again. A memo's original transcript stays in `transcript`. */
 /** `reroute` false: the developer corrected the words and picks what it becomes right away (no new suggestion needed). */

@@ -1,4 +1,4 @@
-// The tabs in the middle of the Mac's workspace (ADR 0036): running builds get one by themselves, chats and sessions
+// The tabs in the middle of the Mac's workspace (ADR 0037): running builds get one by themselves, chats and sessions
 // when you open them.
 import 'package:devos_phone/compose.dart';
 import 'package:devos_phone/desktop_shell.dart';

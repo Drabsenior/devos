@@ -11,16 +11,16 @@ import 'look.dart';
 import 'note_screen.dart' show ChatBubble;
 import 'phone_notes.dart' show WaitingLines;
 import 'run_status.dart';
-import 'screens.dart' show TaskEntry, ApprovalCard, workingLine, withoutRepeat, DontAskSwitch, EnvSwitch, ChangesScreen, TaskScreen;
+import 'screens.dart' show AnsweredLine, answeredAsk, TaskEntry, ApprovalCard, workingLine, withoutRepeat, DontAskSwitch, EnvSwitch, ChangesScreen, TaskScreen;
 import 'store.dart';
 import 'up_next.dart';
 
 const _working = ['running', 'waiting_approval', 'queued', 'paused_offline'];
 
 /// The timeline's widgets, to put in the page's list: messages and build blocks in the order they happened.
-/// [onSay] sends a message to the chat: what Send under a reply's buttons does.
+/// [onSay] sends a message to the chat: what a reply's buttons do ([of]: the reply they're under).
 List<Widget> sessionTimeline(BuildContext context, Store store,
-    {String? chatId, String? taskId, Future<void> Function(String id)? onKeep, Future<void> Function(String text)? onSay}) {
+    {String? chatId, String? taskId, Future<void> Function(String id)? onKeep, Future<void> Function(String text, {String? of})? onSay}) {
   final msgs = chatId == null ? const <Json>[] : (store.chatMessages[chatId] ?? const <Json>[]);
   final t = taskId == null ? null : store.tasks[taskId];
   // The build's log comes from the Mac when first shown (an app just opened gets no replay of old events).
@@ -35,6 +35,18 @@ List<Widget> sessionTimeline(BuildContext context, Store store,
     for (final e in log) ('${e['at']}', 'ev', e),
   ]..sort((a, b) => a.$1.compareTo(b.$1));
 
+  // Buttons under a reply: the newest reply's, and the ones you picked from while you can still pick another (ADR 0031).
+  Widget buttons(Json m) => OptionButtons(
+        key: ValueKey('options-${m['id']}'),
+        options: replyOptions(m),
+        picked: pickedIn(replyOptions(m), msgs.where((x) => x['choice_of'] == m['id']).lastOrNull?['text'] as String?),
+        workDone: workDone(store, msgs, m),
+        onSend: (t) => onSay!(t, of: m['id'] as String),
+      );
+  final last = items.where((x) => x.$2 != 'start').lastOrNull;
+  final fresh = onSay != null && last?.$2 == 'msg' && replyOptions(last!.$3).isNotEmpty ? last.$3 : null;
+  final earlier = onSay == null ? null : pickedReply(msgs);
+
   final out = <Widget>[];
   var block = <Json>[];
   var blocks = 0;
@@ -48,6 +60,8 @@ List<Widget> sessionTimeline(BuildContext context, Store store,
     if (kind == 'msg') {
       flush();
       out.add(ChatBubble(m: x, store: store, onKeep: onKeep));
+      // With newer buttons at the end, the earlier ones stay under their own reply.
+      if (fresh != null && x['id'] == earlier?['id'] && x['id'] != fresh['id']) out.add(buttons(x));
     } else if (kind == 'start') {
       flush();
       out.add(_YouToBuild(text: 'Build started', small: true));
@@ -73,12 +87,23 @@ List<Widget> sessionTimeline(BuildContext context, Store store,
   for (final ap in store.pendingChat(chatId)) {
     out.add(ApprovalCard(key: ValueKey('c-approval-${ap['id']}'), store: store, approval: ap));
   }
+  final answered = taskId == null ? null : answeredAsk(store, taskId);
+  if (answered != null) out.add(AnsweredLine(key: ValueKey('answered-${answered['id']}'), store: store, approval: answered));
   // The answers to the question at the very end: the chat's last reply, or the build when it was the last to speak.
-  final newest = items.where((x) => x.$2 != 'start').lastOrNull;
-  if (newest?.$2 == 'msg' && onSay != null && replyOptions(newest!.$3).isNotEmpty) {
-    out.add(OptionButtons(key: ValueKey('options-${newest.$3['id']}'), options: replyOptions(newest.$3), onSend: onSay));
-  } else if (newest?.$2 == 'ev' && buildOptions(store, taskId).isNotEmpty) {
-    out.add(OptionButtons(key: ValueKey('options-$taskId'), options: buildOptions(store, taskId), onSend: (s) async => store.taskSay(taskId!, s)));
+  final choice = buildChoice(store, taskId);
+  if (fresh != null) {
+    out.add(buttons(fresh));
+  } else if (earlier != null) {
+    out.add(buttons(earlier));
+  }
+  if (fresh == null && choice.options.isNotEmpty && (last?.$2 == 'ev' || choice.pick != null)) {
+    out.add(OptionButtons(
+      key: ValueKey('options-$taskId'),
+      options: choice.options,
+      picked: pickedIn(choice.options, choice.pick),
+      workDone: choice.pick != null && !_working.contains(t?['status']),
+      onSend: (s) async => store.taskSay(taskId!, s, choice: true),
+    ));
   }
   if (taskId != null) out.add(WaitingLines(store: store, to: 'task:$taskId'));
   return out;

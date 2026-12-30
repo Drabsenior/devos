@@ -1,4 +1,4 @@
-# ADR 0036: Tabs in the middle of the Mac's workspace
+# ADR 0037: Tabs in the middle of the Mac's workspace
 
 ## Status
 Proposed (2026-12-29).

@@ -38,6 +38,13 @@ const id = () => randomBytes(4).toString('hex');
 type Live = { q: Query; lastEventAt: number; stuck: boolean; stopRequested: boolean; turnOpen: boolean;
   bg: { id: string; description: string }[]; closeTimer?: NodeJS.Timeout };
 const live = new Map<string, Live>();
+const runs = new Map<string, Promise<void>>();   // each task's run, until it has committed what it left
+/** Start a run and keep its end, for whoever has to wait for it (stopAndWait). */
+function go(...a: Parameters<typeof run>) {
+  const id = a[0].id;
+  const p: Promise<void> = run(...a).finally(() => { if (runs.get(id) === p) runs.delete(id); });
+  runs.set(id, p);
+}
 const MAX_RESUME_FAILURES = 3;
 
 /** Projects tasks can run for: the git repos directly inside the projects folder, and real project folders the
@@ -72,7 +79,7 @@ export function startQueued(taskId: string, rules: string[]): Task {
   const task = updateTask(taskId, { status: 'running', worktree, base_branch: base.branch, base_commit: base.commit, allowed_rules: JSON.stringify(rules) });
   emit(taskId, 'task', task);
   if (rules.length) emit(taskId, 'preapproved', { rules, labels: rules.map(label) });
-  void run(task, task.prompt);
+  go(task, task.prompt);
   return task;
 }
 
@@ -122,7 +129,7 @@ export function startInFolder(project: string, prompt: string): Task {
     .run(tid, project, prompt, 'running', folder, t, t);
   const task = getTask(tid)!;
   emit(tid, 'task', task);
-  void run(task, prompt, undefined, true);
+  go(task, prompt, undefined, true);
   return task;
 }
 
@@ -141,14 +148,14 @@ export async function continueSession(sessionId: string, message: string): Promi
   const task = getTask(tid)!;
   emit(tid, 'task', task);
   emit(tid, 'continued', { session: sessionId, folder: a.folder, title: a.title });
-  void run(task, message, sessionId, true, true);
+  go(task, message, sessionId, true, true);
   return task;
 }
 
 const RESUMABLE = ['paused_offline', 'needs_you', 'interrupted', 'failed', 'done', 'waiting_you', 'merged'];
 
 /** Continue a task's own session in its worktree: "continue" after a pause, or a follow-up from the phone. */
-export function resume(taskId: string, message = 'continue', auto = false): Task {
+export function resume(taskId: string, message = 'continue', auto = false, mark: Record<string, unknown> | ((t: Task) => Record<string, unknown>) = {}): Task {
   let t = getTask(taskId);
   if (!t) throw new Error('unknown task');
   if (!RESUMABLE.includes(t.status)) throw new Error(`task is ${t.status}`);
@@ -162,10 +169,11 @@ export function resume(taskId: string, message = 'continue', auto = false): Task
   const dir = t.worktree ?? t.folder;
   if (!dir || !existsSync(dir)) throw new Error(t.folder ? `the folder ${t.folder} is gone` : "the task's copy of the project is gone");
   if (!message.trim()) throw new Error('empty message');
-  const task = updateTask(taskId, { status: 'running' });
-  emit(taskId, 'resumed', { message, auto });
+  const told = t.took_back ? `${t.took_back}\n\n${message}` : message;
+  const task = updateTask(taskId, { status: 'running', took_back: null });
+  emit(taskId, 'resumed', { message, auto, ...(typeof mark === 'function' ? mark(t) : mark) });
   emit(taskId, 'task', task);
-  void run(task, message, sessionId, !auto);
+  go(task, told, sessionId, !auto);
   return task;
 }
 
@@ -203,6 +211,16 @@ export function stop(taskId: string): { state: string } {
   // An interrupt that doesn't end the run within seconds (a hung command, a lost control channel) closes it.
   l.closeTimer ??= setTimeout(() => { if (live.get(taskId) === l) l.q.close(); }, 5000);
   return { state: 'stopping' };
+}
+
+/** Stop a run and wait until it has ended: its copy is then still, with what it left committed. */
+export async function stopAndWait(taskId: string, ms = 30_000): Promise<void> {
+  const end = Date.now() + ms;
+  for (let p; (p = runs.get(taskId)); ) {
+    stop(taskId);   // nothing to stop until Claude is up (its copy is still being made ready): asked again
+    if (Date.now() > end) throw new Error("It didn't stop in time. Try again in a moment.");
+    await Promise.race([p, new Promise(r => setTimeout(r, 200))]);
+  }
 }
 
 /** The live runs' states, for a phone that has just connected: possibly stuck, stopping, or waiting on background commands. */

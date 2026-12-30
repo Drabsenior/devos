@@ -13,7 +13,7 @@ class _Mac extends Store {
   final said = <String>[];
   final reply = Completer<Went>();
   @override
-  Sent taskSay(String taskId, String message) {
+  Sent taskSay(String taskId, String message, {bool choice = false}) {
     said.add(taskId);
     return Sent(Kept(cid: 'c1', at: DateTime(2026, 12, 29), to: 'task:$taskId', where: '', path: '', body: {}), reply.future);
   }

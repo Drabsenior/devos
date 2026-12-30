@@ -1,5 +1,5 @@
 // Tabs in the middle of the Mac's workspace, as in an editor (asked 2026-12-29: "like we have on editors like Cursor or
-// Visual Studio Code... so I can switch between different builds and see what's going on", ADR 0036). A tab is a build,
+// Visual Studio Code... so I can switch between different builds and see what's going on", ADR 0037). A tab is a build,
 // a conversation, an investigation or a Claude Code session; its key is the one its own window would have (windows.dart).
 // Running builds get one by themselves. The first tab is the note box (or a new chat) and can't be closed.
 

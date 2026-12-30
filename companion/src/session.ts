@@ -11,6 +11,8 @@ import { getActivity, startBuild } from './ingest.ts';
 import { createIdea, getIdea, ideaToTask, NOTE_MAX } from './ideas.ts';
 import { undeliveredCount } from './needs.ts';
 import { asleepMsSince } from './power.ts';
+import { checkpoint } from './review.ts';
+import type { Built } from './takeback.ts';
 
 if (!new Set((db.prepare('pragma table_info(tasks)').all() as { name: string }[]).map(c => c.name)).has('next_message')) db.exec('alter table tasks add column next_message text');   // a "Build" message waiting for the build to finish
 
@@ -39,31 +41,42 @@ function followUp(taskId: string, chatId: string | null, text: string) {
     : text);
 }
 
-/** Give a build more to do: now when it has finished, otherwise the moment it does. */
-export function moreFor(t: Task, chatId: string | null, text: string): { how: 'sent' | 'queued' } {
+/** Give a build more to do: now when it has finished, otherwise the moment it does. Returns how it went, and what is
+ *  needed to take it back (takeback.ts). */
+export function moreFor(t: Task, chatId: string | null, text: string): Built {
+  if (t.status === 'merged') {
+    followUp(t.id, chatId, text);
+    const at = getTask(t.id)!.base_commit;
+    return { how: 'sent', task_id: t.id, point: at ? { head: at, snap: at } : null, event: lastMessage(t.id) };
+  }
   if (WORKING.includes(t.status)) {
     const queued = [t.next_message, text].filter(Boolean).join('\n\n');
     db.prepare('update tasks set next_message = ? where id = ?').run(queued, t.id);
     emit(t.id, 'task', getTask(t.id));
     // Its turn is over and only background commands keep it up: end them, and the message goes when the run ends.
     endIdleRun(t.id);
-    return { how: 'queued' };
+    return { how: 'queued', task_id: t.id, text };
   }
+  const point = checkpoint(t);
   followUp(t.id, chatId, text);
-  return { how: 'sent' };
+  return { how: 'sent', task_id: t.id, point, event: lastMessage(t.id) };
 }
 
 /** "Build" from the one box. Returns how it went: started, sent, or waiting for the build to finish. */
-export function sessionBuild(kind: string, id: string, text: string): { how: 'started' | 'sent' | 'queued' } {
+export function sessionBuild(kind: string, id: string, text: string): Built {
   text = text.trim(); if (!text) throw new Error('say what to build');
   const o = owner(kind, id);
   const t = o.taskId ? getTask(o.taskId) : undefined;
-  const fresh = () => { if (o.kind === 'activity') startBuild(id, false, text); else ideaToTask(id, false, false, 'leftover', text); return { how: 'started' as const }; };
+  const fresh = (): Built => {
+    if (o.kind === 'activity') startBuild(id, false, text); else ideaToTask(id, false, false, 'leftover', text);
+    return { how: 'started', task_id: owner(kind, id).taskId! };
+  };
   if (!t || t.status === 'discarded') return fresh();
   // Merged: the same build goes on, in a fresh copy of the merged code (2026-12-23: "it's still not fixed" after a merge).
-  if (t.status === 'merged') { try { followUp(t.id, o.chatId, text); return { how: 'sent' }; } catch { return fresh(); } }
+  if (t.status === 'merged') { try { return moreFor(t, o.chatId, text); } catch { return fresh(); } }
   return moreFor(t, o.chatId, text);
 }
+const lastMessage = (id: string) => (db.prepare("select max(id) n from events where task_id = ? and kind = 'resumed'").get(id) as { n: number }).n;
 
 // ---- Up next (ADR 0033; asked by voice: "while it's building, I wanna record and queue my next chain of thoughts …
 // so when it's finished, it's gonna build it, the next one"). Kept with the task (tasks.up_next), so the phone has it

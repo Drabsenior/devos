@@ -24,6 +24,7 @@ import 'phone_run_screen.dart';
 import 'project_picker.dart' show ProjectButton, pickProject;
 import 'preview_screen.dart';
 import 'start_where.dart' show offerCopy;
+import 'inbox_screen.dart' show PickedLine, pickedThought;
 import 'sessions.dart' show usedLabel;
 import 'store.dart';
 import 'up_next.dart';
@@ -622,12 +623,19 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
           for (final a in store.pending(taskId)) ApprovalCard(key: ValueKey('approval-${a['id']}'), store: store, approval: a),
           for (final open in [true, false])
             for (final n in needs.where((n) => (n['status'] == 'open') == open)) NeedCard(key: ValueKey('need-${n['id']}'), store: store, need: n),
-          if (buildOptions(store, taskId).isNotEmpty)
+          if (answeredAsk(store, taskId) case final a?) AnsweredLine(key: ValueKey('answered-${a['id']}'), store: store, approval: a),
+          if (buildChoice(store, taskId) case final c when c.options.isNotEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12),
               child: Align(
                 alignment: Alignment.centerLeft,
-                child: OptionButtons(key: ValueKey('options-$taskId'), options: buildOptions(store, taskId), onSend: (s) async => store.taskSay(taskId, s)),
+                child: OptionButtons(
+                  key: ValueKey('options-$taskId'),
+                  options: c.options,
+                  picked: pickedIn(c.options, c.pick),
+                  workDone: c.pick != null && !const ['running', 'waiting_approval', 'paused_offline'].contains(t?['status']),
+                  onSend: (s) async => store.taskSay(taskId, s, choice: true),
+                ),
               ),
             ),
         ];
@@ -666,6 +674,7 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
                   Text([statusLabel(t), if (usedLabel(t) case final c when c.isNotEmpty) c].join(' · '), style: Theme.of(context).textTheme.bodySmall),
               ]),
             ),
+            if (pickedThought(store, taskId: taskId) case final i? when !answering) PickedLine(store: store, item: i),
             Visibility(
               visible: !answering,
               maintainState: true,
@@ -896,13 +905,66 @@ class _ApprovalCardState extends State<ApprovalCard> {
   }
 }
 
+/// The question a build last went on with, while its answer can still be changed: nothing written to it since, and it
+/// isn't merged or discarded.
+Json? answeredAsk(Store store, String taskId) {
+  final status = store.tasks[taskId]?['status'];
+  if (status == null || status == 'merged' || status == 'discarded') return null;
+  for (final e in (store.log[taskId] ?? const <Json>[]).reversed) {
+    final d = e['data'] as Json;
+    if (e['kind'] == 'resumed' && d['auto'] != true) return null;
+    if (e['kind'] == 'approval' && d['tool'] == 'AskUserQuestion' && d['status'] == 'answered') return store.approvals[d['id']] ?? d;
+  }
+  return null;
+}
+
+Json _answersOf(Json approval) {
+  try {
+    return jsonDecode('${approval['message']}') as Json;
+  } catch (_) {
+    return const {};
+  }
+}
+
+/// "You answered: Stripe", with Change: the build stops, takes back what it did for that answer and goes on with the new one.
+class AnsweredLine extends StatelessWidget {
+  const AnsweredLine({super.key, required this.store, required this.approval});
+  final Store store;
+  final Json approval;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+        child: Row(children: [
+          Expanded(child: Text('You answered: ${_answersOf(approval).values.join(' · ')}', maxLines: 2, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.bodySmall)),
+          TextButton(
+            onPressed: () => showModalBottomSheet(
+              context: context,
+              isScrollControlled: true,
+              showDragHandle: true,
+              builder: (ctx) => Padding(
+                padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),
+                child: SingleChildScrollView(child: ClaudeAsksCard(store: store, approval: approval, change: true, onChanged: () => Navigator.pop(ctx))),
+              ),
+            ),
+            child: const Text('Change'),
+          ),
+        ]),
+      );
+}
+
 /// Claude's question (AskUserQuestion), answered from the phone as at the Mac's terminal: pick an option (or several),
-/// or write your own answer; Skip lets it choose and say which.
+/// or write your own answer; Skip lets it choose and say which. Holding an option adds it to the pick even where one was
+/// asked for (ADR 0031).
 class ClaudeAsksCard extends StatefulWidget {
-  const ClaudeAsksCard({super.key, required this.store, required this.approval, this.header, this.partial = false, this.draft, this.onDraft, this.say});
+  const ClaudeAsksCard({super.key, required this.store, required this.approval, this.header, this.partial = false, this.draft, this.onDraft, this.say, this.change = false, this.onChanged});
   final Store store;
   final Json approval;
   final Widget? header;
+
+  /// Answered already, and being answered again.
+  final bool change;
+  final VoidCallback? onChanged;
 
   // For a batch, where many are answered in one sitting (batch_screen.dart):
   /// Some may stay open: Claude decides those.
@@ -942,6 +1004,7 @@ class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAlive
   @override
   void initState() {
     super.initState();
+    if (widget.change) _fill();
     if (widget.draft == null) return;
     for (final q in _questions) {
       final text = q['question'] as String, d = widget.draft!(text);
@@ -949,7 +1012,24 @@ class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAlive
     }
   }
 
-  String get _place => 'ask:${widget.approval['id']}';
+  String get _place => '${widget.change ? 'change' : 'ask'}:${widget.approval['id']}';
+
+  /// What was answered before, picked again (or written, when it was your own words).
+  void _fill() {
+    final had = _answersOf(widget.approval);
+    for (final q in _questions) {
+      final text = q['question'] as String, was = '${had[text] ?? ''}';
+      final labels = [for (final o in ((q['options'] as List?) ?? const []).cast<Json>()) '${o['label']}'];
+      final several = was.replaceFirst(' (in this order, as one task)', '').split(q['multiSelect'] == true ? ', ' : ', then ');
+      if (labels.contains(was)) {
+        _picked[text] = {was};
+      } else if (several.every(labels.contains)) {
+        _picked[text] = {...several};
+      } else if (was.isNotEmpty) {
+        _ownFor(text).text = was;
+      }
+    }
+  }
 
   void _keep(String q) {
     if (widget.onDraft == null) return;
@@ -961,8 +1041,11 @@ class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAlive
     final text = q['question'] as String;
     final own = _own[text]?.text.trim() ?? '';
     if (own.isNotEmpty) return own;
-    final p = _picked[text] ?? const {};
-    return p.isEmpty ? null : p.join(', ');
+    final picked = _picked[text] ?? const {};
+    if (picked.isEmpty) return null;
+    final p = [for (final o in ((q['options'] as List?) ?? const []).cast<Json>()) if (picked.contains(o['label'])) '${o['label']}'];
+    if (q['multiSelect'] == true) return p.join(', ');
+    return p.length == 1 ? p.single : '${p.join(', then ')} (in this order, as one task)';
   }
 
   @override
@@ -1027,9 +1110,11 @@ class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAlive
             ],
             const SizedBox(height: 10),
             Row(children: [
-              Expanded(child: BusyButton.outlined(onPressed: busy ? null : () => _send(false), label: const Text('Skip'))),
-              const SizedBox(width: 12),
-              Expanded(child: BusyButton(onPressed: busy || !ready ? null : () => _send(true), label: const Text('Answer'))),
+              if (!widget.change) ...[
+                Expanded(child: BusyButton.outlined(onPressed: busy ? null : () => _send(false), label: const Text('Skip'))),
+                const SizedBox(width: 12),
+              ],
+              Expanded(child: BusyButton(onPressed: busy || !ready ? null : () => _send(true), label: Text(widget.change ? 'Change answer' : 'Answer'))),
             ]),
             WaitingLines(store: widget.store, to: _place),
           ]),
@@ -1041,9 +1126,9 @@ class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAlive
   Widget _option(Json q, Json o, bool multi) {
     final text = q['question'] as String, label = o['label'] as String? ?? '';
     final on = _picked[text]?.contains(label) ?? false;
-    void tap() => setState(() {
+    void tap([bool add = false]) => setState(() {
           final set = _picked.putIfAbsent(text, () => <String>{});
-          if (multi) {
+          if (multi || add) {
             on ? set.remove(label) : set.add(label);
           } else {
             set
@@ -1053,13 +1138,17 @@ class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAlive
           _own[text]?.clear();
           _keep(text);
         });
+    // A batch keeps one pick per single question, as before.
+    final hold = _busy || multi || widget.draft != null ? null : () => tap(true);
     return InkWell(
-      onTap: _busy ? null : tap,
+      onTap: _busy ? null : () => tap(),
+      onLongPress: hold,
+      onSecondaryTap: hold,
       borderRadius: rounded(context, 8),
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 4),
         child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Icon(multi ? (on ? Icons.check_box : Icons.check_box_outline_blank) : (on ? Icons.radio_button_checked : Icons.radio_button_off), size: 20),
+          Icon(multi || (_picked[text]?.length ?? 0) > 1 ? (on ? Icons.check_box : Icons.check_box_outline_blank) : (on ? Icons.radio_button_checked : Icons.radio_button_off), size: 20),
           const SizedBox(width: 8),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1073,9 +1162,15 @@ class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAlive
   }
 
   Future<void> _send(bool answer) async {
+    final answers = {for (final q in _questions) q['question'] as String: ?_answerOf(q)};
+    final status = widget.store.tasks[widget.approval['task_id']]?['status'];
+    if (widget.change && !const ['running', 'waiting_approval', 'paused_offline'].contains(status) && !await confirmTakeBack(context, answers.values.join('\n'))) return;
+    if (!mounted) return;
     setState(() => _busy = true);
     try {
-      if (answer) {   // your words: kept on this phone until the Mac has them
+      if (widget.change) {
+        await widget.store.changeAnswers(widget.approval['id'] as String, answers);
+      } else if (answer) {   // your words: kept on this phone until the Mac has them
         final s = widget.store.sayAnswers(widget.approval['id'] as String, {for (final q in _questions) q['question'] as String: ?_answerOf(q)});
         final w = await s.went;
         if (w.refused != null) throw Exception(w.refused);
@@ -1090,6 +1185,7 @@ class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAlive
           widget.onDraft?.call('${q['question']}', null);
         }
       }
+      if (widget.change) widget.onChanged?.call();
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))));
       if (mounted) setState(() => _busy = false);

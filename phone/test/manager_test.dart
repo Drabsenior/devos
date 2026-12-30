@@ -23,6 +23,7 @@ class _Store extends Store {
   final sent = <String>[], asked = <String>[];
   Object? fails;
   List<Json> done = [];
+  final picked = <String>[];   // the replies whose buttons were used
   @override
   Future<void> refreshManager(String project) async {
     asked.add(project);
@@ -39,8 +40,9 @@ class _Store extends Store {
   }
 
   @override
-  Sent managerSay(String project, String text, {String? audio}) {
+  Sent managerSay(String project, String text, {String? audio, String? of}) {
     sent.add('$project: $text');
+    if (of != null) picked.add(of);
     return Sent(Kept(cid: newCid(), at: DateTime.now(), to: 'manager:$project', where: 'x', path: '/', text: text), Future.value(const Went(reply: {})));
   }
 
@@ -207,11 +209,23 @@ void main() {
     final s = _store();
     _messages.add(_said('m3', 'claude', '"New footer" is built.', options: jsonEncode([{'label': 'Merge it', 'send': 'Merge "New footer"'}, {'label': 'What changed?', 'send': 'What changed?'}])));
     await _open(tester, ManagerScreen(store: s));
-    await tester.tap(find.widgetWithText(FilterChip, 'Merge it'));
-    await tester.pump();
-    await tester.tap(find.descendant(of: find.byType(OptionButtons), matching: find.text('Send')));
+    await tester.tap(find.widgetWithText(FilterChip, 'Merge it'));   // one tap sends
     await tester.pump();
     expect(s.sent, ['demo: Merge "New footer"']);
+    expect(s.picked, ['m3']);
+    // It was said and answered: the buttons are still there, to pick the other one instead (ADR 0031).
+    _messages.addAll([
+      {..._said('m4', 'you', 'Merge "New footer"'), 'choice_of': 'm3'},
+      _said('m5', 'claude', 'The card is below.'),
+    ]);
+    s.showManager({'project': 'demo', 'chat': _chat, 'messages': _messages, 'sections': const []});
+    await tester.pump();
+    expect(find.byType(OptionButtons), findsOneWidget);
+    expect(tester.widget<FilterChip>(find.widgetWithText(FilterChip, 'Merge it')).selected, isTrue);
+    await tester.tap(find.widgetWithText(FilterChip, 'What changed?'));
+    await tester.pump();
+    expect(s.sent, ['demo: Merge "New footer"', 'demo: What changed?']);
+    expect(s.picked, ['m3', 'm3']);
   });
 
   testWidgets('a reply being written keeps its words when the lists come again', (tester) async {

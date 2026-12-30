@@ -1626,7 +1626,10 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Talk about an activity: more detail, or disagreeing with its assessment. Claude's answer streams in.
   /// [audio]: said, not typed.
-  Sent activitySay(String id, String text, {String? audio}) => _keep('activity:$id', '/api/activities/${Uri.encodeComponent(id)}/say', {'text': text}, text: text, audio: audio);
+  Sent activitySay(String id, String text, {String? audio, String? of}) {
+    _dropPick('activity:$id', 'of', of);
+    return _keep('activity:$id', '/api/activities/${Uri.encodeComponent(id)}/say', {'text': text, 'of': ?of}, text: text, audio: audio);
+  }
 
   Future<void> refreshLive() async {
     final r = await http.get(Uri.parse('${pairing!.base}/api/live'), headers: _headers).timeout(const Duration(seconds: 15));
@@ -1819,7 +1822,21 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Talk about a note (its conversation starts on first use); Claude's answer streams in.
   /// [code]: full access, Claude as at the Mac.
-  Sent noteSay(String ideaId, String text, {bool code = false}) => _keep('note:$ideaId', '/api/ideas/$ideaId/say', {'text': text, 'code': code}, text: text);
+  /// [of]: picked from the buttons under that reply.
+  Sent noteSay(String ideaId, String text, {bool code = false, String? of}) {
+    _dropPick('note:$ideaId', 'of', of);
+    return _keep('note:$ideaId', '/api/ideas/$ideaId/say', {'text': text, 'code': code, 'of': ?of}, text: text);
+  }
+
+  /// Another pick while the first still waits for the Mac: only the new one goes.
+  void _dropPick(String to, String key, Object? value) {
+    if (value == null) return;
+    for (final k in keeper.items.where((k) => k.to == to && k.body[key] == value && !k.sending).toList()) {
+      _due.remove(k.cid);
+      _told.remove(k.cid)?.complete(const Went());
+      keeper.remove(k);
+    }
+  }
 
   /// Have Claude answer the note itself.
   Future<void> noteAsk(String ideaId, {bool code = false}) async {
@@ -1828,9 +1845,11 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// Send a message (a new chat when `id` is null; the reply has it); Claude's answer streams in.
-  Sent chatSay(String? id, String text, {String? project, String? audio}) =>
-      _keep(id == null ? 'new-chat' : 'chat:$id', id == null ? '/api/chats' : '/api/chats/$id/say', {'text': text, 'project': ?project}, text: text, audio: audio,
-          where: id == null && project != null ? whereOf('new-chat:$project') : null);
+  Sent chatSay(String? id, String text, {String? project, String? audio, String? of}) {
+    _dropPick('chat:$id', 'of', of);
+    return _keep(id == null ? 'new-chat' : 'chat:$id', id == null ? '/api/chats' : '/api/chats/$id/say', {'text': text, 'project': ?project, 'of': ?of}, text: text, audio: audio,
+        where: id == null && project != null ? whereOf('new-chat:$project') : null);
+  }
 
   // ---- The manager (manager_screen.dart): one ongoing chat per project, and where everything in the project stands. ----
   /// The project whose manager is open, kept for next time.
@@ -1876,8 +1895,10 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  Sent managerSay(String project, String text, {String? audio}) =>
-      _keep('manager:$project', '/api/manager/say', {'project': project, 'text': text}, text: text, audio: audio);
+  Sent managerSay(String project, String text, {String? audio, String? of}) {
+    _dropPick('manager:$project', 'of', of);
+    return _keep('manager:$project', '/api/manager/say', {'project': project, 'text': text, 'of': ?of}, text: text, audio: audio);
+  }
 
   /// A recording turned into words on the Mac (Whisper), for a spoken task to check before it starts.
   Future<String> transcribe(String path) async {
@@ -2001,8 +2022,6 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Go on where it stopped.
   Future<void> resume(String taskId) => _post('/api/tasks/$taskId/resume', {'message': 'continue'});
-  /// Tell a finished or stopped task what to do next.
-  Sent taskSay(String taskId, String message) => _keep('task:$taskId', '/api/tasks/$taskId/resume', {'message': message}, text: message);
   /// Something for after what a build is doing now, typed or recorded: it waits on the Mac, which starts on it by itself when
   /// the build finishes (ADR 0033). In one line with the messages to that build, so they arrive in order.
   Sent sayNext(String taskId, String text) => _keep('task:$taskId', '/api/tasks/$taskId/next', {'text': text}, text: text);
@@ -2010,6 +2029,14 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       _keep('task:$taskId', '/api/tasks/$taskId/next/voice?ext=${path.split('.').last}', const {}, audio: path, upload: true);
   /// Take one off that list ([action] remove), or start it now although the build didn't finish (start).
   Future<void> actOnNext(String taskId, String id, String action) async => _show(await _post('/api/tasks/$taskId/next/$id/$action'));
+  /// Tell a finished or stopped task what to do next. [choice]: picked from the buttons under its question; another pick
+  /// replaces it.
+  Sent taskSay(String taskId, String message, {bool choice = false}) {
+    _dropPick('task:$taskId', 'choice', choice ? true : null);
+    return _keep('task:$taskId', '/api/tasks/$taskId/resume', {'message': message, if (choice) 'choice': true}, text: message);
+  }
+  /// Another answer to a question it already went on with. Never kept to go later: it takes work back.
+  Future<void> changeAnswers(String approvalId, Map<String, String> answers) async => _postLong('/api/approvals/$approvalId/change', {'answers': answers}, 60);
   /// Your answers to Claude's questions, in words or picked. (Allow, Deny and Deploy are never kept to go later: those go
   /// now, through [answer], or not at all.)
   Sent sayAnswers(String approvalId, Map<String, String> answers) {

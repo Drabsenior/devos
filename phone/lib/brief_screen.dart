@@ -124,12 +124,15 @@ class _BriefScreenState extends State<BriefScreen> {
                       const SizedBox(height: 8),
                     ],
                   ],
-                  if (replyOptions(msgs.lastOrNull).isNotEmpty)
+                  // The last reply's buttons, or the ones you picked from while you can still pick another.
+                  if (replyOptions(msgs.lastOrNull).isNotEmpty ? msgs.last : pickedReply(msgs) case final m?)
                     OptionButtons(
-                      key: ValueKey('options-${msgs.last['id']}'),
-                      options: replyOptions(msgs.last),
+                      key: ValueKey('options-${m['id']}'),
+                      options: replyOptions(m),
+                      picked: pickedIn(replyOptions(m), msgs.where((x) => x['choice_of'] == m['id']).lastOrNull?['text'] as String?),
+                      workDone: workDone(store, msgs, m),
                       onSend: (t) async {
-                        store.chatSay(widget.chatId, t);
+                        store.chatSay(widget.chatId, t, of: m['id'] as String);
                         _toEnd();
                       },
                     ),

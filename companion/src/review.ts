@@ -3,7 +3,10 @@
 // then only moves by a fast-forward, which git refuses if it would overwrite uncommitted changes.
 import { execFileSync } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
+import { DATA } from './config.ts';
 import { repoDir, SECRET, guardedTop } from './folders.ts';
 import { db, getTask, updateTask, type Task } from './db.ts';
 import { emit } from './events.ts';
@@ -103,6 +106,37 @@ export function snapshot(t: Task): boolean {
   return true;
 }
 
+/** A build's copy at one moment: the commit it was on, and a commit of everything in it then, uncommitted work included. */
+export type Point = { head: string; snap: string; /** The last message the build had by then (its event). */ event?: number };
+
+/** The task's copy as it is now, to go back to (ADR 0031). Its checkout and index aren't touched. */
+export function checkpoint(t: Task, kind = 'checkpoint'): Point | null {
+  const dir = t.worktree;
+  if (!dir || !existsSync(dir)) return null;
+  const index = `${DATA}point-${t.id}-${randomBytes(4).toString('hex')}.index`;
+  const env = { GIT_INDEX_FILE: index, ...identityEnv(dir) };
+  try {
+    const head = git(dir, ['rev-parse', 'HEAD']).trim();
+    git(dir, ['read-tree', 'HEAD'], env); git(dir, ['add', '-A'], env);
+    const tree = git(dir, ['write-tree'], env).trim();
+    const snap = git(dir, ['commit-tree', tree, '-p', head, '-m', `devos: task ${t.id} before a change of mind`], env).trim();
+    git(dir, ['update-ref', `refs/devos/${kind}/${t.id}/${snap.slice(0, 12)}`, snap]);   // kept from git's cleaning
+    const event = (db.prepare("select max(id) n from events where task_id = ? and kind = 'resumed'").get(t.id) as { n: number | null }).n ?? 0;
+    return { head, snap, event };
+  } catch { return null; } finally { rmSync(index, { force: true }); }
+}
+
+/** Put the task's copy back to that moment. What is there now is kept first, under refs/devos/replaced/<task>. Only ever a
+ *  task's own copy: the developer's checkout is never reset. */
+export function restore(t: Task, p: Point): boolean {
+  const dir = t.worktree;
+  if (!dir || !existsSync(dir) || !checkpoint(t, 'replaced')) return false;
+  git(dir, ['reset', '-q', '--hard', p.snap]);
+  git(dir, ['clean', '-fdq']);   // ignored files (.env, node_modules) stay
+  git(dir, ['reset', '-q', p.head]);
+  return true;
+}
+
 const baseOf = (t: Task) => (t.base_branch ?? currentBranch(repoOf(t)).branch);
 const FINISHED = ['done', 'failed', 'interrupted'];
 
@@ -195,6 +229,22 @@ export const discard = (id: string) => serial(() => {
   return done;
 });
 
+/** A build given up for another choice: like Discard, but its branch's last commit stays under refs/devos/replaced. */
+export const replaceCopy = (id: string) => serial(() => {
+  const t = need(id);
+  if (![...FINISHED, 'queued'].includes(t.status)) throw new Error(`task is ${t.status}`);
+  if (t.worktree && existsSync(t.worktree)) {
+    snapshot(t);
+    const tip = git(t.worktree, ['rev-parse', 'HEAD']).trim();
+    git(t.worktree, ['update-ref', `refs/devos/replaced/${t.id}/${tip.slice(0, 12)}`, tip]);
+  }
+  cleanup(t);
+  emit(t.id, 'discarded', { branch: t.branch });
+  const done = updateTask(t.id, { status: 'discarded' });
+  emit(t.id, 'task', done);
+  return done;
+});
+
 /** Builds merged outside DevOS (by hand at the Mac): every commit they made is in the base branch now. They are marked
  *  merged, so their note reads built instead of "Building" for days (2026-12-23: one did, for five). A build that made
  *  no commits isn't touched. Its copy and branch stay where they are; nothing is deleted. */
@@ -225,6 +275,8 @@ function cleanup(t: Task) {
   const repo = repoOf(t);
   if (t.worktree) run(repo, ['worktree', 'remove', '--force', t.worktree]);
   if (t.branch) run(repo, ['branch', '-D', t.branch]);
+  // The ways back to before a pick or an answer (ADR 0031) are of no use now. refs/devos/replaced stays.
+  for (const ref of run(repo, ['for-each-ref', '--format=%(refname)', `refs/devos/checkpoint/${t.id}`]).out.split('\n').filter(Boolean)) run(repo, ['update-ref', '-d', ref]);
 }
 
 function need(id: string): Task {

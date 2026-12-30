@@ -145,80 +145,178 @@ List<Json> replyOptions(Json? m) {
   }
 }
 
-/// The answers a build offered with the question it ended on: gone once it goes on, or is merged or discarded.
-List<Json> buildOptions(Store store, String? taskId) {
-  if (!const {'done', 'failed', 'interrupted', 'waiting_you'}.contains(store.tasks[taskId]?['status'])) return const [];
+const _finished = ['done', 'failed', 'interrupted', 'waiting_you', 'needs_you'];
+
+/// The answers a build offered with the question it ended on, and what you picked of them ([pick], null when nothing).
+/// After a pick they stay, to pick something else instead (ADR 0031), until the build asks something new, you write to it,
+/// or it is merged or discarded.
+({List<Json> options, String? pick}) buildChoice(Store store, String? taskId) {
+  const none = (options: <Json>[], pick: null);
+  final status = store.tasks[taskId]?['status'];
+  if (status == null || const ['merged', 'discarded', 'queued'].contains(status)) return none;
+  String? pick;
   for (final e in (store.log[taskId] ?? const <Json>[]).reversed) {
-    if (e['kind'] == 'resumed') return const [];
-    if (e['kind'] == 'options') return ((e['data'] as Json)['options'] as List).cast<Json>();
+    if (e['kind'] == 'resumed') {
+      final d = e['data'] as Json;
+      if (d['auto'] == true && pick != null) continue;
+      if (d['pick'] == null) return none;
+      pick ??= d['pick'] as String;
+    }
+    if (e['kind'] == 'options') {
+      if (pick == null && !_finished.contains(status)) return none;
+      return (options: ((e['data'] as Json)['options'] as List).cast<Json>(), pick: pick);
+    }
   }
-  return const [];
+  return none;
 }
 
-/// The answers as buttons (ADR 0020, asked 2026-12-25: "select one or several, change my mind, then press Send"): a tap
-/// only picks or unpicks, and nothing goes to the Mac until Send, which sends the picked ones as one message, once.
+List<Json> buildOptions(Store store, String? taskId) => buildChoice(store, taskId).options;
+
+/// The reply whose buttons you picked from, while nothing else has been said since: you can still pick another.
+Json? pickedReply(List<Json> msgs) {
+  for (var i = msgs.length - 1; i >= 0; i--) {
+    if (replyOptions(msgs[i]).isEmpty) continue;
+    final since = msgs.skip(i + 1).where((m) => m['role'] == 'you');
+    if (since.isNotEmpty && since.every((m) => m['choice_of'] == msgs[i]['id'])) return msgs[i];
+  }
+  return null;
+}
+
+/// Whether what a pick started has already finished some work: then taking it back is asked about first.
+bool workDone(Store store, List<Json> msgs, Json reply) {
+  for (final m in msgs.skip(msgs.indexWhere((m) => m['id'] == reply['id']) + 1)) {
+    final raw = m['built'];
+    if (raw is! String || raw.isEmpty) continue;
+    for (final b in (jsonDecode(raw) as List).cast<Json>()) {
+      if (b['how'] != 'queued' && _finished.contains(store.tasks[b['task_id']]?['status'])) return true;
+    }
+  }
+  return false;
+}
+
+String _sends(Json o) => '${o['send'] ?? o['label']}';
+
+/// What goes when you pick: one answer as it is; several, in the order shown, as one job to do in that order.
+String pickedText(List<Json> options, Set<int> picked) {
+  final list = [for (final (i, o) in options.indexed) if (picked.contains(i)) _sends(o)];
+  return list.length == 1 ? list.single : 'Do these in this order, as one task:\n${[for (final (i, s) in list.indexed) '${i + 1}. $s'].join('\n')}';
+}
+
+/// Which of the answers a message of yours holds.
+Set<int> pickedIn(List<Json> options, String? text) {
+  if (text == null) return {};
+  final lines = {for (final l in text.split('\n')) l.replaceFirst(RegExp(r'^\d+\. '), '').trim()};
+  return {for (final (i, o) in options.indexed) if (text == _sends(o) || text.endsWith('\n${_sends(o)}') || lines.contains(_sends(o).trim())) i};
+}
+
+/// Before work that is already done is taken back for another choice.
+Future<bool> confirmTakeBack(BuildContext context, String next) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Change your pick?'),
+        content: Text('What was done for your first pick is taken back, then this starts:\n\n$next'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Keep the first')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Change')),
+        ],
+      ),
+    ) ==
+    true;
+
+/// The answers as buttons (ADR 0031, asked 2026-12-29): one tap sends that answer. Holding one (or a right click) picks
+/// several, which go with Send. Afterwards they stay: tapping another stops the first and does that one instead.
 class OptionButtons extends StatefulWidget {
-  const OptionButtons({super.key, required this.options, required this.onSend});
+  const OptionButtons({super.key, required this.options, required this.onSend, this.picked = const {}, this.workDone = false});
   final List<Json> options;
   final Future<void> Function(String text) onSend;
+  /// What was picked before, as far as the Mac knows.
+  final Set<int> picked;
+  /// The first pick has finished work: another one asks before taking it back.
+  final bool workDone;
 
   @override
   State<OptionButtons> createState() => _OptionButtonsState();
 }
 
 class _OptionButtonsState extends State<OptionButtons> with AutomaticKeepAliveClientMixin {
-  final _picked = <int>{};
-  bool _sent = false;
+  late Set<int> _sent = {...widget.picked};
+  Set<int>? _several;   // picking several: nothing goes until Send
+  bool _busy = false;
 
   /// What's picked stays when the list scrolls them out of sight.
   @override
-  bool get wantKeepAlive => _picked.isNotEmpty || _sent;
+  bool get wantKeepAlive => _sent.isNotEmpty || _several != null;
 
   @override
   void didUpdateWidget(OptionButtons old) {
     super.didUpdateWidget(old);
     if (jsonEncode(old.options) != jsonEncode(widget.options)) {
-      _picked.clear();
-      _sent = false;
+      _sent = {...widget.picked};
+      _several = null;
+    } else if (widget.picked.isNotEmpty && !_busy) {
+      _sent = {...widget.picked};
+    }
+    updateKeepAlive();
+  }
+
+  Future<void> _send(Set<int> picked) async {
+    if (_busy || picked.isEmpty || (picked.length == _sent.length && _sent.containsAll(picked))) return;
+    final text = pickedText(widget.options, picked), before = _sent;
+    _busy = true;
+    try {
+      if (before.isNotEmpty && widget.workDone && !await confirmTakeBack(context, text)) return;
+      if (!mounted) return;
+      setState(() {
+        _sent = picked;
+        _several = null;
+      });
       updateKeepAlive();
+      await widget.onSend(text);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _sent = before);   // it couldn't be kept: they can tap again
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))));
+    } finally {
+      _busy = false;
     }
   }
 
-  Future<void> _send() async {
-    if (_sent || _picked.isEmpty) return;
-    // In the order shown, whatever the order they were tapped in.
-    final text = [for (final (i, o) in widget.options.indexed) if (_picked.contains(i)) '${o['send'] ?? o['label']}'].join('\n');
-    setState(() => _sent = true);
+  void _toggle(int i) {
+    setState(() {
+      final set = _several ??= {};
+      set.contains(i) ? set.remove(i) : set.add(i);
+      if (set.isEmpty) _several = null;
+    });
     updateKeepAlive();
-    try {
-      await widget.onSend(text);
-    } catch (_) {
-      if (mounted) setState(() => _sent = false);   // not sent: they can press Send again
-      rethrow;
-    }
   }
 
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    final theme = Theme.of(context);
+    final shown = _several ?? _sent;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
         Wrap(spacing: 8, runSpacing: 4, children: [
           for (final (i, o) in widget.options.indexed)
-            FilterChip(   // all alike until picked: none is suggested by its looks
-              label: Text('${o['label']}', softWrap: true),
-              selected: _picked.contains(i),
-              onSelected: _sent
-                  ? null
-                  : (on) {
-                      setState(() => on ? _picked.add(i) : _picked.remove(i));
-                      updateKeepAlive();
-                    },
+            GestureDetector(
+              onLongPress: () => _toggle(i),
+              onSecondaryTap: () => _toggle(i),
+              child: FilterChip(   // all alike until picked: none is suggested by its looks
+                label: Text('${o['label']}', softWrap: true),
+                selected: shown.contains(i),
+                onSelected: (_) => _several != null ? _toggle(i) : _send({i}),
+              ),
             ),
         ]),
         const SizedBox(height: 4),
-        BusyButton(onPressed: _sent || _picked.isEmpty ? null : _send, icon: Icons.send, label: const Text('Send')),
+        if (_several != null)
+          BusyButton(onPressed: () => _send(_several!), icon: Icons.send, label: const Text('Send'))
+        else
+          Text(_sent.isEmpty ? 'Tap to send · hold to pick several' : 'Changed your mind? Tap another: the first one stops.',
+              style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.outline)),
       ]),
     );
   }

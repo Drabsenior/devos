@@ -21,6 +21,7 @@ import { addToken, notify, pushConfigured, listNotices, removeNotice, clearNotic
 import { startQueued } from './agent.ts';
 import { autoStatus, setAutoSettings, setAutoRun } from './autorun.ts';
 import { recentPrompts, promptProjects, promptsOf } from './prompts.ts';
+import { changeAnswer, pickForBuild } from './takeback.ts';
 import { chatPrefs, setChatPrefs, chatView, deleteChat, keepAsNote, listChats, say, setChatProject, noteSay, askNote, stopReply, managerSay } from './chat.ts';
 import { managerView } from './manager.ts';
 import { addVoiceMemo, transcribe, geminiKey, speechToText, MAX_AUDIO } from './voice.ts';
@@ -31,7 +32,7 @@ import { answer, approvalView } from './asks.ts';
 import { switchAccount } from './accounts.ts';
 import { listNeeds, answerNeed } from './needs.ts';
 import { moveTask } from './movetask.ts';
-import { addThought, editThought, act, route, listInbox, routerStats, projectsWithDescriptions, projectsToPick, setProjectDescription, releaseHeld } from './inbox.ts';
+import { addThought, editThought, act, changeThought, route, listInbox, routerStats, projectsWithDescriptions, projectsToPick, setProjectDescription, releaseHeld } from './inbox.ts';
 import { clientId, once, receipt } from './receipts.ts';
 import { eventsSince, lastEventId, subscribe, taskEvents, emit } from './events.ts';
 import { phoneModel } from './phonemodel.ts';
@@ -203,7 +204,7 @@ export function makeServer(token: string) {
       // A note's conversation: talk (typed or spoken), or have Claude answer the note itself.
       const nm = url.pathname.match(/^\/api\/ideas\/([0-9a-f]{8})\/(say|voice|ask|add)$/);
       if (nm && req.method === 'POST' && nm[2] === 'add') return send(res, 200, { idea: addToIdea(nm[1], String((await body(req)).text ?? '')) });
-      if (nm && req.method === 'POST' && nm[2] === 'say') { const b = await body(req); learnFromMessage(String(b.text ?? '')); return send(res, 200, noteSay(nm[1], String(b.text ?? ''), b.code === true, b.late === true)); }
+      if (nm && req.method === 'POST' && nm[2] === 'say') { const b = await body(req); learnFromMessage(String(b.text ?? '')); return send(res, 200, noteSay(nm[1], String(b.text ?? ''), b.code === true, b.late === true, b.of ? String(b.of) : undefined)); }
       if (nm && req.method === 'POST' && nm[2] === 'ask') return send(res, 200, askNote(nm[1], (await body(req)).code === true));
       if (nm && req.method === 'POST' && nm[2] === 'voice') {
         if (!db.prepare('select 1 from ideas where id = ?').get(nm[1])) return send(res, 404, { error: 'that note was deleted' });
@@ -234,7 +235,7 @@ export function makeServer(token: string) {
       if (url.pathname === '/api/manager' && req.method === 'GET') return send(res, 200, managerView(String(url.searchParams.get('project') ?? ''), url.searchParams.has('lists')));
       if (url.pathname === '/api/manager/say' && req.method === 'POST') {
         const b = await body(req); learnFromMessage(String(b.text ?? ''));
-        return send(res, 200, managerSay(String(b.project ?? ''), String(b.text ?? ''), b.late === true));
+        return send(res, 200, managerSay(String(b.project ?? ''), String(b.text ?? ''), b.late === true, b.of ? String(b.of) : undefined));
       }
       const cm = url.pathname.match(/^\/api\/chats(?:\/([0-9a-f]{8}))?(?:\/(say|voice|keep|project|delete|stop))?$/);
       if (cm) {
@@ -242,7 +243,7 @@ export function makeServer(token: string) {
         if (req.method === 'GET' && !cid) return send(res, 200, { chats: listChats() });
         if (req.method === 'GET' && cid && !op) return send(res, 200, chatView(cid));
         if (req.method === 'POST' && (op === 'say' || (!cid && !op))) {
-          const b = await body(req); learnFromMessage(String(b.text ?? '')); return send(res, 200, say(cid ?? null, String(b.text ?? ''), b.project ? String(b.project) : null, null, false, null, { late: b.late === true }));
+          const b = await body(req); learnFromMessage(String(b.text ?? '')); return send(res, 200, say(cid ?? null, String(b.text ?? ''), b.project ? String(b.project) : null, null, false, null, { late: b.late === true, of: b.of ? String(b.of) : undefined }));
         }
         if (req.method === 'POST' && op === 'voice') {   // talk instead of typing: the words become your message
           const r = await speechToText(await raw(req, MAX_AUDIO), String(url.searchParams.get('ext') ?? 'wav'));
@@ -393,7 +394,8 @@ export function makeServer(token: string) {
           if (!it?.audio) return send(res, 422, { error: "There's no recording of this memo on the Mac to transcribe: it never fully arrived." });
           void transcribe(im[1], true); return send(res, 200, { ok: true });
         }
-        return send(res, 200, { item: act(im[1], await body(req)) });
+        const b = await body(req);
+        return send(res, 200, { item: b.change === true ? await changeThought(im[1], b) : act(im[1], b) });
       }
       // The phone's whole picture of tasks after a reconnect (it can't rely on replayed events alone: the replay holds the
       // latest 2,000, and a task removed here never sends one).
@@ -422,7 +424,7 @@ export function makeServer(token: string) {
         const b = await body(req); const id = am[1];
         if (am[2] === 'assess') return send(res, 200, { activity: reassess(id) });
         if (am[2] === 'build-agreed') return send(res, 200, { activity: buildAgreed(id) });
-        if (am[2] === 'say') { const r = activitySay(id, String(b.text ?? ''), b.late === true); return send(res, 200, { ...r, activity: getActivity(id) }); }
+        if (am[2] === 'say') { const r = activitySay(id, String(b.text ?? ''), b.late === true, b.of ? String(b.of) : undefined); return send(res, 200, { ...r, activity: getActivity(id) }); }
         if (am[2] === 'build') return send(res, 200, { activity: startBuild(id, b.background === true) });
         if (am[2] === 'background') return send(res, 200, { activity: setBackground(id, b.on !== false) });
         if (am[2] === 'done') return send(res, 200, { activity: markDone(id, b.on !== false) });
@@ -461,11 +463,14 @@ export function makeServer(token: string) {
       if (tm && req.method === 'GET' && tm[2] === 'changes') return send(res, 200, changes(tm[1]));
       if (tm && req.method === 'POST' && tm[2] === 'merge') return send(res, 200, { task: await merge(tm[1]) });
       if (tm && req.method === 'POST' && tm[2] === 'discard') return send(res, 200, { task: await discard(tm[1]) });
-      if (tm && req.method === 'POST' && tm[2] === 'resume') { const b = await body(req); learnFromMessage(String(b.message ?? '')); return send(res, 200, { task: resume(tm[1], b.message ? String(b.message) : 'continue') }); }
+      if (tm && req.method === 'POST' && tm[2] === 'resume') { const b = await body(req); learnFromMessage(String(b.message ?? '')); // choice: picked from the buttons under its question; another pick replaces it (takeback.ts).
+        return send(res, 200, { task: b.choice === true && b.message ? await pickForBuild(tm[1], String(b.message)) : resume(tm[1], b.message ? String(b.message) : 'continue') }); }
       if (tm && req.method === 'POST' && tm[2] === 'start') return send(res, 200, { task: startQueued(tm[1], []) });
       if (tm && req.method === 'POST' && tm[2] === 'autorun') { const b = await body(req); return send(res, 200, { task: setAutoRun(tm[1], !!b.on, b.when === 'reset' ? 'reset' : 'leftover') }); }
       if (tm && req.method === 'POST' && tm[2] === 'stop') return send(res, 200, { ok: true, ...stop(tm[1]) });
       if (tm && req.method === 'POST' && tm[2] === 'keep-waiting') { keepWaiting(tm[1]); return send(res, 200, { ok: true }); }
+      const ch = url.pathname.match(/^\/api\/approvals\/([0-9a-f]+)\/change$/);   // another answer, after it went on with one
+      if (req.method === 'POST' && ch) return send(res, 200, { approval: await changeAnswer(ch[1], (await body(req)).answers ?? {}) });
       const m = url.pathname.match(/^\/api\/approvals\/([0-9a-f]+)$/);
       if (req.method === 'POST' && m) {
         const b = await body(req);

@@ -17,6 +17,7 @@ import { buildStands, records, sameProject, shortly, type Rec } from './knowledg
 import { changes, merge } from './review.ts';
 import { linkedFolder, repoDir } from './folders.ts';
 import { obstacle, whereIs } from './git.ts';
+import type { Built } from './takeback.ts';
 import { GIT, withoutHeredocs } from './memory.ts';
 
 db.exec('create table if not exists manager_builds (task_id text primary key, chat_id text not null, title text not null, waiting integer not null default 1)');
@@ -202,31 +203,34 @@ export class Taps {
 
 // ---- Doing it ----
 
-/** Start what was tapped. New work gets a note first, so it is one thing in the list from the start. */
-async function begin(own: string, chatId: string, i: Input): Promise<string> {
+/** Start what was tapped. New work gets a note first, so it is one thing in the list from the start. `built` is told
+ *  what it set going, so another pick from the chat's buttons can take it back (takeback.ts). */
+async function begin(own: string, chatId: string, i: Input, built: (b: Built) => void): Promise<string> {
   const { sessionBuild, moreFor } = await import('./session.ts');
   const title = cut(String(i.title), 100), text = String(i.instructions).trim();
   const r = i.record ? recordOf(String(i.record)) : null, t = buildOf(r);
   const project = String(readyToBuild(own, i).card.project);
-  let how: 'started' | 'sent' | 'queued' = 'started', task: string | null = null;
+  const started = (task_id: string): Built => ({ how: 'started', task_id });
+  let b: Built;
   const note = (id: string) => {
     if (i.new_project) placeIdea(id, { new_project: project, based_on: i.based_on ? projectNamed(String(i.based_on)) : undefined });
     else if (!t && getIdea(id)!.project !== project) updateIdea(id, { project });
-    how = sessionBuild('note', id, text).how; task = getIdea(id)!.task_id;
+    return sessionBuild('note', id, text);
   };
   if (!r) {
     // The note's words are the instructions, so the build is told once: nothing extra goes with it.
     const made = createIdea({ project: i.new_project ? own : project, title, text, urgency: 'week', by: { project: 'you', urgency: 'ai' } });
     if (i.new_project) placeIdea(made.id, { new_project: project, based_on: i.based_on ? projectNamed(String(i.based_on)) : undefined });
     const { ideaToTask } = await import('./ideas.ts');
-    task = ideaToTask(made.id).task.id;
-  } else if (r.id.startsWith('note:')) note(r.id.slice(5));
-  else if (r.kind === 'activity') { const id = r.id.slice(9); how = sessionBuild('activity', id, text).how; task = getActivity(id)?.task_id ?? null; }
-  else if (t) { how = moreFor(t, null, text).how; task = t.id; }
-  else if (r.kind === 'thread') { const { buildThread } = await import('./threads.ts'); task = buildThread(r.id.slice(7), text).task.id; }
-  else { const { startTask } = await import('./agent.ts'); task = startTask(project, `${getTask(r.id.slice(6))!.prompt}\n\nThe developer's instruction for this build: ${text}`).id; }
-  if (task) db.prepare('insert into manager_builds (task_id, chat_id, title) values (?, ?, ?) on conflict(task_id) do update set chat_id = excluded.chat_id, title = excluded.title, waiting = 1').run(task, chatId, title);
-  return how === 'started' ? `Build started in ${project}. This chat hears when it ends.` : how === 'sent' ? 'Its build goes on with this. This chat hears when it ends.' : 'Its build is still working: it gets this the moment it finishes.';
+    b = started(ideaToTask(made.id).task.id);
+  } else if (r.id.startsWith('note:')) b = note(r.id.slice(5));
+  else if (r.kind === 'activity') b = sessionBuild('activity', r.id.slice(9), text);
+  else if (t) b = moreFor(t, null, text);
+  else if (r.kind === 'thread') { const { buildThread } = await import('./threads.ts'); b = started(buildThread(r.id.slice(7), text).task.id); }
+  else { const { startTask } = await import('./agent.ts'); b = started(startTask(project, `${getTask(r.id.slice(6))!.prompt}\n\nThe developer's instruction for this build: ${text}`).id); }
+  built(b);
+  db.prepare('insert into manager_builds (task_id, chat_id, title) values (?, ?, ?) on conflict(task_id) do update set chat_id = excluded.chat_id, title = excluded.title, waiting = 1').run(b.task_id, chatId, title);
+  return b.how === 'started' ? `Build started in ${project}. This chat hears when it ends.` : b.how === 'sent' ? 'Its build goes on with this. This chat hears when it ends.' : 'Its build is still working: it gets this the moment it finishes.';
 }
 
 async function bring(i: Input, seen: string): Promise<string> {
@@ -256,7 +260,7 @@ function lookBack(chatId: string, words: string): string {
 }
 
 /** The manager's own tools, beside the records and the buttons every chat has. */
-export function managerTools(o: { project: string; chatId: string; taps: Taps; stopped: () => boolean }) {
+export function managerTools(o: { project: string; chatId: string; taps: Taps; stopped: () => boolean; built: (b: Built) => void }) {
   const say = async (f: () => string | Promise<string>, not: string) => {
     try { return { content: [{ type: 'text' as const, text: await f() }] }; } catch (e) { return { content: [{ type: 'text' as const, text: `${not}: ${(e as Error).message}` }], isError: true }; }
   };
@@ -274,7 +278,7 @@ export function managerTools(o: { project: string; chatId: string; taps: Taps; s
         project: z.string().optional().describe('Only when it belongs in another of their projects: its name, exactly as listed.'),
         new_project: z.string().optional().describe('Only for an app of its own that does not exist yet: its name, lowercase words with dashes.'),
         based_on: z.string().optional().describe('With new_project: the existing project it takes after.') },
-      async a => say(() => { tapped(BUILD_TOOL, a); return begin(o.project, o.chatId, a); }, 'Not started'), { alwaysLoad: true }),
+      async a => say(() => { tapped(BUILD_TOOL, a); return begin(o.project, o.chatId, a, o.built); }, 'Not started'), { alwaysLoad: true }),
     tool('merge_build', 'Show the developer a card to merge a finished build into the project; it merges when they tap Merge. Only when they ask to merge.',
       { record: z.string().describe('The record whose build to merge, e.g. note:1a2b3c4d') },
       async a => say(() => bring(a, tapped(MERGE_TOOL, a)), 'Not merged'), { alwaysLoad: true }),

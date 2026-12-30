@@ -70,7 +70,7 @@ class NextStepCard extends StatelessWidget {
     Widget words(String t) => MarkdownBody(data: t, styleSheet: replyStyle(theme));
     Widget label(String t) => Padding(padding: const EdgeInsets.only(top: 10, bottom: 2), child: Text(t, style: theme.textTheme.labelLarge));
     Future<void> change(Json c) async => store.updateIdea(id, c);
-    Future<void> say(String t) => tellSent(context, store, store.taskSay(taskId, t));
+    Future<void> say(String t, {bool choice = false}) => tellSent(context, store, store.taskSay(taskId, t, choice: choice));
 
     final review = stage == 'review' && merge != 'nothing';
     final buttons = <Widget>[
@@ -119,7 +119,7 @@ class NextStepCard extends StatelessWidget {
           if (merge == 'conflict' && (n['conflicts'] as List?)?.isNotEmpty == true)
             Text(_files((n['conflicts'] as List).cast<String>()), style: theme.textTheme.bodySmall),
           if (ask.isNotEmpty) ...[label('Claude asks'), words(ask)],
-          if (options.isNotEmpty) OptionButtons(key: ValueKey('next-options-$taskId'), options: options, onSend: say),
+          if (options.isNotEmpty) OptionButtons(key: ValueKey('next-options-$taskId'), options: options, onSend: (t) => say(t, choice: true)),
           if (todo.isNotEmpty) ...[label('For you to do or check'), words(more > 0 ? lines.take(3).join('\n') : todo)],
           if (more > 0)
             Align(

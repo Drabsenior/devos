@@ -118,10 +118,10 @@ class _ManagerScreenState extends State<ManagerScreen> with TickerProviderStateM
     store.pickManager(p);
   }
 
-  void _say(String text) {
+  void _say(String text, {String? of}) {
     final p = _project;
     if (p == null) return;
-    store.managerSay(p, text);
+    store.managerSay(p, text, of: of);
     _toEnd();
   }
 
@@ -222,12 +222,24 @@ class _ManagerScreenState extends State<ManagerScreen> with TickerProviderStateM
   Widget _chat(BuildContext context, String p, String? chat) {
     final msgs = store.chatMessages[chat] ?? const <Json>[], last = msgs.lastOrNull;
     final writing = msgs.any((m) => m['status'] == 'writing');
+    // Buttons under a reply: the newest reply's, and the ones you picked from while you can still pick another (ADR 0031).
+    Widget buttons(Json m) => OptionButtons(
+          key: ValueKey('options-${m['id']}'),
+          options: replyOptions(m),
+          picked: pickedIn(replyOptions(m), msgs.where((x) => x['choice_of'] == m['id']).lastOrNull?['text'] as String?),
+          workDone: workDone(store, msgs, m),
+          onSend: (t) async => _say(t, of: m['id'] as String),
+        );
+    final fresh = replyOptions(last).isNotEmpty ? last : null, earlier = pickedReply(msgs);
     // Newest first: the list starts at the bottom and stays there as replies grow.
     final rows = <Widget>[
-      if (replyOptions(last).isNotEmpty)
-        OptionButtons(key: ValueKey('options-${last!['id']}'), options: replyOptions(last), onSend: (t) async => _say(t)),
+      if (fresh ?? earlier case final m?) buttons(m),
       for (final a in store.pendingChat(chat)) ApprovalCard(key: ValueKey('approval-${a['id']}'), store: store, approval: a),
-      for (final m in msgs.reversed) ChatBubble(key: ValueKey(m['id']), m: m, store: store),
+      for (final m in msgs.reversed) ...[
+        // With newer buttons at the end, the earlier ones stay under their own reply.
+        if (fresh != null && m['id'] == earlier?['id'] && m['id'] != fresh['id']) buttons(m),
+        ChatBubble(key: ValueKey(m['id']), m: m, store: store),
+      ],
     ];
     return LayoutBuilder(
       builder: (context, box) => MediaQuery(

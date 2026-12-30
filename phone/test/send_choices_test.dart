@@ -89,6 +89,9 @@ void main() {
     s.sorted('idea');
     await _settle(tester);
     expect(find.text('a dark mode'), findsOneWidget);
+    expect(find.text('Discard'), findsNothing);   // few buttons at first (ADR 0031)
+    await tester.tap(find.text('Other…'));
+    await _settle(tester);
     for (final b in ['Keep as note', 'Start task · demo', 'Chat', 'Discard']) {
       expect(find.text(b), findsOneWidget, reason: b);
     }
@@ -108,6 +111,8 @@ void main() {
     final s = await _open(tester);
     await _send(tester, 'add a footer');
     s.sorted('new_task');
+    await _settle(tester);
+    await tester.tap(find.text('Other…'));
     await _settle(tester);
     await tester.tap(find.text('Keep as note'));
     await _settle(tester);

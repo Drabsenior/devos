@@ -132,6 +132,23 @@ async function madeUp() {
   const bash = await reply(ask('BASH git merge devos/x'));
   check('merging by hand is sent to the card', /merge_build/.test(bash!.text) && mergesByHand('cd x && git -C y rebase main') && !mergesByHand('git log --merges; git merge-base a b; git status'), bash?.text);
 
+  // ---- Changing your mind about a button (ADR 0031): what a tapped card started is stopped and taken back
+  const offered = (mid: string) => db.prepare("insert into chat_messages (id, chat_id, role, text, status, at, options) values (?, ?, 'claude', 'Build or fix?', 'done', ?, '[]')").run(mid, b.cid, now());
+  const picked = async (input: object, of: string) => {
+    const r = managerSay('shop-app', call('start_build', input), false, of), k = await card(b.cid); answer(k!.id, 'allow');
+    const m = (await reply({ cid: b.cid, mid: r.messages.at(-1)!.id }))!;
+    return (JSON.parse((chatView(b.cid).messages.find(x => x.id === m.id) as any).built ?? '[]') as { how: string; task_id: string }[])[0];
+  };
+  const instead = async (of: string) => { const r = managerSay('shop-app', 'What is left instead?', false, of); return (await reply({ cid: b.cid, mid: r.messages.at(-1)!.id }))!.text; };
+  offered('pick0001'); const cart = await picked({ title: 'Add a cart', instructions: 'WAIT a cart' }, 'pick0001');
+  check('what a tapped card started is noted on the reply', cart?.how === 'started' && !!getTask(cart.task_id), JSON.stringify(cart));
+  const sw = await instead('pick0001');
+  check('another button under the same reply: that build is stopped and thrown away', getTask(cart.task_id)!.status === 'discarded' && /> Stopped the build in shop-app/.test(sw), sw);
+  const work = () => readFileSync(`${getTask(getIdea(idea.id)!.task_id!)!.worktree}/work.txt`, 'utf8'), before = work();
+  offered('pick0002'); const more = await picked({ record: `note:${idea.id}`, title: 'Dark mode', instructions: 'Darker' }, 'pick0002'); await ended(more.task_id);
+  const added = work() !== before, back = await instead('pick0002');
+  check('…and a build that went on with it gets its files back', more.how === 'sent' && added && work() === before && /put its files back/.test(back), back);
+
   // ---- Writing things down
   const w = await reply(ask(call('add_note', { title: 'Gift cards', text: 'Sell gift cards at Christmas' }))), gift = section('not_started').items.find(i => i.title === 'Gift cards');
   check('something for later is written down at once, without a card', !!gift && /Written down/.test(w!.text) && !pendingApprovals().length, w?.text);

@@ -8,6 +8,7 @@ import 'ideas_screen.dart';
 import 'screens.dart';
 import 'note_screen.dart' show showNote, NoteScreen;
 import 'busy.dart';
+import 'choices.dart' show confirmTakeBack;
 import 'kept.dart';
 import 'look.dart';
 import 'memo.dart' show kCutShort;
@@ -269,7 +270,7 @@ class _ThoughtCardState extends State<ThoughtCard> {
     context: context,
     isScrollControlled: true,
     showDragHandle: true,
-    builder: (_) => _ChooseSheet(
+    builder: (_) => ChooseSheet(
       store: widget.store,
       item: widget.item,
       // The sheet stays open, its button spinning, until the Mac has done it; then it closes (and opens the task).
@@ -405,6 +406,8 @@ class _ThoughtCardState extends State<ThoughtCard> {
                   Icon(Icons.check_circle, size: 18, color: Colors.green.shade400),
                   const SizedBox(width: 6),
                   Expanded(child: Text('Sent to ${widget.store.tasks[item['task_id']]?['project'] ?? 'a task'}', style: small)),
+                  if (item['chosen'] != null && !const [null, 'merged', 'discarded'].contains(widget.store.tasks[item['task_id']]?['status']))
+                    TextButton(onPressed: () => changePick(context, widget.store, item), child: const Text('Change')),
                   TextButton(
                     onPressed: () => Navigator.push(
                       context,
@@ -547,18 +550,93 @@ class _Suggestion extends StatelessWidget {
 
 String _short(String s) => s.length > 60 ? '${s.substring(0, 60)}…' : s;
 
+/// What was picked for a thought, in a few words: "Fix it · widget".
+String pickedLabel(Json item) {
+  final c = item['chosen'] == null ? const <String, dynamic>{} : Store.decode(item['chosen'] as String);
+  final s = item['suggestion'] == null ? null : Store.decode(item['suggestion'] as String);
+  final project = c['project'] == null ? '' : ' · ${projectLabel(c['project'] as String)}';
+  return switch (c['action']) {
+    'start' => '${s?['kind'] == 'fix' ? 'Fix it' : 'Start task'}$project',
+    'queue' => 'Queue$project',
+    'follow_up' => 'Continue task$project',
+    'new_project' => 'New project$project',
+    'idea' => 'Keep as note$project',
+    'chat' => 'Chat',
+    'dismiss' => 'Discard',
+    _ => 'Something else',
+  };
+}
+
+/// The thought behind a task or a note, when you picked where it went and can still pick something else.
+Json? pickedThought(Store store, {String? taskId, String? ideaId}) {
+  if (taskId != null && const [null, 'merged', 'discarded'].contains(store.tasks[taskId]?['status'])) return null;
+  if (ideaId != null && store.ideas[ideaId]?['task_id'] != null) return null;
+  return store.inbox.values
+      .where((i) => i['chosen'] != null && (taskId != null ? i['status'] == 'sent' && i['task_id'] == taskId : i['status'] == 'filed' && i['idea_id'] == ideaId))
+      .lastOrNull;
+}
+
+/// "You picked: Fix it. Change" (ADR 0031).
+class PickedLine extends StatelessWidget {
+  const PickedLine({super.key, required this.store, required this.item, this.replace = true});
+  final Store store;
+  final Json item;
+  /// It's on the page of what was picked: what comes next takes its place.
+  final bool replace;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 12, 0),
+        child: Row(children: [
+          Expanded(child: Text('You picked: ${pickedLabel(item)}', maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.bodySmall)),
+          TextButton(onPressed: () => changePick(context, store, item, replace: replace), child: const Text('Change')),
+        ]),
+      );
+}
+
+/// Pick something else for a thought that already went somewhere: the first is stopped and taken back, then this one
+/// starts from the beginning.
+void changePick(BuildContext context, Store store, Json item, {bool replace = false}) {
+  final nav = Navigator.of(context), id = item['id'] as String;
+  showModalBottomSheet(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    builder: (sheet) => ChooseSheet(
+      store: store,
+      item: item,
+      onChoice: (c, open) async {
+        final status = store.tasks[item['task_id']]?['status'];
+        if (const ['done', 'failed', 'interrupted', 'waiting_you', 'needs_you'].contains(status) && !await confirmTakeBack(sheet, 'Instead of: ${pickedLabel(item)}')) return;
+        if (!sheet.mounted) return;
+        try {
+          if (!await actOrCopy(sheet, store, id, {...c, 'change': true})) return;
+        } catch (e) {
+          if (sheet.mounted) showError(sheet, e);
+          return;
+        }
+        if (sheet.mounted) Navigator.pop(sheet);
+        final now = store.inbox[id], taskId = now?['task_id'] as String?, ideaId = now?['idea_id'] as String?;
+        final Widget? page = open && taskId != null ? TaskScreen(store: store, taskId: taskId) : ideaId != null ? NoteScreen(store: store, ideaId: ideaId) : null;
+        if (replace && nav.canPop()) nav.pop();
+        if (page != null) nav.push(MaterialPageRoute(builder: (_) => page));
+      },
+    ),
+  );
+}
+
 /// Every other place a thought can go.
-class _ChooseSheet extends StatefulWidget {
-  const _ChooseSheet({required this.store, required this.item, required this.onChoice});
+class ChooseSheet extends StatefulWidget {
+  const ChooseSheet({super.key, required this.store, required this.item, required this.onChoice});
   final Store store;
   final Json item;
   final Future<void> Function(Json choice, bool open) onChoice;
 
   @override
-  State<_ChooseSheet> createState() => _ChooseSheetState();
+  State<ChooseSheet> createState() => _ChooseSheetState();
 }
 
-class _ChooseSheetState extends State<_ChooseSheet> {
+class _ChooseSheetState extends State<ChooseSheet> {
   String? _project;
   String? _ideaProject;
   Json? _s;
@@ -578,7 +656,7 @@ class _ChooseSheetState extends State<_ChooseSheet> {
   Widget build(BuildContext context) {
     final store = widget.store;
     final theme = Theme.of(context);
-    final recent = store.sortedTasks.where((t) => _followable.contains(t['status'])).take(5).toList();
+    final recent = store.sortedTasks.where((t) => _followable.contains(t['status']) && t['id'] != widget.item['task_id']).take(5).toList();
     final pad = MediaQuery.of(context);
     return Padding(
       padding: EdgeInsets.fromLTRB(
@@ -611,28 +689,23 @@ class _ChooseSheetState extends State<_ChooseSheet> {
             ),
             const Divider(height: 24),
             Text('New task in a project', style: theme.textTheme.titleSmall),
-            Row(
-              children: [
-                Expanded(
-                  child: DropdownButton<String>(
-                    isExpanded: true,
-                    value: _project,
-                    items: [for (final p in store.projects) DropdownMenuItem(value: p, child: Text(p))],
-                    onChanged: (v) => setState(() => _project = v),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                BusyButton(
-                  onPressed: _project == null ? null : () => widget.onChoice({'action': 'start', 'project': _project}, true),
-                  label: Text(lastInFolder ? 'Start in your folder' : 'Start in a copy'),
-                ),
-                const SizedBox(width: 6),
-                BusyButton.outlined(
-                  onPressed: _project == null ? null : () => widget.onChoice({'action': 'queue', 'project': _project}, false),
-                  label: const Text('Queue'),
-                ),
-              ],
+            // The picker on a line of its own: beside both buttons there was no room for it on a phone.
+            DropdownButton<String>(
+              isExpanded: true,
+              value: _project,
+              items: [for (final p in store.projects) DropdownMenuItem(value: p, child: Text(p, overflow: TextOverflow.ellipsis))],
+              onChanged: (v) => setState(() => _project = v),
             ),
+            Wrap(spacing: 8, runSpacing: 4, children: [
+              BusyButton(
+                onPressed: _project == null ? null : () => widget.onChoice({'action': 'start', 'project': _project}, true),
+                label: Text(lastInFolder ? 'Start in your folder' : 'Start in a copy'),
+              ),
+              BusyButton.outlined(
+                onPressed: _project == null ? null : () => widget.onChoice({'action': 'queue', 'project': _project}, false),
+                label: const Text('Queue'),
+              ),
+            ]),
             if (recent.isNotEmpty) ...[
               const Divider(height: 24),
               Text('Follow up on a task', style: theme.textTheme.titleSmall),
@@ -656,7 +729,10 @@ class _ChooseSheetState extends State<_ChooseSheet> {
               label: Text('${newProjectLabel(_s)}…'),
             ),
             const Divider(height: 24),
-            BusyButton.text(onPressed: () => widget.onChoice({'action': 'dismiss'}, false), label: const Text('Dismiss')),
+            Wrap(spacing: 8, children: [
+              BusyButton.text(onPressed: () => widget.onChoice({'action': 'chat'}, false), label: const Text('Chat about it')),
+              BusyButton.text(onPressed: () => widget.onChoice({'action': 'dismiss'}, false), label: const Text('Dismiss')),
+            ]),
           ],
         ),
       ),

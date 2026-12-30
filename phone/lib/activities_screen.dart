@@ -478,8 +478,8 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
         return s;
       };
 
-  Sent _ask(String text, {String? audio}) {
-    final s = store.activitySay(widget.id, text, audio: audio);
+  Sent _ask(String text, {String? audio, String? of}) {
+    final s = store.activitySay(widget.id, text, audio: audio, of: of);
     _toBottom();
     return s;
   }
@@ -677,7 +677,7 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
                       child: Text('Ask about it, or tell Claude to build it: you decide the scope. ⋮ → Investigate: Claude reads the code and tells you what\'s going on.',
                           style: theme.textTheme.bodySmall),
                     ),
-                  ...sessionTimeline(context, store, chatId: cid, taskId: taskId, onSay: (t) async => _ask(t)),
+                  ...sessionTimeline(context, store, chatId: cid, taskId: taskId, onSay: (t, {of}) async => _ask(t, of: of)),
                 ]),
               ),
               SessionComposer(

@@ -15,12 +15,13 @@ import { randomBytes } from 'node:crypto';
 import { CLAUDE_BIN, DATA, PROJECTS_DIR, agentEnv } from './config.ts';
 import { claudeChoice, learnModel, modelLabel, AUTO } from './claude.ts';
 import { chatPick, deployPick } from './auto.ts';
+import { replyRule, readStyle, STYLES } from './reply.ts';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, resolve, relative } from 'node:path';
 import { db, now, getTask } from './db.ts';
 import { emit, flash } from './events.ts';
-import { GENERAL, createIdea, listIdeas, getIdea, linkChat, touchIdea, addToIdea, hasCode } from './ideas.ts';
+import { GENERAL, createIdea, listIdeas, getIdea, linkChat, touchIdea, addToIdea, hasCode, updateIdea, placeIdea } from './ideas.ts';
 import { projectsWithDescriptions } from './inbox.ts';
 import { gitNote, obstacle, whereIs, withGit } from './git.ts';
 import { getActivity } from './ingest.ts';
@@ -31,6 +32,7 @@ import { queueAsk, dropAsk, describe, answer as answerAsk } from './asks.ts';
 import { optionsTool, beforeOptions, BUILD_TOOL, OPTIONS_TOOL, OPTIONS_RULE, DEPLOY_RULE } from './options.ts';
 import { isBriefChat, briefSystem, briefTools } from './threads.ts';
 import { projectKnowledge, projectFolder, refsText } from './context.ts';
+import { matching, overview, recordsRule, recordTools, standOf, RECORD_TOOLS } from './knowledge.ts';
 
 // Gemini 3.5 Flash: answered in about 3 s (2026-12-14). "gemini-flash-latest" timed out at 60 s the same day.
 const GEMINI_CHAT = process.env.DEVOS_GEMINI_CHAT_MODEL ?? 'gemini-3.5-flash';
@@ -57,7 +59,7 @@ export function chatView(cid: string) {
 }
 
 export function deleteChat(cid: string) {
-  for (const w of holding.get(cid) ?? []) w.end();
+  stopReply(cid);
   db.prepare('delete from chat_messages where chat_id = ?').run(cid); db.prepare('delete from chats where id = ?').run(cid);
   emit(null, 'chat_deleted', { id: cid });
 }
@@ -70,20 +72,6 @@ function setSetting(k: string, v: string | null) {
   else db.prepare('insert into settings (key, value) values (?, ?) on conflict(key) do update set value = excluded.value').run(k, v);
 }
 
-/** Ready-made answer styles; any mix, plus their own words. */
-export const STYLES: Record<string, string> = {
-  'Short': 'Keep it short: the answer first, then only what they need.',
-  'Plain language': 'Explain in plain, everyday words; avoid jargon, or explain a term in a few words when it is needed.',
-  'Step by step': 'Lay out reasoning or instructions as numbered steps.',
-  'With examples': 'Give a concrete example for each main point.',
-  'Technical': 'Go into technical detail: names, APIs, trade-offs and edge cases.',
-  'Challenge me': 'Push back on weak ideas and point out risks they may be missing.',
-};
-type Style = { presets: string[]; text: string };
-function readStyle(key: string): Style | null {
-  const v = getSetting(key); if (!v) return null;
-  try { const j = JSON.parse(v); return { presets: (j.presets ?? []).filter((p: string) => p in STYLES), text: String(j.text ?? '') }; } catch { return null; }
-}
 export type Engine = 'claude' | 'gemini';
 /** Whether Gemini may use Google Search now (off for a day after a quota refusal). */
 const geminiSearch = () => (getSetting('gemini_search_off_until') ?? '') < new Date().toISOString();
@@ -108,53 +96,48 @@ export function setChatPrefs(b: { engine?: string; scope?: string; project?: str
   return chatPrefs(b.project ?? null);
 }
 
-/** The style for a chat: everywhere, then the project's on top. */
-function styleFor(project: string | null): string {
-  const parts = [readStyle('chat_style'), project && project !== GENERAL ? readStyle(`chat_style:${project}`) : null]
-    .flatMap(s => s ? [...s.presets.map(p => STYLES[p]), ...(s.text ? [s.text] : [])] : []);
-  return parts.length ? `\nHow they want answers (follow this):\n${parts.map(p => `- ${p}`).join('\n')}` : '';
-}
-
 /** What they've been doing lately, so a question like "the thing I noted this morning" makes sense. */
 function recentActivity(): string {
   const since = new Date(Date.now() - 7 * 86_400_000).toISOString();
   const day = (iso: string) => new Date(iso).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-  const notes = db.prepare("select project, title, status, created_at from ideas where created_at > ? and status != 'dropped' and merged_into is null order by created_at desc limit 15")
-    .all(since) as { project: string; title: string; status: string; created_at: string }[];
-  const tasks = (db.prepare('select project, status, prompt, created_at from tasks where created_at > ? order by created_at desc limit 10').all(since)) as
-    { project: string; status: string; prompt: string; created_at: string }[];
+  const notes = db.prepare("select id, project, title, created_at from ideas where created_at > ? and status != 'dropped' and merged_into is null order by created_at desc limit 15")
+    .all(since) as { id: string; project: string; title: string; created_at: string }[];
+  const tasks = (db.prepare('select id, project, prompt, created_at from tasks where created_at > ? order by created_at desc limit 10').all(since)) as
+    { id: string; project: string; prompt: string; created_at: string }[];
   const lines = [
-    ...notes.map(n => ({ at: n.created_at, line: `${day(n.created_at)}: noted in ${n.project}: "${n.title}" (${n.status})` })),
-    ...tasks.map(t => ({ at: t.created_at, line: `${day(t.created_at)}: task in ${t.project} (${t.status}): ${t.prompt.replace(/\s+/g, ' ').slice(0, 100)}` })),
+    ...notes.map(n => ({ at: n.created_at, line: `${day(n.created_at)}: noted in ${n.project}: "${n.title}" (${standOf('note', n.id)})` })),
+    ...tasks.map(t => ({ at: t.created_at, line: `${day(t.created_at)}: task in ${t.project} (${standOf('build', t.id)}): ${t.prompt.replace(/\s+/g, ' ').slice(0, 100)}` })),
   ].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 20).map(x => `- ${x.line}`);
   return lines.join('\n');
 }
 
 /** `full`: the chat has the Mac's full access, working in `folder` (null: a note with no project folder). */
 type Full = { folder: string | null; started: boolean };
-function system(project: string | null, ideaId: string | null = null, full: Full | null = null, web = false, activityId: string | null = null) {
+function system(project: string | null, ideaId: string | null = null, full: Full | null = null, web = false, activityId: string | null = null, asked = '') {
   const note = ideaId ? getIdea(ideaId) : undefined;
   const act = activityId ? getActivity(activityId) : undefined;
   const projects = projectsWithDescriptions().filter(p => p.name !== GENERAL)
     .map(p => `- ${p.name}${p.description ? `: ${p.description}` : ''}${p.has_code ? '' : ' (notes only)'}`).join('\n');
-  const notes = project ? listIdeas().filter(i => i.project === project && i.id !== ideaId && i.kind !== 'reminder' && !['deployed', 'dropped'].includes(i.status as string)).slice(0, 40)
-    .map(i => `- [${i.status}, ${i.urgency}] ${i.title}`).join('\n') : '';
+  const self = activityId ? `activity:${activityId}` : ideaId ? `note:${ideaId}` : null;
+  const records = overview(project, self), about = matching(asked, project, self);
   const recent = recentActivity();
-  const known = projectKnowledge(project);
+  const known = projectKnowledge(project), gemini = web && !note && !act && engine() === 'gemini';
   const related = note ? refsText(note.refs, projectFolder(note.project)) : '';
   return `You are a sharp thinking partner for a solo developer who runs many projects at once and keeps lots of ideas.
 They talk to you from their phone, often by voice, so a message may ramble, repeat itself or contain a misheard word
 ("future" for "feature"): work out what they mean and answer that.
 ${gitNote(!(web && engine() === 'gemini'))}
 
-How to answer:
-- Start with the answer itself, in one bold line. No preamble. Don't describe yourself, how you read their message or
-  what you can't do, unless it changes the answer.
-- Use Markdown so it's easy to scan on a phone: short paragraphs, "- " bullets, numbered steps, **bold** for the key
-  words, \`code\` for names and commands, "### " headings only in longer answers, fenced code blocks for code.
+${replyRule(project)}
+
+In this chat:
+- The first sentence, the answer, is in bold. Don't describe yourself, how you read their message or what you can't do,
+  unless it changes the answer. Answer only their latest message, not again what was answered before.
+- Markdown shows: "- " bullets, numbered steps, \`code\` for names and commands, fenced code blocks for code.
 - Be concrete and practical. Say plainly when something is a guess.
 - End with one good question only when it would help them decide.
 - ${OPTIONS_RULE}
+- ${recordsRule(!gemini).replace(/\n/g, '\n  ')}
 ${canBuild(note, act) ? `- They never switch between asking and building: tell from their words which one they want. A question, a "should we",
   "how would you" or "what do you think": answer it. When they tell you to build, implement, fix, add or change something
   ("build it", "go ahead", "do it", "fix the footer"), call start_build right away, with complete instructions: what to
@@ -162,13 +145,19 @@ ${canBuild(note, act) ? `- They never switch between asking and building: tell f
   own branch, which they review and merge. Don't ask first, don't offer it, and
   don't do the build's work yourself here. Then say in one or two lines what you handed over. A build that is still
   working gets it when it finishes; a finished or merged one goes on from where it stopped. When you can't tell whether
-  they want it built now, answer and ask that one question.` : full ? `- When they ask you to change, fix or run something here, do it: ${howToBuild(note, act)}` : `- You don't change code in this chat. When they ask you to implement, fix or build something, don't refuse or explain:
-  ${howToBuild(note, act)}`}${styleFor(project)}
+  they want it built now, answer and ask that one question.` : movable(note, act) ? `- This note is filed under "${note!.project}", which has no code on this Mac. Questions: just answer them. When they
+  ask you to fix, build or change something, work out which of their projects with code it is about (in the list below,
+  the ones not marked "(notes only)"), call move_note with that project, then start_build right away with complete
+  instructions and nothing about git. For an app of its own that doesn't exist yet, call start_build with new_project
+  instead (and based_on, the project it takes after). Say in one line where you moved it and that the build started. If you can't tell
+  which project, ask that one question, naming the two or three likeliest.` : full ? `- When they ask you to change, fix or run something here, do it: ${howToBuild(note, act)}` : `- You don't change code in this chat. When they ask you to implement, fix or build something, don't refuse or explain:
+  ${howToBuild(note, act)}`}
 ${web ? `- When the answer depends on recent facts (news, new tools, releases, prices, current APIs), search the web first,
   then name your sources briefly at the end.` : ''}
 ${full ? `You are Claude Code on their Mac, with the same access as when they sit at it: every tool, their settings, memory and
 instructions, the web, and every project (folders below). ${full.folder ? 'Your working folder is this project\'s.' : 'This chat has no project folder: use full paths.'}
-- Look before answering: search, read the few files that matter, run what settles it, and name them. When the answer lies
+- Look before answering: search, read the few files that matter, run what settles it. Look only as far as the question
+  needs: a simple one is answered from the one or two files that hold the answer, right away. When the answer lies
   in another project (the backend a frontend calls, how they solved it elsewhere), open it; never say you can't see it.
   For "is it deployed?", check git, the deploy config and, the way their memory describes, the server.
 - Run what answers the question yourself (git, logs, a test run). Change files yourself only when they say to do it here,
@@ -191,7 +180,7 @@ ${projects || '(none listed yet)'}
 ${full ? `\nWhere their code is:\n${projectFolders()}\n` : ''}${recent ? `\nWhat they've been doing lately (newest first):\n${recent}\n` : ''}${note ? `\nThis conversation is about their note in ${note.project === GENERAL ? 'no particular project' : `"${note.project}"`} (${note.status}, ${note.urgency ?? 'no urgency'}):
 "${note.title}"
 ${note.text}${related ? `\n\nWhat the note refers to (found by DevOS from its words):\n${related}` : ''}` : ''}
-${project && project !== GENERAL ? `\nOther open notes in "${project}":\n${notes || '(none)'}` : ''}${act ? activityContext(act) : ''}${known.text ? `
+${records ? `\nWhat DevOS has recorded in "${project}", and where each stands:\n${records}` : ''}${about ? `\n\nRecords in any project that share words with their latest message (some may be unrelated):\n${about}` : ''}${act ? activityContext(act) : ''}${known.text ? `
 
 What Claude Code at the Mac knows about "${project}" before anything is typed: the project's instructions and Claude's
 memory of it. Use it as you would there; when a memory note matters to the answer, open it with Read before relying on it.
@@ -202,20 +191,50 @@ ${known.text}` : ''}`;
 // to a "Build it" button the page didn't have). Keep in step with note_screen.dart and activities_screen.dart.
 /** A conversation whose builds DevOS can start: an activity's, or a note's in a project with code. */
 const canBuild = (note: ReturnType<typeof getIdea>, act: ReturnType<typeof getActivity>) => !!act || !!note?.has_code;
+/** A note filed under a project without code (2026-12-24: a memo about the DevOS desktop app went to "devos-spikes", and
+ *  "fix it" then did nothing): Claude moves it to the project it is about, then builds. Not when the code exists but
+ *  macOS keeps DevOS out of its folder: moving wouldn't help, and the chat says why instead. */
+const movable = (note: ReturnType<typeof getIdea>, act: ReturnType<typeof getActivity>) => {
+  if (act || !note || note.has_code) return false;
+  const w = whereIs(note.project); return !(w && obstacle(w));
+};
+const MOVE_TOOL = 'mcp__devos__move_note';
 /** No Ask/Build switch (asked 2026-12-23: "if I tell it to build it should build, if I ask a question it should answer"):
  *  Claude tells which from their words and starts the build itself, the way the box's Build did (session.ts). */
-function chatTools(owner: { kind: 'note' | 'activity'; id: string } | null, save: Parameters<typeof optionsTool>[0], undecided: () => boolean) {
-  if (!owner) return createSdkMcpServer({ name: 'devos', version: '1.0.0', tools: [optionsTool(save)] });
+function chatTools(owner: { kind: 'note' | 'activity'; id: string } | null, save: Parameters<typeof optionsTool>[0], undecided: () => boolean, stopped: () => boolean, builds = true) {
+  const look = recordTools(owner && `${owner.kind}:${owner.id}`);
+  if (!owner || !builds) return createSdkMcpServer({ name: 'devos', version: '1.0.0', tools: [optionsTool(save), ...look] });
   const { kind, id } = owner;
   return createSdkMcpServer({ name: 'devos', version: '1.0.0', tools: [
-    optionsTool(save),
+    optionsTool(save), ...look,
+    ...(kind === 'note' ? [tool('move_note', 'Move this note, with its conversation, to the project it is really about: one of their projects with code. Then start_build can build it there.',
+      { project: z.string().describe("The project's name, exactly as listed") },
+      async a => {
+        try {
+          if (!hasCode(a.project)) throw new Error(`"${a.project}" has no code on this Mac: pick one of their projects with code`);
+          updateIdea(id, { project: a.project });
+          return { content: [{ type: 'text' as const, text: `Moved to ${a.project}.` }] };
+        } catch (e) { return { content: [{ type: 'text' as const, text: `Not moved: ${(e as Error).message}` }], isError: true }; }
+      })] : []),
     tool('start_build', "Start the build of what the developer told you to build (or hand it to this conversation's build, which goes on from where it is), with complete instructions.",
-      { instructions: z.string().describe('What to build or fix, with every decision settled in the conversation. Leave git out (branches, commits, pushes): the build works on its own branch, and the developer reviews and merges it.') },
+      { instructions: z.string().describe('What to build or fix, with every decision settled in the conversation. Leave git out (branches, commits, pushes): the build works on its own branch, and the developer reviews and merges it.'),
+        ...(kind === 'note' ? {
+          new_project: z.string().optional().describe('Only when they want it as a new project of its own: its name, lowercase words with dashes. DevOS creates it and the note moves there.'),
+          based_on: z.string().optional().describe('With new_project: the existing project it takes after, exactly as listed. The build reads it as the reference and leaves it unchanged.'),
+          here: z.boolean().optional().describe("True when they said it belongs inside the note's present project."),
+        } : {}) },
       async a => {
         await new Promise(r => setTimeout(r, 700));   // the rest of this message, where the buttons may be, arrives in pieces
         if (undecided()) return { content: [{ type: 'text' as const, text: 'Not started: in the same message you offered them a choice, so they have not told you to build yet. Write your reply and wait. (If they did tell you to build it, call start_build again by itself.)' }], isError: true };
         try {
           const { sessionBuild } = await import('./session.ts');
+          if (stopped()) return { content: [{ type: 'text' as const, text: 'Not started: they pressed Stop.' }], isError: true };
+          const note = kind === 'note' ? getIdea(id) : undefined, hint = note?.start_hint, w = a as { new_project?: string; based_on?: string; here?: boolean };
+          // DevOS only guessed where this belongs (2026-12-25): the developer says before anything starts.
+          if (note && !note.task_id && hint?.unsure && !w.new_project && !w.here) return { content: [{ type: 'text' as const, text: `Not started: DevOS only guessed the project (${note.project}) and isn't sure. `
+            + `If they already said where it goes, call start_build again with new_project (and based_on), or here: true. Otherwise ask them now, with offer_options: ${hint.new_name ? `a new project "${hint.new_name}"${hint.based_on ? ` based on ${hint.based_on}` : ''}` : 'a new project of its own (suggest a name)'}, or inside ${note.project}.` }], isError: true };
+          if (note && !note.task_id && w.new_project) placeIdea(id, { new_project: w.new_project, based_on: w.based_on });
+          else if (note && w.here) placeIdea(id, { project: note.project });
           const r = sessionBuild(kind, id, a.instructions);
           const said = r.how === 'started' ? 'Build started; it shows in this conversation.' : r.how === 'sent' ? 'Sent to the build: it goes on from where it stopped.'
             : 'The build is still working: it gets this the moment it finishes.';
@@ -277,7 +296,7 @@ function update(mid: string, f: Partial<Msg>) {
 }
 
 /** Add your message, then stream Claude's answer to the phone ('chat' events). Returns at once with both messages. */
-export function say(cid: string | null, text: string, project: string | null = null, ideaId: string | null = null, code = false, activityId: string | null = null) {
+export function say(cid: string | null, text: string, project: string | null = null, ideaId: string | null = null, code = false, activityId: string | null = null, how: { investigate?: boolean; late?: boolean } = {}) {
   text = text.trim(); if (!text) throw new Error('say something first');
   const t = now();
   if (!cid) {
@@ -287,8 +306,9 @@ export function say(cid: string | null, text: string, project: string | null = n
   }
   const c = getChat(cid); if (!c) throw new Error('no such chat');
   // A card waits in this chat: a plain yes, typed or said, is the tap (they're looking at the exact command). Anything
-  // else ends the wait: nothing runs, and Claude answers what they said.
-  const held = [...holding.get(cid) ?? []], yes = held.length === 1 && JUST_YES.test(text);
+  // else ends the wait: nothing runs, and Claude answers what they said. `late`: it waited on the phone for the Mac, so it
+  // was said before this card was there: never a yes to it.
+  const held = [...holding.get(cid) ?? []], yes = !how.late && held.length === 1 && JUST_YES.test(text);
   if (!yes) for (const h of held) h.end();
   const you: Msg = { id: id(), chat_id: cid, role: 'you', text, status: 'done', error: null, cost_usd: null, at: t };
   const reply: Msg = { id: id(), chat_id: cid, role: 'claude', text: '', status: 'writing', error: null, cost_usd: null, at: new Date(Date.parse(t) + 1).toISOString() };
@@ -303,7 +323,13 @@ export function say(cid: string | null, text: string, project: string | null = n
   const ideaOf = getChat(cid)!.idea_id; if (ideaOf && getIdea(ideaOf)) touchIdea(ideaOf);
   emit(null, 'chat', { chat: getChat(cid), message: you });
   emit(null, 'chat', { chat: getChat(cid), message: reply });
-  void withGit(c.project, messages(cid).filter(m => m.role === 'you').slice(-4).map(m => m.text), () => answer(c, reply, code));
+  // Stop can come before anything is under way (git is read first): answer() then finds nothing left to do.
+  writing.set(reply.id, { chat: cid, stop: () => {
+    writing.delete(reply.id);
+    update(reply.id, { text: STOPPED, status: 'done' });
+    emit(null, 'chat', { chat: getChat(cid), message: db.prepare('select * from chat_messages where id = ?').get(reply.id) });
+  } });
+  void withGit(c.project, messages(cid).filter(m => m.role === 'you').slice(-4).map(m => m.text), () => answer(c, reply, code, !!how.investigate));
   return { chat: getChat(cid)!, messages: [you, reply] };
 }
 
@@ -392,16 +418,47 @@ export function onlyLooks(command: string, root: string): boolean {
 }
 
 const EDITS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+export const INVESTIGATE_MINUTES = 15;
 const hostOf = (url: unknown) => { try { return new URL(String(url)).host; } catch { return String(url ?? ''); } };
 
 /** The cards a chat waits on (asks.ts), and how to end the wait. */
 type Held = { ask: string; end: () => void };
-const holding = new Map<string, Set<Held>>();
+export const holding = new Map<string, Set<Held>>();
+/** The replies being written now, by message id, and how to stop each. */
+const writing = new Map<string, { chat: string; stop: () => void }>();
+export const STOPPED = '> Stopped.';
+
+/** The phone's Stop (ADR 0020): the reply ends here with what it has written, its process and any card it waits on go
+ *  with it, and nothing it did is undone. It counts as said, so the next message can redirect it. `mid` names the reply,
+ *  so a Stop that arrives late (sent again after a dropped connection) can't end a newer one. */
+export function stopReply(cid: string, mid: string | null = null) {
+  const c = getChat(cid); if (!c) throw new Error('no such chat');
+  for (const [rid, w] of writing) if (w.chat === cid && (!mid || rid === mid)) w.stop();
+  const message = mid ? db.prepare('select * from chat_messages where id = ? and chat_id = ?').get(mid, cid) as Msg | undefined : undefined;
+  return { state: 'stopped', chat: c, ...(message ? { message } : {}) };
+}
 /** Nothing but a yes: "Yes, deploy it", "ok go ahead". Not "ok but change the footer first". */
 const JUST_YES = /^\W*(yes|yeah|yep|yup|ok|okay|sure|go ahead|go for it|do it|please do|approved?|confirm(ed)?|(run|push|deploy|publish|ship) it|deploy|push)([\s,.!]+(yes|please|go ahead|go for it|do it|(run|push|deploy|publish|ship)( it)?( now)?|now|thanks|thank you))*\W*$/i;
 export const isJustYes = (text: string) => JUST_YES.test(text);
 
-async function answer(c: Chat, reply: Msg, code = false) {
+/** What an investigation is told beside the developer's tap (ingest.ts): look only, then the finding, the fix, and
+ *  their next step as buttons. Nobody is watching while it runs, so nothing waits for a tap and nothing changes. */
+const INVESTIGATE = `(DevOS: an investigation from the developer's queue. Look only: read, search, the git history and read-only
+commands. Change nothing and start nothing (no edits, installs, builds, tests that write, deploys): nobody is watching
+while it runs, and they decide what happens next when they read it. The cause may sit in another of their projects (the
+frontend, app or widget this one serves, or the backend it calls): their folders are listed in your instructions, so look
+there too.
+Write it for their phone:
+- The first line, in bold: what you found, in one sentence (the cause; or that it is already done, or isn't code work).
+- What's going on: what the code does today and why that gives this, naming the files (path:line).
+- The fix: what to change and where, and how big a job it is.
+- Then the decisions the fix depends on that the code can't tell you (what a client should see, which of two ways),
+  each as a question.
+End with buttons (offer_options): your first question's answers when there is one, otherwise the next step, e.g. "Build
+the fix" (send: "Build the fix you found") and "Not now" (send: "Not now: I'll come back to this").)`;
+
+async function answer(c: Chat, reply: Msg, code = false, investigate = false) {
+  const turn = writing.get(reply.id); if (!turn) return;   // stopped before it began
   // The sandbox copy, or the real folder the developer linked to this project; with neither, no folder of its own.
   // An activity with a build not merged yet: the chat reads the build's own copy (its branch), so "is it built? tested?"
   // is answered from the changes, not from the main folder that doesn't have them yet (2026-12-17).
@@ -419,20 +476,37 @@ async function answer(c: Chat, reply: Msg, code = false) {
   const transcript = past.map(m => `${m.role === 'you' ? 'Developer' : 'You'}: ${m.text}`).join('\n\n');
   // Each reply is a new session: without this, what their instructions say to do at the start of one comes with every answer.
   const underWay = root ? '(DevOS: this conversation is under way. No start-of-conversation reminders or checklists in this reply.)\n\n' : '';
-  const prompt = transcript ? `The chat so far:\n\n${transcript}\n\n${underWay}Developer: ${last.text}` : last.text;
+  const prompt = (transcript ? `The chat so far:\n\n${transcript}\n\n${underWay}Developer: ${last.text}` : last.text) + (investigate && root ? `\n\n${INVESTIGATE}` : '');
   let text = ''; let lastSent = 0;
-  let over = false, q: ReturnType<typeof query> | null = null;   // over: they said something else instead of tapping a card
+  let over = false, q: ReturnType<typeof query> | null = null;   // over: ended by them (Stop, or something else said at a card)
+  const cut = new AbortController(), asks = new Map<string, string>();   // asks: its cards still waiting, and what each would do
   const taps: string[] = [], words = beforeOptions(); let options: string | null = null;   // what they tapped; the reply's buttons
   const push = (force = false) => {   // a few updates a second is plenty for the phone
-    if (!force && Date.now() - lastSent < 250) return;
+    if (over || (!force && Date.now() - lastSent < 250)) return;
     lastSent = Date.now(); flash('chat_delta', { chat_id: c.id, id: reply.id, text, doing });
   };
   const finish = () => {
+    writing.delete(reply.id);
     push(true);
     emit(null, 'chat', { chat: getChat(c.id), message: db.prepare('select * from chat_messages where id = ?').get(reply.id) });
     const ideaOf = getChat(c.id)?.idea_id; const idea = ideaOf ? getIdea(ideaOf) : undefined;
     if (idea) emit(null, 'idea', idea);   // its reply count changed
   };
+  // An investigation that runs past this stops: the queue goes on (asked 2026-12-24: no stress on the Mac).
+  let late = false; const limit = investigate ? setTimeout(() => { late = true; q?.close(); }, INVESTIGATE_MINUTES * 60_000) : null;
+  const end = (note = '') => {
+    if (over) return;
+    over = true;
+    const notRun = [...asks.values()].map(what => `> Not run: ${what}`);
+    for (const h of holding.get(c.id) ?? []) if (asks.has(h.ask)) holding.get(c.id)!.delete(h);
+    if (!holding.get(c.id)?.size) holding.delete(c.id);
+    for (const ask of asks.keys()) dropAsk(ask);
+    if (limit) clearTimeout(limit);
+    cut.abort(); q?.close();
+    update(reply.id, { text: [...taps, text.trim(), ...notRun, note].filter(Boolean).join('\n\n'), status: 'done', looked: looked.size ? JSON.stringify([...looked].slice(0, 30)) : null });
+    finish();
+  };
+  turn.stop = () => end(root ? `${STOPPED} Nothing already changed or run was undone.` : STOPPED);
   try {
     let res: any = null;
     // The project's memory notes (the Mac's Claude Code memory for this project) may be read in a quick chat too.
@@ -443,20 +517,17 @@ async function answer(c: Chat, reply: Msg, code = false) {
     // does anything Claude Code itself would stop to ask about. The answer goes on from there, in the same session.
     const pushHook = async (input: any) => OUTWARD.has(danger(String(input.tool_input?.command ?? '')) ?? '') ? guardFor(false)(input) : {};
     const hold = async (tool: string, input: Record<string, unknown>, o: { signal: AbortSignal; suggestions?: unknown; decisionReason?: string }) => {
+      if (over) return { behavior: 'deny' as const, message: 'The reply was stopped.', interrupt: true };
       const action = tool === 'Bash' ? outwardAction(String(input.command ?? '')) : null;
       const what = String(input.description ?? '').trim() || describe(tool, input, root).replace(/^Run: /, '').slice(0, 120);
       const { id: ask, answered } = queueAsk({ chat_id: c.id }, tool, input, root, { signal: o.signal, suggestions: o.suggestions,
         reason: o.decisionReason?.startsWith('DevOS guard') ? o.decisionReason : null });
-      const h: Held = { ask, end: () => {
-        over = true; for (const x of holding.get(c.id) ?? []) dropAsk(x.ask);
-        holding.delete(c.id); q?.close();
-        update(reply.id, { text: [...taps, text.trim(), `> Not run: ${what}`].filter(Boolean).join('\n\n'), status: 'done', looked: looked.size ? JSON.stringify([...looked].slice(0, 30)) : null });
-        finish();
-      } };
+      const h: Held = { ask, end: () => end() };
+      asks.set(ask, what);
       holding.set(c.id, (holding.get(c.id) ?? new Set()).add(h));
       doing = `Waiting for your tap: ${action ?? 'Allow'}`; push(true);
       const r = await answered;
-      holding.get(c.id)?.delete(h); if (!holding.get(c.id)?.size) holding.delete(c.id);
+      asks.delete(ask); holding.get(c.id)?.delete(h); if (!holding.get(c.id)?.size) holding.delete(c.id);
       if (!over) { taps.push(r.behavior === 'allow' ? `> ✓ ${action ?? 'Allowed'}: ${what}` : `> ✗ Not now: ${what}`); doing = r.behavior === 'allow' ? `Running: ${what}` : ''; push(true); }
       return r;
     };
@@ -475,23 +546,25 @@ async function answer(c: Chat, reply: Msg, code = false) {
     let by = 'claude';
     // The morning brief's chat (threads.ts): Claude with the developer's list, and tools to act on it; never Gemini.
     const brief = !root && isBriefChat(c.id);
-    const owner = c.activity_id ? { kind: 'activity' as const, id: c.activity_id } : c.idea_id && getIdea(c.idea_id)?.has_code ? { kind: 'note' as const, id: c.idea_id } : null;
-    const mcpServers = { devos: chatTools(brief ? null : owner, o => { options = JSON.stringify(o); }, words.askedWhileBuilding) };
+    const owner = c.activity_id ? { kind: 'activity' as const, id: c.activity_id } : c.idea_id && getIdea(c.idea_id) ? { kind: 'note' as const, id: c.idea_id } : null;
+    const mcpServers = { devos: chatTools(brief ? null : owner, o => { options = JSON.stringify(o); }, words.askedWhileBuilding, () => over) };
     if (!root && !brief && !owner && engine() === 'gemini') {
       try {
-        const g = await geminiAnswer(system(c.project, c.idea_id, null, true), past, last,
-          t => { text = t; push(); }, d => { doing = d; push(true); });
+        const g = await geminiAnswer(system(c.project, c.idea_id, null, true, null, last.text), past, last,
+          t => { if (!over) text = t; push(); }, d => { doing = d; push(true); }, cut.signal);
+        if (over) return;
         text = g.text;
         update(reply.id, { text, status: 'done', cost_usd: null, engine: 'gemini', looked: g.sources.length ? JSON.stringify(g.sources.map(s => `web: ${s}`)) : null } as any);
         return finish();
       } catch (e) {
+        if (over) return;
         text = ''; by = 'claude (Gemini was busy)';
         doing = 'Gemini is busy right now; Claude is answering'; push(true);
         console.log(`[chat] Gemini failed, Claude answers: ${(e as Error).message.slice(0, 160)}`);
       }
     }
     // Without the code: Claude may search the web and read a page, nothing else (no files, no commands).
-    const webOnly = async (tool: string, input: any) => ['WebSearch', 'WebFetch', BUILD_TOOL, OPTIONS_TOOL].includes(tool) || inMem(tool, input)
+    const webOnly = async (tool: string, input: any) => ['WebSearch', 'WebFetch', BUILD_TOOL, MOVE_TOOL, OPTIONS_TOOL, ...RECORD_TOOLS].includes(tool) || inMem(tool, input)
       ? { behavior: 'allow' as const, updatedInput: input } : { behavior: 'deny' as const, message: "Only web search (and the project's memory notes) are available in this chat." };
     // Reads in the working folder (the companion's data) would pass unasked: the same fence runs as a hook first.
     const webHook = async (input: any) => {
@@ -499,11 +572,23 @@ async function answer(c: Chat, reply: Msg, code = false) {
       if (r.behavior === 'allow' && input.tool_name === 'Read') looked.add(`memory: ${String(input.tool_input?.file_path ?? '').split('/').pop()}`);
       return r.behavior === 'allow' ? {} : { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const, permissionDecisionReason: r.message } };
     };
-    const BRIEF_TOOLS = ['mcp__threads__update_thread', 'mcp__threads__add_thread', 'mcp__threads__start_build', OPTIONS_TOOL];
-    const setup = root
+    const BRIEF_TOOLS = ['mcp__threads__update_thread', 'mcp__threads__add_thread', 'mcp__threads__start_build', OPTIONS_TOOL, ...RECORD_TOOLS];
+    // An investigation only looks; the hook holds even where their settings allow more (an allow rule skips canUseTool).
+    const looks = (tool: string, i: Record<string, unknown>) => ['Read', 'Grep', 'Glob', 'WebSearch', 'WebFetch', OPTIONS_TOOL, ...RECORD_TOOLS].includes(tool) || (tool === 'Bash' && onlyLooks(String(i.command ?? ''), root!));
+    const LOOK_ONLY = 'An investigation only looks (read, search, read-only commands): say in your answer what you would change or run.';
+    const lookHook = async (input: any) => looks(String(input.tool_name), input.tool_input ?? {}) ? {}
+      : { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const, permissionDecisionReason: LOOK_ONLY } };
+    const setup = root && investigate
+      ? { settingSources: ['user', 'project', 'local'], permissionMode: 'default', cwd: root, maxTurns: 40,
+          disallowedTools: ['AskUserQuestion', 'EnterPlanMode', ...EDITS],
+          mcpServers: { devos: chatTools(owner, o => { options = JSON.stringify(o); }, words.askedWhileBuilding, () => over, false) }, allowedTools: [OPTIONS_TOOL, ...RECORD_TOOLS],
+          hooks: { PreToolUse: [{ hooks: [lookHook] }], PostToolUse: [{ hooks: [seen] }] },
+          canUseTool: async (tool: string, input: Record<string, unknown>) => looks(tool, input)
+            ? { behavior: 'allow' as const, updatedInput: input } : { behavior: 'deny' as const, message: LOOK_ONLY } }
+      : root
       ? { settingSources: ['user', 'project', 'local'], permissionMode: bypassOn(c.project ?? GENERAL) ? 'auto' : 'default', cwd: root, maxTurns: 100,
           disallowedTools: ['AskUserQuestion', 'EnterPlanMode'],   // it asks in its reply, with buttons (offer_options)
-          mcpServers, allowedTools: [OPTIONS_TOOL, ...(owner ? [BUILD_TOOL] : [])],
+          mcpServers, allowedTools: [OPTIONS_TOOL, ...RECORD_TOOLS, ...(owner ? [BUILD_TOOL, MOVE_TOOL] : [])],
           hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [pushHook] }], PostToolUse: [{ hooks: [seen] }] },
           canUseTool: async (tool: string, input: Record<string, unknown>, o: any) =>
             ['Read', 'Grep', 'Glob', 'WebSearch', 'WebFetch'].includes(tool) || (tool === 'Bash' && onlyLooks(String(input.command ?? ''), root))
@@ -512,9 +597,10 @@ async function answer(c: Chat, reply: Msg, code = false) {
         // No built-in tools at all: only its own, allowed by name (nothing else exists to ask about).
         ? { tools: [], mcpServers: { ...mcpServers, threads: briefTools() }, allowedTools: BRIEF_TOOLS, permissionMode: 'dontAsk', maxTurns: 12, cwd: DATA }
         : { tools: ['WebSearch', 'WebFetch', ...(memDir ? ['Read'] : [])], mcpServers, canUseTool: webOnly, hooks: { PreToolUse: [{ hooks: [webHook] }] }, permissionMode: 'default', maxTurns: 10, cwd: DATA };
-    const instructions = system(c.project, c.idea_id, root ? { folder, started: past.length > 0 } : null, !root, c.activity_id ?? null);
+    const instructions = system(c.project, c.idea_id, root ? { folder, started: past.length > 0 } : null, !root, c.activity_id ?? null, last.text);
     let choice = claudeChoice('chat');   // the chat's own pick, else the same Claude as builds (claude.ts)
     let why = '';   // Auto's reason, shown under the answer
+    if (choice.model === AUTO && investigate) { choice = { ...choice, model: 'sonnet', effort: 'medium' }; why = 'an investigation from the queue: Sonnet, to keep a batch light'; }
     if (choice.model === AUTO) { const p = (root && deployPick(last.text)) || chatPick(last.text, !!root); choice = { ...choice, model: p.model, effort: p.effort }; why = p.why; }
     let ran = choice.model;
     q = query({ prompt, options: { pathToClaudeCodeExecutable: CLAUDE_BIN, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}), systemPrompt: brief ? briefSystem() : root ? { type: 'preset', preset: 'claude_code', append: instructions } : instructions,
@@ -530,6 +616,7 @@ async function answer(c: Chat, reply: Msg, code = false) {
         const i = b.input ?? {};
         if (b.name === 'WebSearch') { doing = `Searching the web: ${i.query ?? ''}`; looked.add(`web: ${i.query ?? ''}`); }
         if (b.name === 'WebFetch') { let host = String(i.url ?? ''); try { host = new URL(host).host; } catch {} doing = `Reading ${host}`; looked.add(`web: ${host}`); }
+        if (RECORD_TOOLS.includes(b.name)) { doing = 'Looking through your notes, tasks and activities'; looked.add('DevOS records'); }
         if (b.name === 'mcp__threads__update_thread') { doing = `Marking it ${i.status ?? ''}`; looked.add(`marked ${i.status ?? ''}: ${i.id ?? ''}`); }
         if (b.name === 'mcp__threads__add_thread') { doing = 'Adding it to your list'; looked.add(`added: ${i.title ?? ''}`); }
         if (b.name === 'mcp__threads__start_build') { doing = 'Starting the build'; looked.add(`build started: ${i.id ?? ''}`); }
@@ -538,13 +625,16 @@ async function answer(c: Chat, reply: Msg, code = false) {
       if (m.type === 'assistant' && root) for (const b of (m as any).message?.content ?? []) {
         if (b.type !== 'tool_use') continue;
         const i = b.input ?? {}, file = shown(String(i.file_path ?? i.notebook_path ?? ''));
-        doing = b.name === 'Read' ? `Reading ${file}` : EDITS.has(b.name) ? `Changing ${file}` : b.name === 'Bash' ? `Running: ${shown(String(i.command ?? '')).replace(/\s+/g, ' ').slice(0, 120)}`
+        if (RECORD_TOOLS.includes(b.name)) looked.add('DevOS records');
+        doing = RECORD_TOOLS.includes(b.name) ? 'Looking through your notes, tasks and activities' : b.name === 'Read' ? `Reading ${file}` : EDITS.has(b.name) ? `Changing ${file}` : b.name === 'Bash' ? `Running: ${shown(String(i.command ?? '')).replace(/\s+/g, ' ').slice(0, 120)}`
           : b.name === 'Grep' || b.name === 'Glob' ? `Searching for ${shown(String(i.pattern ?? ''))}` : b.name === 'WebSearch' ? `Searching the web: ${i.query ?? ''}`
           : b.name === 'WebFetch' ? `Reading ${hostOf(i.url)}` : `Using ${String(b.name).replace(/^mcp__/, '').replace(/__/g, ': ')}`;
         push(true);
       }
       if (m.type === 'result') { res = m; if (root) break; }   // a command left in the background would keep the reply open
     }
+    if (limit) clearTimeout(limit);
+    if (late) throw new Error(`Stopped after ${INVESTIGATE_MINUTES} minutes without an answer. Investigate it again, or ask about one part of it.`);
     if (over) return;
     if (res?.is_error) throw new Error(String(res.result ?? res.subtype ?? 'error').slice(0, 300));
     text = [...taps, words.whole(String(res?.result ?? text).trim() || text)].join('\n\n');
@@ -553,6 +643,7 @@ async function answer(c: Chat, reply: Msg, code = false) {
     const said = `${modelLabel(ran)}${choice.effort ? ` · ${choice.effort}` : ''}${why ? ` (auto: ${why})` : ''}${by === 'claude' ? '' : ` · ${by.replace(/^claude /, '')}`}`;
     update(reply.id, { text, status: 'done', cost_usd: cost, engine: said, looked: looked.size ? JSON.stringify([...looked].slice(0, 30)) : null, options } as any);
   } catch (e) {
+    if (limit) clearTimeout(limit);
     if (over) return;   // ended on purpose, and already written down
     update(reply.id, { text, status: 'error', error: (e as Error).message.slice(0, 300) });
   }
@@ -560,7 +651,7 @@ async function answer(c: Chat, reply: Msg, code = false) {
 }
 
 /** Gemini, streamed, with Google Search: the chat history as turns, the same instructions as Claude gets. */
-async function geminiAnswer(sys: string, past: Msg[], last: Msg, onText: (t: string) => void, onDoing: (d: string) => void) {
+async function geminiAnswer(sys: string, past: Msg[], last: Msg, onText: (t: string) => void, onDoing: (d: string) => void, stop: AbortSignal) {
   const key = geminiKey(); if (!key) throw new Error('No Gemini key on the Mac yet');
   const contents = [...past, last].map(m => ({ role: m.role === 'you' ? 'user' : 'model', parts: [{ text: m.text }] }));
   // Google Search through Gemini has its own quota: on the developer's key it answered 429 "quota exceeded" while plain
@@ -574,7 +665,7 @@ async function geminiAnswer(sys: string, past: Msg[], last: Msg, onText: (t: str
     try {
       r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_CHAT}:streamGenerateContent?alt=sse`, {
         method: 'POST', headers: { 'x-goog-api-key': key, 'content-type': 'application/json' }, body: make(),
-        signal: AbortSignal.any([ctl.signal, AbortSignal.timeout(90_000)]) });
+        signal: AbortSignal.any([ctl.signal, stop, AbortSignal.timeout(90_000)]) });
     } finally { clearTimeout(slow); }
     if (r.status === 429 && search) {
       search = false; setSetting('gemini_search_off_until', new Date(Date.now() + 86_400_000).toISOString());
@@ -602,10 +693,10 @@ async function geminiAnswer(sys: string, past: Msg[], last: Msg, onText: (t: str
 }
 
 /** Talk about a note: its conversation, started on first use. */
-export function noteSay(ideaId: string, text: string, code = false) {
+export function noteSay(ideaId: string, text: string, code = false, late = false) {
   const i = getIdea(ideaId); if (!i) throw new Error('no such note');
   const c = i.chat_id ? getChat(i.chat_id) : undefined;
-  return say(c ? c.id : null, text, i.project, ideaId, code);
+  return say(c ? c.id : null, text, i.project, ideaId, code, null, { late });
 }
 
 /** Answer the note itself (it asks something, or the developer tapped "Ask Claude"). */

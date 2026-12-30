@@ -1,24 +1,19 @@
 // A voice memo streamed while you talk (asked 2026-12-16): raw 16 kHz mono PCM goes to the Mac in 2 s pieces, the Mac
 // turns each ~10 s into words while you keep talking, and the words show up here as they come. The phone also writes
-// the whole recording to a WAV file: if the stream doesn't get through (no Mac, a lost piece), that file goes to the
-// voice outbox and is sent whole, so a memo is never lost.
+// the whole recording to a WAV file as you talk: if the stream doesn't get through (no Mac, a lost piece), or the app is
+// closed halfway, that file is sent whole (kept.dart), so a memo is never lost.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
-import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 
+import 'kept.dart';
+import 'memo.dart';
 import 'store.dart';
 
-/// Recorded through a foreground service on Android: the microphone stays on when the screen locks or you switch apps
-/// (without it, Android hands a backgrounded app silence).
-const kRecordService = AndroidRecordConfig(service: AndroidService(title: 'DevOS is recording', content: 'Your voice memo'));
-const kLiveConfig = RecordConfig(encoder: AudioEncoder.pcm16bits, sampleRate: 16000, numChannels: 1, autoGain: true, noiseSuppress: true,
-    androidConfig: kRecordService);
 const _piece = 2 * 32000;   // bytes in 2 s
 
 class LiveMemo {
@@ -31,11 +26,11 @@ class LiveMemo {
   String? id;
   late final String cid;
   late final File _file;
-  IOSink? _sink;
+  RandomAccessFile? _out;
   StreamSubscription<Uint8List>? _sub;
   final _pending = BytesBuilder(copy: false);
   final List<Uint8List> _queue = [];   // pieces not yet confirmed by the Mac, from _sent on
-  int _sent = 0, _made = 0, _bytes = 0;
+  int _sent = 0, _made = 0;
   bool broken = false;
   Future<void>? _pumping;
   Future<void>? _starting;
@@ -43,14 +38,21 @@ class LiveMemo {
   Future<bool> hasPermission() => _rec.hasPermission();
 
   Future<void> start() async {
-    final dir = await Directory('${(await getApplicationDocumentsDirectory()).path}/voice-recording').create(recursive: true);
-    cid = '${DateTime.now().millisecondsSinceEpoch}${Random().nextInt(1 << 24).toRadixString(16)}';
-    _file = File('${dir.path}/$cid.wav');
-    _sink = _file.openWrite()..add(Uint8List(44));   // the header is written at the end, when the length is known
-    final stream = await _rec.startStream(kLiveConfig);
+    cid = newCid();
+    _file = File('${store.keeper.recordings.path}/$cid.wav');
+    _out = _file.openSync(mode: FileMode.write)..writeFromSync(wavHeader(0));   // the length goes in at the end
+    final Stream<Uint8List> stream;
+    try {
+      stream = await _rec.startStream(kPcm);
+    } catch (_) {
+      _out!.closeSync();
+      _file.deleteSync();   // nothing was recorded
+      rethrow;
+    }
     _sub = stream.listen((d) {
-      _sink?.add(d);
-      _bytes += d.length;
+      try {
+        _out?.writeFromSync(d);
+      } catch (_) {}   // the phone is full: it still goes to the Mac as you talk
       _pending.add(d);
       if (_pending.length >= _piece) _cut();
     });
@@ -119,20 +121,24 @@ class LiveMemo {
   }
 
   Future<void> _close() async {
-    await _rec.stop();
-    await _sub?.cancel();
+    try {
+      await _rec.stop();
+      await _sub?.cancel();
+    } catch (_) {}   // whatever the microphone says, what was written is kept
     if (_pending.length > 0) _cut();
-    await _sink?.flush();
-    await _sink?.close();
-    _sink = null;
-    final raf = await _file.open(mode: FileMode.writeOnlyAppend);
-    await raf.setPosition(0);
-    await raf.writeFrom(_wavHeader(_bytes));
-    await raf.close();
+    final out = _out;
+    _out = null;
+    if (out == null) return;
+    final n = out.lengthSync() - 44;
+    out
+      ..setPositionSync(0)
+      ..writeFromSync(wavHeader(n))
+      ..flushSync()
+      ..closeSync();
   }
 
-  /// Stop and hand the memo over. Returns the inbox item id, or null when it's waiting on the phone for the Mac.
-  Future<String?> stop() async {
+  /// Stop and hand the memo over: the Mac's inbox item when it has all of it, or what waits on this phone.
+  Future<({String? id, Kept? kept})> stop() async {
     await _close();
     await _starting;
     final until = DateTime.now().add(const Duration(seconds: 20));
@@ -144,22 +150,28 @@ class LiveMemo {
         final r = await http
             .post(Uri.parse('${store.pairing!.base}/api/voice/live/$id/end?pieces=$_made'), headers: _h('application/json'))
             .timeout(const Duration(seconds: 15));
-        if (r.statusCode == 200) {
-          await _file.delete().catchError((_) => _file);
-          return id;
+        // Only when the Mac has written the whole recording to its disk is this phone's one of no more use.
+        final item = r.statusCode == 200 ? (jsonDecode(r.body) as Json)['item'] : null;
+        if (item is Json && item['id'] == id && (item['audio'] is String && item['partial'] != 1 || tooShort(_file))) {
+          _file.deleteSync();
+          return (id: id, kept: null);
         }
       } catch (_) {}
     }
-    // The stream didn't get through: the whole recording goes the old way (same cid, so the Mac takes the item over).
-    final sentId = await store.sendRecording(_file.path, hold: hold);
-    return sentId ?? id;
+    if (tooShort(_file)) {   // a slip of the finger
+      _file.deleteSync();
+      return (id: null, kept: null);
+    }
+    // The stream didn't get through: the whole recording goes instead (same id, so the Mac takes the item over).
+    final s = store.sendRecording(_file.path, hold: hold), went = await s.went;
+    return went.reply == null ? (id: null, kept: s.kept) : (id: (went.reply!['item'] as Json)['id'] as String, kept: null);
   }
 
-  /// Throw it away, here and on the Mac.
+  /// Throw it away, here and on the Mac: only when you say so.
   Future<void> cancel() async {
     broken = true;
     await _close();
-    await _file.delete().catchError((_) => _file);
+    _file.deleteSync();
     await _starting;
     if (id != null) {
       try {
@@ -169,27 +181,4 @@ class LiveMemo {
   }
 
   void dispose() => _rec.dispose();
-
-  static Uint8List _wavHeader(int n) {
-    final b = ByteData(44);
-    void s(int o, String t) {
-      for (var i = 0; i < 4; i++) {
-        b.setUint8(o + i, t.codeUnitAt(i));
-      }
-    }
-    s(0, 'RIFF');
-    b.setUint32(4, 36 + n, Endian.little);
-    s(8, 'WAVE');
-    s(12, 'fmt ');
-    b.setUint32(16, 16, Endian.little);
-    b.setUint16(20, 1, Endian.little);
-    b.setUint16(22, 1, Endian.little);
-    b.setUint32(24, 16000, Endian.little);
-    b.setUint32(28, 32000, Endian.little);
-    b.setUint16(32, 2, Endian.little);
-    b.setUint16(34, 16, Endian.little);
-    s(36, 'data');
-    b.setUint32(40, n, Endian.little);
-    return b.buffer.asUint8List();
-  }
 }

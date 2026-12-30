@@ -22,7 +22,7 @@ export function remember(e: { project: string; task_id: string | null; tool: str
 
 // --- the guard (ADR 0008 decision 4)
 // `git <options> <subcommand>`: match the subcommand itself, not words in a commit message (`-m "push it"`).
-const GIT = String.raw`\bgit(?:\s+(?:-C|-c)\s+\S+|\s+--?[\w-]+(?:=\S+)?)*\s+`;
+export const GIT = String.raw`\bgit(?:\s+(?:-C|-c)\s+\S+|\s+--?[\w-]+(?:=\S+)?)*\s+`;
 // Anything that reaches beyond this Mac: pushing, deploying, releasing, publishing, copying or running on another machine.
 const DEPLOY = new RegExp([
   String.raw`\bvercel\b(?!\s+(dev|env|login|logout|link|pull|whoami|ls|list|logs|inspect|build)\b)`, String.raw`\bsurge\b`,
@@ -45,7 +45,7 @@ export const REMOTE_WHY = 'runs commands on another machine';
 /** Runs something on another machine, whatever else the command does. */
 export const remote = (command: string) => REMOTE.test(withoutHeredocs(command));
 /** A heredoc's body is text, not commands (2026-12-19: writing a file that mentions ssh was refused as a deploy). */
-const withoutHeredocs = (c: string) => c.replace(/<<-?\s*['"]?(\w+)['"]?[^\n]*\n[\s\S]*?\n\s*\1\s*(?=\n|$)/g, '<<heredoc');
+export const withoutHeredocs = (c: string) => c.replace(/<<-?\s*['"]?(\w+)['"]?[^\n]*\n[\s\S]*?\n\s*\1\s*(?=\n|$)/g, '<<heredoc');
 
 const PUSH = new RegExp(`${GIT}push\\b`), PUBLISH = /\bnpm\s+publish\b|\byarn\s+publish\b|\bpnpm\s+publish\b/;
 // The first match is the reason given, so what reaches beyond this Mac comes first (2026-12-23: "git commit --amend &&

@@ -6,8 +6,8 @@ import 'package:flutter/material.dart';
 import 'busy.dart';
 import 'ideas_screen.dart' show inDone, projectLabel;
 import 'mac_attention.dart';
+import 'next_step.dart' show askClaudeToFix;
 import 'note_screen.dart' show showNote;
-import 'phone_notes.dart' show tellSent;
 import 'prompts_screen.dart' show ago;
 import 'screens.dart' show ChangesScreen, ConnectionChip, HomeButton, TaskScreen;
 import 'store.dart';
@@ -299,10 +299,6 @@ class _ServiceCard extends StatelessWidget {
       );
 }
 
-/// Sent to a build whose branch no longer merges.
-String _fixClash(Object? base) => 'Your branch no longer merges cleanly into $base. Merge $base into this branch here, resolve the conflicts so both '
-    "sides' work is kept, run the tests, and commit the merge on this branch. Don't push, and don't change $base. Then say what clashed and how you resolved it.";
-
 class BuildStepCard extends StatelessWidget {
   const BuildStepCard({super.key, required this.store, required this.step});
   final Store store;
@@ -333,9 +329,10 @@ class BuildStepCard extends StatelessWidget {
             Wrap(spacing: 8, runSpacing: 2, children: [
               if (clash)
                 BusyButton(
-                  onPressed: () async => tellSent(context, store, store.taskSay(id, _fixClash(step['base']))),
+                  onPressed: () => askClaudeToFix(context, store, id, step['base']),
                   icon: Icons.build_outlined,
                   label: const Text('Have Claude fix it'),
+                  busyLabel: const Text('Sending to Claude…'),
                 )
               else
                 BusyButton(

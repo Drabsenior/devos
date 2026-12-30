@@ -220,16 +220,16 @@ class _ActivitiesScreenState extends State<ActivitiesScreen> {
                               ]),
                             ),
                             if (queued.isNotEmpty)
-                              TextButton(
+                              BusyButton.text(
                                 onPressed: _busy
                                     ? null
-                                    : () {
+                                    : () async {
                                         _picked
                                           ..clear()
                                           ..addAll(queued.map((a) => a['id'] as String));
-                                        _bulk('investigate', on: false);
+                                        await _bulk('investigate', on: false);
                                       },
-                                child: const Text('Stop the rest'),
+                                label: const Text('Stop the rest'),
                               ),
                           ]),
                         ),
@@ -239,9 +239,9 @@ class _ActivitiesScreenState extends State<ActivitiesScreen> {
                         padding: const EdgeInsets.only(top: 8),
                         child: Align(
                           alignment: Alignment.centerLeft,
-                          child: OutlinedButton.icon(
+                          child: BusyButton.outlined(
                             onPressed: _busy ? null : () => _investigateAll(todo),
-                            icon: const Icon(Icons.manage_search, size: 18),
+                            icon: Icons.manage_search,
                             label: Text('Investigate all open (${todo.length})'),
                           ),
                         ),

@@ -27,7 +27,7 @@ import 'sessions.dart' show costLabel;
 import 'store.dart';
 import 'windows.dart' show OwnWindowButton;
 import 'needs_card.dart';
-import 'next_step.dart' show fixClash;
+import 'next_step.dart' show askClaudeToFix;
 import 'choices.dart';
 
 class PairScreen extends StatefulWidget {
@@ -1148,7 +1148,7 @@ class _ChangesScreenState extends State<ChangesScreen> {
                         const SizedBox(width: 12),
                         // Conflicts: Claude merges the newer work into the build's own branch, then it can be merged here.
                         Expanded(
-                          child: c['merge'] == 'conflict' ? BusyButton(onPressed: _busy ? null : () => _fix(c), label: const Text('Have Claude fix it', textAlign: TextAlign.center)) : BusyButton(
+                          child: c['merge'] == 'conflict' ? BusyButton(onPressed: _busy ? null : () => _fix(c), label: const Text('Have Claude fix it', textAlign: TextAlign.center), busyLabel: const Text('Sending to Claude…', textAlign: TextAlign.center)) : BusyButton(
                             onPressed: _busy || !const {'fast-forward', 'clean'}.contains(c['merge']) ? null : () => _confirm('merge', c),
                             label: Text(_busy ? 'Working…' : 'Merge'),
                           ),
@@ -1162,7 +1162,8 @@ class _ChangesScreenState extends State<ChangesScreen> {
 
   Future<void> _fix(Json c) async {
     final nav = Navigator.of(context);
-    await tellSent(context, widget.store, widget.store.taskSay(widget.taskId, fixClash(c['base'])));
+    setState(() => _busy = true);   // Discard too
+    await askClaudeToFix(context, widget.store, widget.taskId, c['base']);
     if (mounted) nav.pop();
   }
 
@@ -1709,8 +1710,8 @@ class _TaskActionsState extends State<_TaskActions> {
             padding: const EdgeInsets.only(top: 8),
             child: Wrap(spacing: 8, runSpacing: 4, children: [
               if (canMoveTask(t))
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.drive_file_move_outlined),
+                BusyButton.outlined(
+                  icon: Icons.drive_file_move_outlined,
                   label: const Text('Change project'),
                   onPressed: _busy ? null : () => _do(() async => widget.onMove != null ? await widget.onMove!() : await moveTask(context, widget.store, t)),
                 ),

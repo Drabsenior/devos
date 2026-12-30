@@ -270,6 +270,59 @@ class _MicShownState extends State<MicShown> {
   }
 }
 
+/// "Continue by voice", under a note already made (asked 2026-12-30): what you say next goes into it.
+class ContinueByVoice extends StatelessWidget {
+  const ContinueByVoice({super.key, required this.talk, required this.owner, required this.heard, required this.onError});
+  final Talking talk;
+  /// Which note's mic this is.
+  final String owner;
+  /// Gets the recording once it's stopped, wherever you are by then.
+  final Future<void> Function(String path) heard;
+  final void Function(String message) onError;
+
+  Future<void> _record() async {
+    try {
+      await talk.record(owner, label: 'More of your note', done: heard);
+    } catch (e) {
+      onError('$e'.replaceFirst('Exception: ', ''));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => MicShown(
+        talk: talk,
+        owner: owner,
+        child: ListenableBuilder(
+          listenable: talk,
+          builder: (context, _) {
+            final theme = Theme.of(context);
+            if (talk.recordingFor(owner)) {
+              return Row(children: [
+                Icon(Icons.fiber_manual_record, color: Colors.red.shade400, size: 14),
+                const SizedBox(width: 8),
+                Text(talk.clock),
+                const SizedBox(width: 10),
+                Expanded(child: Wave(levels: talk.levels, color: theme.colorScheme.primary)),
+                TextButton(onPressed: talk.cancel, child: const Text('Cancel')),
+                FilledButton.tonalIcon(onPressed: talk.stop, icon: const Icon(Icons.stop_rounded), label: const Text('Done')),
+              ]);
+            }
+            if (talk.hearing(owner)) {
+              return Row(children: [
+                const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+                const SizedBox(width: 8),
+                Text('Adding what you said…', style: theme.textTheme.bodySmall),
+              ]);
+            }
+            return Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(onPressed: _record, icon: const Icon(Icons.mic_none), label: const Text('Continue by voice')),
+            );
+          },
+        ),
+      );
+}
+
 /// A sheet while it records: what it's for, the sound, [below] it, and three round buttons.
 class ListeningView extends StatelessWidget {
   const ListeningView({super.key, required this.talk, required this.onCancel, required this.onDone, this.onMinimize, this.below});

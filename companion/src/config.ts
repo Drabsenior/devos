@@ -67,7 +67,17 @@ export function loginPath(): string | null {
   return shellPath;
 }
 
-export function agentEnv(): Record<string, string> {
+let accountFolder: () => string | null = () => null;
+/** Which Claude account DevOS's own runs use (accounts.ts): its configuration folder, or null for the Mac's own. */
+export const useAccountDir = (f: () => string | null) => { accountFolder = f; };
+
+/** For what runs Claude: on the account picked in DevOS. */
+export function agentEnv(dir: string | null = accountFolder()): Record<string, string> {
+  return { ...macEnv(), ...(dir ? { CLAUDE_CONFIG_DIR: dir } : {}) };
+}
+
+/** For the terminal and builds of the apps: the Mac's own account, whatever is picked in DevOS. */
+export function macEnv(): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !/^CLAUDE/i.test(k)) env[k] = v;
   // The terminal's PATH first, then anything only the companion has; Claude Code adds its own guard folder per session.

@@ -85,6 +85,9 @@ const full = dr(95, H);
 check('reset list: a used-up session waits for its reset', !full.go && full.opens_at === new Date(T + H).toISOString(), full.why);
 check('reset list: runs once the reset time has passed, even before a new reading', dr(100, -60_000).go);
 check('reset list: not when the week is used up', !dr(10, H, 98).go);
+const unused = (stale = false, week = 40) => auto.decideReset(T, [win('seven_day', week, 3 * 24 * H), { ...win('five_hour', 0, 0), resets_at: null, stale }]);
+check('reset list: runs in a session nothing has used yet, which has no reset time (another account)', unused().go, unused().why);
+check('…but not on an old reading of one, or when the week is used up', !unused(true).go && !unused(false, 98).go);
 
 // Unfinished tasks can go in either list; a stopped or failed one continues its own session
 db.prepare("update tasks set session_id = 'fake-session' where id = ?").run(a.id);

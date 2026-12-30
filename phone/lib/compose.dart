@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'busy.dart';
 import 'ideas_screen.dart' show projectLabel;
 import 'kept.dart';
+import 'memo.dart' show dictate;
 import 'screens.dart' show TaskScreen, WhereChoice;
 import 'note_screen.dart';
 import 'start_where.dart';
@@ -387,6 +388,33 @@ class _ComposeState extends State<_Compose> {
     }
   }
 
+  /// More of a held memo, by voice (asked 2026-12-30): it goes after [before], and DevOS checks again what the whole note
+  /// is. Closed meanwhile (the mic goes on), it still goes into the note.
+  Future<void> Function(String path) _more(String id, String before) {
+    final store = widget.store, messenger = ScaffoldMessenger.maybeOf(context);
+    bool here() => mounted && _held == id;
+    return (path) async {
+      Sent? sent;
+      // Saved on this phone before the recording goes.
+      final failed = await dictate(store, path, (said) => sent = store.editThought(id, '${before.trim()} ${said.trim()}', route: here()));
+      if (!here()) {
+        messenger?.showSnackBar(SnackBar(content: Text(failed ?? 'Added to your note')));
+        return;
+      }
+      if (failed != null) return setState(() => _error = failed);
+      final all = sent!.kept.text;
+      _words!.text = all;   // shown at once
+      final w = await sent!.went;
+      if (!here()) return;
+      if (w.reply == null) {
+        setState(() => _error = "Added, and saved on your phone. ${w.refused ?? "Your Mac isn't answering: it goes there when it does."}");
+        return;
+      }
+      _words!.done();
+      setState(() => _setWords(id, all));
+    };
+  }
+
   Widget _heldView(ThemeData theme) {
     final item = widget.store.inbox[_held!];
     final status = item?['status'] as String? ?? 'transcribing';
@@ -404,6 +432,9 @@ class _ComposeState extends State<_Compose> {
     final kind = s?['kind'] as String?;
     final decision = s?['decision'] as String?;
     final chatFirst = s?['answer_now'] == true || kind == 'question';
+    final moreKey = 'memo:$_held';
+    // While you add to it by voice, nothing is done with the note yet.
+    final adding = _talk.recordingFor(moreKey) || _talk.hearing(moreKey);
     // The button for what it looks like comes first and filled; the others follow.
     final taskLabel = kind == 'fix' ? 'Fix it' : 'Start task';
     // A sure guess starts there; otherwise Start asks where (2026-12-25).
@@ -443,6 +474,7 @@ class _ComposeState extends State<_Compose> {
       if (words.isNotEmpty) ...[
         TextField(
           controller: _words,
+          readOnly: adding,
           minLines: 1,
           maxLines: 8,
           style: theme.textTheme.bodyLarge,
@@ -452,20 +484,27 @@ class _ComposeState extends State<_Compose> {
             helperText: _edited ? 'Your corrected words are what it becomes' : 'Tap to correct anything misheard',
           ),
         ),
-        if (_edited && !waiting)
+        if (_edited && !waiting && !adding)
           Align(
             alignment: Alignment.centerLeft,
-            child: TextButton.icon(onPressed: _busy ? null : _recheck, icon: const Icon(Icons.refresh, size: 18), label: const Text('Check again what it is')),
+            child: BusyButton.text(onPressed: _busy ? null : _recheck, icon: Icons.refresh, label: const Text('Check again what it is')),
           ),
       ],
+      if (words.isNotEmpty && _words != null && (!waiting || adding))
+        ContinueByVoice(
+          talk: _talk,
+          owner: moreKey,
+          heard: _more(_held!, _words!.text),
+          onError: (e) => setState(() => _error = e),
+        ),
       const SizedBox(height: 10),
-      if (waiting)
+      if (waiting && !adding)
         Row(children: [
           const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
           const SizedBox(width: 8),
           Text(status != 'routing' ? 'Turning speech into text…' : 'Working out what it is…', style: small),
         ])
-      else ...[
+      else if (!adding) ...[
         if (item?['error'] != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(item!['error'] as String, style: small?.copyWith(color: theme.colorScheme.error))),
         if (s != null && s['reason'] != null) Padding(padding: const EdgeInsets.only(bottom: 10), child: Text(s['reason'] as String, style: small)),
         if (words.isEmpty && status == 'new')   // no words (silent, or it couldn't be transcribed): try again or throw away

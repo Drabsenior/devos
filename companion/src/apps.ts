@@ -10,7 +10,7 @@ import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { DATA, PORT, agentEnv, token } from './config.ts';
+import { DATA, PORT, macEnv, token } from './config.ts';
 import { db, now } from './db.ts';
 import { emit } from './events.ts';
 import { repoDir, workingProjects } from './folders.ts';
@@ -147,7 +147,7 @@ function flutter(app: App, fp: string): Promise<void> {
   // In a file only this user can read, not on the command line, where every program can see the token.
   const defines = `${DIR}defines.json`; writeFileSync(defines, JSON.stringify({ DEVOS_BUILD: fp, ...pairing(app) }), { mode: 0o600 });
   const args = app === 'mac' ? ['build', 'macos', '--release'] : ['build', 'apk', '--release', `--target-platform=${ABI[saved.seen.phone?.abi ?? ''] ?? 'android-arm64'}`];
-  const env = Object.fromEntries(Object.entries(agentEnv()).filter(([k]) => !k.startsWith('DEVOS_')));
+  const env = Object.fromEntries(Object.entries(macEnv()).filter(([k]) => !k.startsWith('DEVOS_')));
   env.PATH = `${dirname(bin)}:${env.PATH ?? ''}`; env.LANG ??= 'en_US.UTF-8';   // CocoaPods stops without a UTF-8 one, and a LaunchAgent has none
   return new Promise((done, fail) => {
     const p = spawn(bin, [...args, `--dart-define-from-file=${defines}`], { cwd: join(ROOT, 'phone'), env, stdio: ['ignore', 'pipe', 'pipe'] });

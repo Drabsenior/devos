@@ -17,6 +17,7 @@ import { canReachApi, looksOffline } from './net.ts';
 import { setBusy, setOnline, asleepMsSince } from './power.ts';
 import { guardFor, label, danger, withoutExclusions, remote, OUTWARD } from './memory.ts';
 import { onRateLimitEvent, addTaskTokens } from './usage.ts';
+import { accountDir, activeAccount, type AccountId } from './accounts.ts';
 import { repoDir, isReal, projectFolders, workingProjects, SECRET, PROTECTED, bypassOn, envOn } from './folders.ts';
 import { sessionActivity, liveSessions } from './live.ts';
 import { queueAsk, dropAsk, describe } from './asks.ts';
@@ -449,10 +450,15 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
       emit(task.id, 'note', { text: `Auto picked ${modelLabel(p.model)}${p.effort ? ` · ${p.effort}` : ''}: ${p.why}` });
     }
   }
+  // The account picked now, for the whole run. A session last used on the other account goes on in a copy: the API can
+  // refuse to continue one begun under another sign-in (2026-12-18, `stored_login_refused`).
+  const account = activeAccount();
+  const last = (db.prepare('select account from tasks where id = ?').get(task.id) as { account: AccountId | null } | undefined)?.account ?? 'main';
+  if (resumeId && last !== account) { fork = true; emit(task.id, 'note', { text: 'Going on with your other Claude account, in a copy of the conversation.' }); }
   const bashGuard = dontAskOn ? hardGuard(strict) : withEnv ? envGuard(guardFor(strict)) : guardFor(strict);
   const q = query({ prompt, options: {
     systemPrompt: { type: 'preset' as const, preset: 'claude_code' as const, ...(append ? { append } : {}) },
-    cwd: dir, pathToClaudeCodeExecutable: CLAUDE_BIN, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}), env: agentEnv(),
+    cwd: dir, pathToClaudeCodeExecutable: CLAUDE_BIN, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}), env: agentEnv(accountDir(account)),
     settingSources: ['user', 'project', 'local'], permissionMode: dontAskOn ? 'auto' : 'default',
     ...(resumeId ? { resume: resumeId } : {}), ...(fork ? { forkSession: true } : {}),
     // This task's pre-approvals, plus edits inside its own worktree (it's on its own branch; nothing merges unreviewed).
@@ -478,6 +484,7 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
       if (l.stuck) { l.stuck = false; emit(task.id, 'stuck_cleared', {}); }
       if (m.type === 'system' && m.subtype === 'init') {
         learnModel(choice.model, m.model);
+        db.prepare('update tasks set account = ? where id = ?').run(account, task.id);   // with its session's id, never before it
         const ran = updateTask(task.id, { session_id: m.session_id, run_model: m.model, run_effort: choice.effort, run_mode: m.permissionMode });
         emit(task.id, 'session', { model: m.model, model_from: choice.model_from, effort: choice.effort, effort_from: choice.effort_from,
           permission_mode: m.permissionMode, claude_code: m.claude_code_version });
@@ -488,7 +495,7 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
         if (!l.turnOpen) emit(task.id, 'background', { tasks: l.bg });
       }
       if ((m as any).type === 'rate_limit_event') {
-        const info = (m as any).rate_limit_info; onRateLimitEvent(info);
+        const info = (m as any).rate_limit_info; onRateLimitEvent(info, account);
         if (info?.status === 'rejected') limited = { resets_at: info.resetsAt ? new Date(info.resetsAt * 1000).toISOString() : null, window: info.rateLimitType ?? null };
       }
       if (m.type === 'system' && (m as any).subtype === 'api_retry') {
@@ -545,7 +552,8 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   if (status === 'paused_offline') emit(task.id, 'paused', { reason: 'offline', since: now() });
   if (status === 'needs_you') emit(task.id, 'paused', { reason: 'resume_failed', failures });
   emit(task.id, 'task', updateTask(task.id, { status, result: outcome.result, cost_usd: cost, resume_failures: failures }));
-  if (limited && status === 'failed') emit(task.id, 'limit_hit', limited);   // stopped by the plan's limit, not by the task
+  // Its reset time counts only while its account is still the one in use.
+  if (limited && status === 'failed') emit(task.id, 'limit_hit', account === activeAccount() ? limited : { ...limited, resets_at: null });   // stopped by the plan's limit, not by the task
   if (waitingFor.length) {
     void notify(`Claude is waiting for you · ${task.project}`, waitingFor.length === 1 ? waitingFor[0].title : `${waitingFor.length} things: ${waitingFor.map(n => n.title).join('; ')}`,
       { task_id: task.id }, `waiting-${task.id}`, true).catch(() => {});

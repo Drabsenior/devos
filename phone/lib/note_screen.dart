@@ -21,6 +21,7 @@ import 'project_picker.dart';
 import 'scroll_down.dart';
 import 'start_where.dart' show askWhere;
 import 'run_status.dart' show ClaudeChip, StopControl;
+import 'talking.dart';
 
 /// Open a note: its words, its reminder, where it stands, and its conversation with Claude.
 void showNote(BuildContext context, Store store, String ideaId) =>
@@ -55,8 +56,21 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
   @override
   String? get shownTask => askingTask(store, _idea?['task_id'] as String?) ?? askingChat(store, _chatId);
 
+  /// The mic of "Continue by voice".
+  late final _talk = keepsTalking ? widget.store.talk : Talking(widget.store);
+
+  /// What you say goes into the note itself, not to Claude. The recording waits on the phone while the Mac can't be reached.
+  Future<void> Function(String path) _moreOfNote(String id) {
+    final store = widget.store;
+    return (path) async {
+      store.sendRecording(path, toNote: id, add: true);
+      if (mounted) setState(() => _fullText = true);   // what was added is at the end
+    };
+  }
+
   @override
   void dispose() {
+    if (!keepsTalking) _talk.stop();   // the Mac: left while recording, it's added as if Done
     _scroll.dispose();
     super.dispose();
   }
@@ -481,6 +495,13 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
             title: Text('What you said', style: theme.textTheme.bodySmall),
             children: [Text('"${idea['transcript']}"', style: theme.textTheme.bodySmall?.copyWith(fontStyle: FontStyle.italic))],
           ),
+        ),
+      if (!done && status == 'idea')
+        ContinueByVoice(
+          talk: _talk,
+          owner: 'note-add:${idea['id']}',
+          heard: _moreOfNote(idea['id'] as String),
+          onError: (e) => showError(context, e),
         ),
       // What the note refers to, found by the Mac from its words (refs.ts): files, Claude's memory notes, threads.
       // Builds and chats started from this note get the same list.

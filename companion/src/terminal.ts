@@ -11,7 +11,7 @@ import { WebSocket } from 'ws';
 import * as pty from 'node-pty';
 import headlessPkg from '@xterm/headless';
 import serializePkg from '@xterm/addon-serialize';
-import { agentEnv, PROJECTS_DIR } from './config.ts';
+import { macEnv, PROJECTS_DIR } from './config.ts';
 import { getTask } from './db.ts';
 import { listProjects } from './agent.ts';
 import { repoDir, guardedTop } from './folders.ts';
@@ -37,7 +37,7 @@ let nextViewer = 1;
 const REPLY = /^(?:\x1b\[[?>=]?[\d;]*[cnR]|\x1b\[[IO]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\|\x1b\[\??[\d;]*\$y)+$/;
 
 function shellEnv(): Record<string, string> {
-  const env = agentEnv();
+  const env = macEnv();
   for (const k of Object.keys(env)) if (/^(TERM_|npm_|INIT_CWD$|DEVOS_)/.test(k)) delete env[k];
   let tmp = env.TMPDIR; try { tmp = execFileSync('getconf', ['DARWIN_USER_TEMP_DIR']).toString().trim(); } catch { /* keep */ }
   return { ...env, TERM: 'xterm-256color', COLORTERM: 'truecolor', LANG: env.LANG || 'en_US.UTF-8', ...(tmp ? { TMPDIR: tmp } : {}) };

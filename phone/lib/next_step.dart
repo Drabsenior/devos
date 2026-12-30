@@ -34,6 +34,19 @@ String nextStepLine(Json n) {
 String fixClash(Object? base) => 'Your branch no longer merges cleanly into $base. Merge $base into this branch here, resolve the conflicts so both '
     "sides' work is kept, run the tests, and commit the merge on this branch. Don't push, and don't change $base. Then say what clashed and how you resolved it.";
 
+/// Has the build clear its clash with [base], and says that it was sent: the card or page the button was on goes once the
+/// build runs again (2026-12-29: "you just wait for a second, then disappear"). Not sent: [tellSent] says it's kept.
+Future<void> askClaudeToFix(BuildContext context, Store store, String taskId, Object? base) async {
+  final m = ScaffoldMessenger.maybeOf(context), nav = Navigator.of(context);
+  if (await tellSent(context, store, store.taskSay(taskId, fixClash(base))) == null) return;
+  m?.showSnackBar(SnackBar(
+    persist: false,
+    duration: const Duration(seconds: 6),
+    content: const Text('Sent to Claude to fix the clash. Merge when it has finished.'),
+    action: SnackBarAction(label: 'Watch', onPressed: () => nav.push(MaterialPageRoute(builder: (_) => TaskScreen(store: store, taskId: taskId)))),
+  ));
+}
+
 class NextStepCard extends StatelessWidget {
   const NextStepCard({super.key, required this.store, required this.idea, this.onHome = false});
   final Store store;
@@ -61,7 +74,12 @@ class NextStepCard extends StatelessWidget {
 
     final review = stage == 'review' && merge != 'nothing';
     final buttons = <Widget>[
-      if (review && merge == 'conflict') BusyButton(onPressed: () => say(fixClash(base)), icon: Icons.build_outlined, label: const Text('Have Claude fix the clash')),
+      if (review && merge == 'conflict') BusyButton(
+          onPressed: () => askClaudeToFix(context, store, taskId, base),
+          icon: Icons.build_outlined,
+          label: const Text('Have Claude fix the clash'),
+          busyLabel: const Text('Sending to Claude…'),
+        ),
       if (review)
         merge == 'conflict'
             ? OutlinedButton(onPressed: () => go(ChangesScreen(store: store, taskId: taskId)), child: const Text('See the changes'))

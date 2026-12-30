@@ -9,6 +9,7 @@ import 'dart:typed_data';
 import 'package:devos_phone/compose.dart';
 import 'package:devos_phone/inbox_screen.dart';
 import 'package:devos_phone/memo.dart';
+import 'package:devos_phone/note_screen.dart';
 import 'package:devos_phone/phone_notes.dart';
 import 'package:devos_phone/store.dart';
 import 'package:devos_phone/talking.dart';
@@ -51,7 +52,11 @@ class FakeMac {
     switch (does) {
       case Does.take || Does.old:
         take();
-        say(200, {'item': {'id': 'i-$cid', 'text': '', 'status': 'routing', 'created_at': '2026-12-27T10:00:00Z'}, 'received': cid});
+        final edit = path.endsWith('/edit') ? taken[cid]! : null;   // corrected words: the item as it is with them
+        say(200, {
+          'item': {'id': edit == null ? 'i-$cid' : path.split('/')[3], 'text': edit?['text'] ?? '', 'status': edit == null ? 'routing' : 'new', 'created_at': '2026-12-27T10:00:00Z'},
+          'received': cid,
+        });
       case Does.takeThenBreakOff:
         take();
         await breakOff();
@@ -398,6 +403,21 @@ void main() {
       }
     }
 
+    /// A microphone that says what the test tells it to: call what's returned for two seconds of sound.
+    Future<void> Function() microphone() {
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      String? sound;
+      messenger.setMockMethodCallHandler(const MethodChannel('com.llfbandit.record/messages'), (call) async {
+        if (call.method == 'create') {
+          final id = (call.arguments as Map)['recorderId'];
+          messenger.setMockMethodCallHandler(MethodChannel('com.llfbandit.record/events/$id'), (_) async => null);
+          messenger.setMockMethodCallHandler(MethodChannel(sound = 'com.llfbandit.record/eventsRecord/$id'), (_) async => null);
+        }
+        return call.method == 'hasPermission' ? true : null;
+      });
+      return () => messenger.handlePlatformMessage(sound!, const StandardMethodCodec().encodeSuccessEnvelope(Uint8List(64000)), (_) {});
+    }
+
     // As it happened on 2026-12-27: the Mac off, Send, the keyboard goes, and the next touch closes the sheet.
     testWidgets('the + sheet, Mac off: Send saves it on the phone and says so, also when a touch closes the sheet', (tester) async {
       mac.port = 1;   // nothing answers
@@ -569,6 +589,89 @@ void main() {
       expect(s.waiting('note:n1'), hasLength(1));
       expect(find.text('For: Ask about this note'), findsNothing);
       expect(find.byKey(const ValueKey('talk-pill')), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a memo just stopped can be continued by voice, also when the sheet is closed while saying more', (tester) async {
+      keepsTalking = true;
+      addTearDown(() => keepsTalking = false);
+      final say = microphone();
+      final nav = GlobalKey<NavigatorState>();
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(411, 890);
+      addTearDown(tester.view.reset);
+      final s = (await tester.runAsync(start))!;
+      await tester.pumpWidget(MaterialApp(
+        navigatorKey: nav,
+        builder: (_, child) => TalkingBar(talk: s.talk, open: () => openTalk(nav.currentState!.overlay!.context, s), child: child!),
+        home: Scaffold(floatingActionButton: AddFab(store: s)),
+      ));
+      Future<void> wait() async {
+        for (var i = 0; i < 5; i++) {
+          await settle(tester);
+        }
+      }
+
+      await tester.tap(find.byTooltip('Add'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Record'));
+      await settle(tester);
+      await say();
+      await settle(tester);
+      await tester.tap(find.text('Done'));
+      await wait();
+      // The Mac has turned it into words.
+      final id = s.inbox.keys.single;
+      s.inbox[id] = {...s.inbox[id]!, 'status': 'new', 'text': 'first part'};
+      s.notifyListeners();
+      await settle(tester);
+
+      await tester.tap(find.text('Continue by voice'));
+      await settle(tester);
+      await say();
+      await settle(tester);
+      expect(s.talk.recording, isTrue);
+      expect(find.byKey(const ValueKey('talk-pill')), findsNothing);   // the sheet shows it
+      expect(find.text('Keep as note'), findsNothing);   // nothing is done with half a note
+      await tester.tap(find.text('Done'));
+      await wait();
+      expect(mac.texts, contains('first part the words you said'));
+      expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, 'first part the words you said');
+      expect(mac.taken.values.last['route'], isTrue);   // checked again what it is
+      expect(find.text('Keep as note'), findsOneWidget);
+
+      mac.words = 'and one more thing';
+      await tester.tap(find.text('Continue by voice'));
+      await settle(tester);
+      await say();
+      await settle(tester);
+      await tester.tapAt(const Offset(200, 30));   // the sheet is closed, the mic goes on
+      await settle(tester);
+      expect(s.talk.recording, isTrue);
+      await tester.tap(find.byKey(const ValueKey('talk-stop')));
+      await wait();
+      expect(mac.texts.last, 'first part the words you said and one more thing');
+      expect(mac.taken.values.last['route'], isFalse);
+      expect(s.waiting(), isEmpty);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a saved note can be continued by voice: the words go into the note, not to Claude', (tester) async {
+      final say = microphone();
+      mac.does = Does.breakOff;   // it stays on the phone, to look at
+      final s = await open(tester, (s) {
+        s.ideas['0c0c0c0c'] = {'id': '0c0c0c0c', 'title': 'A note', 'text': 'what was there', 'status': 'idea', 'project': 'general'};
+        return NoteScreen(store: s, ideaId: '0c0c0c0c');
+      });
+      await tester.tap(find.text('Continue by voice'));
+      await settle(tester);
+      await say();
+      await settle(tester);
+      await tester.tap(find.text('Done'));
+      for (var i = 0; i < 5; i++) {
+        await settle(tester);
+      }
+      expect(s.waiting('note:0c0c0c0c').single.path, allOf(startsWith('/api/ideas/0c0c0c0c/voice'), contains('&add=1')));
       expect(tester.takeException(), isNull);
     });
 

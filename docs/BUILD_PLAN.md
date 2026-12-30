@@ -469,3 +469,11 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   Tested: `waiting-test.ts` 42/42; `phone/test/waiting_test.dart`; with real builds (`apps-serve.ts`) the Mac app reported its
   version and was reopened, and the phone app updated itself on an Android 14 emulator, keeping its pairing. Not run on the
   real phone yet, and a macOS notification hasn't been seen on screen.
+- **A switch between two Claude accounts** (planned 2026-12-17, asked 2026-12-29, ADR 0036). Both stay signed in on the Mac,
+  each in its own Claude Code folder. The Claude usage page shows both with what they have used, and Switch picks the one
+  DevOS uses; it never switches by itself. What is running finishes where it started; a build continued later goes on in a
+  copy of its conversation. Also fixed: work stopped by the limit didn't go on after changing account, because a session
+  nothing has used yet has no reset time and was taken for "no reading".
+  Tested: `accounts-test.ts` 19/19; `phone/test/accounts_test.dart`; `autorun-test.ts` 51/51. With the two real
+  accounts (`accounts-live-test.ts`): both stay signed in, each one's usage is read, and a build goes on after a switch
+  back. The second was at its limit, so an answer from it hasn't been seen yet. Not run on the real phone yet.

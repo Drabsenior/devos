@@ -257,7 +257,7 @@ export async function route(id: string) {
     update(id, { status: 'new', text, ...(clean && clean_text?.trim() ? { clean: text } : {}), ...(fixed ? { transcript: item.text } : {}), suggestion: JSON.stringify(s), cost_usd: (item.cost_usd ?? 0) + (res.total_cost_usd ?? 0) });   // adds to transcription
     // A note is filed straight away, with DevOS's guess of project and urgency (marked as guessed; the developer can change
     // both later). A repeat of an open note is filed on its own and linked, so the developer can merge it or keep both.
-    if (s.decision === 'idea' && !item.hold) await fileNote(id);   // held (the + sheet): the developer picks from the buttons instead
+    if (s.decision === 'idea' && !get(id)?.hold) await fileNote(id);   // read again: the sheet may have closed meanwhile. Held (the + sheet): the developer picks from the buttons instead
   } catch (e) {
     update(id, { status: 'new', error: `Couldn't sort this automatically: ${(e as Error).message}`.slice(0, 300) });
   }

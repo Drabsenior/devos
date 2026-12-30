@@ -1185,12 +1185,7 @@ class _PlanMergeCardState extends State<PlanMergeCard> {
                     onPressed: _ticked.length >= 2 ? _merge : null,
                     child: Text(_ticked.length >= 2 ? 'Merge ${_ticked.length} into one plan' : 'Tick at least two'),
                   ),
-                  TextButton(
-                    onPressed: () => widget.store.dismissPlan(m['id'] as String).catchError((Object e) {
-                      if (context.mounted) showError(context, e);
-                    }),
-                    child: const Text('Keep separate'),
-                  ),
+                  BusyButton.text(onPressed: () => widget.store.dismissPlan(m['id'] as String), label: const Text('Keep separate')),
                 ],
               ),
           ],

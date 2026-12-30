@@ -106,6 +106,9 @@ export function decideReset(nowMs = Date.now(), windows?: Win[]): Decision {
   const five = ws.find(w => w.window === 'five_hour'), week = ws.find(w => w.window === 'seven_day');
   const no = (why: string, opens_at: string | null = null): Decision => ({ go: false, why, window: null, resets_at: null, opens_at });
   if (week && !week.stale && week.utilization !== null && week.utilization >= 97) return no(`The week is ${Math.round(week.utilization)}% used.`, week.resets_at);
+  // A session nothing has used yet has no reset time: right after a reset, or after signing in to another Claude account.
+  if (five && !five.resets_at && !five.stale && five.utilization !== null && five.utilization < RESET_MAX)
+    return { go: true, why: `Your session has room (${Math.round(five.utilization)}% used).`, window: 'five_hour', resets_at: null, opens_at: null };
   if (!five || five.utilization === null || !five.resets_at) return no('No reading of your 5-hour session yet.');
   const resetSince = Date.parse(five.resets_at) <= nowMs;
   if (resetSince) return { go: true, why: 'Your session has reset.', window: 'five_hour', resets_at: five.resets_at, opens_at: null };

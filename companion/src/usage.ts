@@ -8,6 +8,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import { CLAUDE_BIN, PROJECTS_DIR, agentEnv } from './config.ts';
 import { db, now } from './db.ts';
 import { emit } from './events.ts';
+import { accountDir, accountsView, activeAccount, checkLogins, login, type AccountId } from './accounts.ts';
 import { notify } from './push.ts';
 
 db.exec(`
@@ -22,6 +23,10 @@ db.exec(`
 const tcols = new Set((db.prepare('pragma table_info(tasks)').all() as any[]).map(c => c.name));
 if (!tcols.has('tokens')) db.exec('alter table tasks add column tokens text');   // {model: {in, out, cache_read, cache_write}}, summed over runs
 
+// Whose reading it is: 'main' or 'second' (accounts.ts), or the id of an account no longer signed in there.
+if (!(db.prepare('pragma table_info(usage_readings)').all() as any[]).some(c => c.name === 'account'))
+  db.exec("alter table usage_readings add column account text not null default 'main'");
+
 const POLL_MS = Number(process.env.DEVOS_USAGE_POLL_MS ?? 10 * 60_000);
 const STALE_MS = 15 * 60_000;
 const THRESHOLDS = (process.env.DEVOS_USAGE_WARN ?? '70,90').split(',').map(Number).filter(n => n > 0 && n <= 100);
@@ -29,21 +34,21 @@ const LABEL: Record<string, string> = { five_hour: '5-hour window', seven_day: '
 
 type Reading = { at: string; source: string; window: string; utilization: number; resets_at: string | null };
 
-function record(source: 'task' | 'poll', window: string, utilization: number, resets_at: string | null) {
+function record(source: 'task' | 'poll', window: string, utilization: number, resets_at: string | null, account: AccountId) {
   if (!Number.isFinite(utilization)) return;
-  db.prepare('insert into usage_readings (at, source, window, utilization, resets_at) values (?, ?, ?, ?, ?)')
-    .run(now(), source, window, Math.round(utilization * 10) / 10, resets_at);
+  db.prepare('insert into usage_readings (at, source, window, utilization, resets_at, account) values (?, ?, ?, ?, ?, ?)')
+    .run(now(), source, window, Math.round(utilization * 10) / 10, resets_at, account);
 }
 
 /** A task's `rate_limit_event`. `unifiedWindows` isn't in the SDK's types; fall back to the typed single window. */
-export function onRateLimitEvent(info: any) {
+export function onRateLimitEvent(info: any, account: AccountId = activeAccount()) {
   const uw = info?.unifiedWindows as Record<string, { utilization?: number; resetsAt?: number }> | undefined;
   const iso = (s?: number) => (s ? new Date(s * 1000).toISOString() : null);
-  if (uw) for (const [w, v] of Object.entries(uw)) { if (typeof v?.utilization === 'number') record('task', w, v.utilization * 100, iso(v.resetsAt)); }
-  else if (info?.rateLimitType && typeof info.utilization === 'number') record('task', info.rateLimitType, info.utilization * (info.utilization <= 1 ? 100 : 1), iso(info.resetsAt));
+  if (uw) for (const [w, v] of Object.entries(uw)) { if (typeof v?.utilization === 'number') record('task', w, v.utilization * 100, iso(v.resetsAt), account); }
+  else if (info?.rateLimitType && typeof info.utilization === 'number') record('task', info.rateLimitType, info.utilization * (info.utilization <= 1 ? 100 : 1), iso(info.resetsAt), account);
   // Refused: that window is used up, whatever the last reading said (so nothing restarts into the same wall).
   if (info?.status === 'rejected' && info.rateLimitType && !(uw && typeof uw[info.rateLimitType]?.utilization === 'number') && typeof info.utilization !== 'number')
-    record('task', info.rateLimitType, 100, iso(info.resetsAt));
+    record('task', info.rateLimitType, 100, iso(info.resetsAt), account);
   publish();
 }
 
@@ -59,28 +64,47 @@ export function addTaskTokens(taskId: string, modelUsage: Record<string, any> | 
   db.prepare('update tasks set tokens = ? where id = ?').run(JSON.stringify(t), taskId);
 }
 
-let polling: Promise<void> | null = null; let lastPoll = 0; let pollError: string | null = null;
-/** Read the usage API from a session that never takes a turn (no model call). */
+let polling: Promise<void> | null = null; let lastPoll = 0; const pollErrors: Partial<Record<AccountId, string>> = {};
+/** Read the usage of each signed-in account. */
 export function poll(): Promise<void> {
   if (polling) return polling;
   lastPoll = Date.now();
   polling = (async () => {
-    let release: () => void = () => {};
-    const input = (async function* () { await new Promise<void>(r => (release = r)); })();
-    const q = query({ prompt: input as any, options: { cwd: PROJECTS_DIR, pathToClaudeCodeExecutable: CLAUDE_BIN, model: 'haiku', settingSources: [], tools: [], env: agentEnv() } as any });
     try {
-      const u: any = await Promise.race([q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }),
-        new Promise((_, rej) => setTimeout(() => rej(new Error('timed out')), 30_000))]);
-      if (!u?.rate_limits_available || !u.rate_limits) throw new Error('this account has no plan usage to read');
-      for (const [w, v] of Object.entries(u.rate_limits as Record<string, any>)) {
-        const pct = v?.utilization_precise ?? v?.utilization;
-        if (typeof pct === 'number') record('poll', w, pct, v.resets_at ?? null);
-      }
-      pollError = null;
-    } catch (e) { pollError = (e as Error).message.slice(0, 200); }
-    finally { release(); q.close(); polling = null; publish(); }
+      await followLogins();
+      await Promise.all([pollAccount('main'), ...(login('second').signed_in ? [pollAccount('second')] : [])]);
+    } finally { polling = null; publish(); }
   })();
   return polling;
+}
+
+/** A folder signed in as somebody else now (/login in the terminal): the earlier account's readings are put away under
+ *  its id, and come back if it does. True when that happened. */
+async function followLogins(): Promise<boolean> {
+  const changed = await checkLogins();
+  for (const c of changed) {
+    db.prepare('update usage_readings set account = ? where account = ?').run(c.from, c.id);
+    db.prepare('update usage_readings set account = ? where account = ?').run(c.id, c.to);
+  }
+  return changed.length > 0;
+}
+
+/** Read the usage API from a session that never takes a turn (no model call). */
+async function pollAccount(account: AccountId) {
+  let release: () => void = () => {};
+  const input = (async function* () { await new Promise<void>(r => (release = r)); })();
+  const q = query({ prompt: input as any, options: { cwd: PROJECTS_DIR, pathToClaudeCodeExecutable: CLAUDE_BIN, model: 'haiku', settingSources: [], tools: [], env: agentEnv(accountDir(account)) } as any });
+  try {
+    const u: any = await Promise.race([q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('timed out')), 30_000))]);
+    if (!u?.rate_limits_available || !u.rate_limits) throw new Error('this account has no plan usage to read');
+    for (const [w, v] of Object.entries(u.rate_limits as Record<string, any>)) {
+      const pct = v?.utilization_precise ?? v?.utilization;
+      if (typeof pct === 'number') record('poll', w, pct, v.resets_at ?? null, account);
+    }
+    delete pollErrors[account];
+  } catch (e) { pollErrors[account] = (e as Error).message.slice(0, 200); }
+  finally { release(); q.close(); }
 }
 
 /** On request from the phone, at most once a minute. */
@@ -91,8 +115,8 @@ export function pollSoon() { if (Date.now() - lastPoll > 60_000) void poll(); }
  * can't lower it (spike 03: the polled figure lagged real use by 30+ minutes, task readings didn't). A window whose
  * reset time has passed has no current value until something reads it again.
  */
-function windowNow(w: string) {
-  const rows = db.prepare('select at, source, window, utilization, resets_at from usage_readings where window = ? order by id desc limit 20').all(w) as Reading[];
+function windowNow(w: string, account: AccountId = activeAccount()) {
+  const rows = db.prepare('select at, source, window, utilization, resets_at from usage_readings where window = ? and account = ? order by id desc limit 20').all(w, account) as Reading[];
   if (!rows.length) return null;
   let best = rows[0];
   const task = rows.find(r => r.source === 'task');
@@ -113,11 +137,12 @@ function spent(sinceIso: string) {
 }
 
 export function usageStatus() {
-  const windows = ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet'].map(windowNow).filter(Boolean);
+  const windows = ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet'].map(w => windowNow(w)).filter(Boolean);
+  const accounts = accountsView().map(a => ({ ...a, windows: ['five_hour', 'seven_day'].map(w => windowNow(w, a.id)).filter(Boolean), error: pollErrors[a.id] ?? null }));
   const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
   const top = (db.prepare("select id, project, prompt, status, cost_usd, tokens, updated_at from tasks where updated_at >= ? and cost_usd is not null order by cost_usd desc limit 8")
     .all(new Date(Date.now() - 7 * 86_400_000).toISOString()) as any[]).map(r => ({ ...r, tokens: r.tokens ? JSON.parse(r.tokens) : null }));
-  return { windows, poll_error: pollError, notify: notifySettings(), today: spent(midnight.toISOString()), week: spent(new Date(Date.now() - 7 * 86_400_000).toISOString()), top_tasks: top,
+  return { windows, accounts, poll_error: pollErrors[activeAccount()] ?? null, notify: notifySettings(), today: spent(midnight.toISOString()), week: spent(new Date(Date.now() - 7 * 86_400_000).toISOString()), top_tasks: top,
     note: 'Percentages are your whole Claude plan (this Mac, your other devices and claude.ai), not just DevOS. Dollar figures are estimates at API prices; a subscription is not billed per token.' };
 }
 
@@ -144,10 +169,12 @@ const clock = (iso: string) => { const t = new Date(iso); return `${t.getHours()
 const inWords = (ms: number) => { const m = Math.max(1, Math.round(ms / 60_000)); return m >= 120 ? `${Math.round(m / 60)} h` : `${m} min`; };
 
 /** The latest reading of a window, before any reset hides its number. */
-const lastReading = (w: string) => db.prepare('select * from usage_readings where window = ? order by id desc limit 1').get(w) as Reading | undefined;
+const lastReading = (w: string) => db.prepare('select * from usage_readings where window = ? and account = ? order by id desc limit 1').get(w, activeAccount()) as Reading | undefined;
+/** Notices are said once per window, and each account has its own windows. */
+const own = (w: string) => (activeAccount() === 'main' ? w : `${activeAccount()}:${w}`);
 
 function once(window: string, resets_at: string, kind: string) {
-  return db.prepare('insert or ignore into usage_notices (window, resets_at, kind, at) values (?, ?, ?, ?)').run(window, resets_at, kind, now()).changes > 0;
+  return db.prepare('insert or ignore into usage_notices (window, resets_at, kind, at) values (?, ?, ?, ?)').run(own(window), resets_at, kind, now()).changes > 0;
 }
 
 /** What to say now, if anything: called every minute and after every reading. Returns the notices sent. */
@@ -180,7 +207,7 @@ function warn(s: ReturnType<typeof usageStatus>) {
     if (!w || w.utilization === null || !w.resets_at || !['five_hour', 'seven_day'].includes(w.window)) continue;
     for (const th of THRESHOLDS) {
       if (w.utilization < th) continue;
-      const r = db.prepare('insert or ignore into usage_alerts (window, resets_at, threshold, at) values (?, ?, ?, ?)').run(w.window, w.resets_at, th, now());
+      const r = db.prepare('insert or ignore into usage_alerts (window, resets_at, threshold, at) values (?, ?, ?, ?)').run(own(w.window), w.resets_at, th, now());
       if (!r.changes) continue;
       const mins = Math.max(0, Math.round((Date.parse(w.resets_at) - Date.now()) / 60_000));
       const left = mins >= 120 ? `${Math.round(mins / 60)} h` : `${mins} min`;
@@ -192,7 +219,7 @@ function warn(s: ReturnType<typeof usageStatus>) {
 let lastPublished = '';
 function publish() {
   const s = usageStatus();
-  const key = JSON.stringify(s.windows.map(w => [w!.window, w!.utilization, w!.resets_at, w!.as_of])) + s.poll_error;
+  const key = JSON.stringify(s.windows.map(w => [w!.window, w!.utilization, w!.resets_at, w!.as_of])) + s.poll_error + JSON.stringify(s.accounts.map(a => [a.active, a.signed_in, a.email, a.running, a.windows.map(w => [w!.utilization, w!.as_of])]));
   if (key === lastPublished) return;
   lastPublished = key;
   emit(null, 'usage', s);
@@ -203,4 +230,5 @@ export function startUsage() {
   void poll();
   setInterval(() => void poll(), POLL_MS).unref();
   setInterval(() => { publish(); windowNotices(); }, 60_000).unref();   // ages and resets move even when no reading arrives
+  setInterval(() => void followLogins().then(changed => { if (changed) void poll(); }), 60_000).unref();   // a /login in the terminal
 }

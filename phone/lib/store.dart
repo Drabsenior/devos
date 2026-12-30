@@ -1098,9 +1098,10 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     return n;
   }
 
-  /// A finished recording: a voice note, or a message in a note's chat. `hold`: the sheet it came from asks what to do with it.
-  Sent sendRecording(String path, {String? toNote, bool code = false, bool hold = false}) => _keep(toNote == null ? 'notes' : 'note:$toNote',
-      voicePath(path, toNote: toNote, code: code, hold: hold), const {}, where: toNote == null ? 'Voice note' : null, audio: path, upload: true);
+  /// A finished recording: a voice note, or a message in a note's chat. `add`: its words go into that note instead.
+  /// `hold`: the sheet it came from asks what to do with it.
+  Sent sendRecording(String path, {String? toNote, bool code = false, bool hold = false, bool add = false}) => _keep(toNote == null ? 'notes' : 'note:$toNote',
+      voicePath(path, toNote: toNote, code: code, hold: hold, add: add), const {}, where: toNote == null ? 'Voice note' : add ? 'More of a note' : null, audio: path, upload: true);
 
   /// A recording from before this app kept track of them (Keeper.found): its words, to see what it is, or to a voice note.
   Future<String> wordsOf(File f) => live ? transcribe(f.path) : OfflineSpeech.transcribe(f.path);
@@ -1882,6 +1883,12 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   /// `check`: ask the Mac to read Anthropic's usage now (no model call; at most a few seconds).
   Future<void> setUsageNotify(Json changes) async {
     usage = await _post('/api/usage/notify', changes);
+    notifyListeners();
+  }
+
+  /// Which Claude account DevOS uses from now on: 'main' (the Mac's own) or 'second' (ADR 0036).
+  Future<void> switchAccount(String id) async {
+    usage = await _post('/api/accounts/switch', {'id': id});
     notifyListeners();
   }
 

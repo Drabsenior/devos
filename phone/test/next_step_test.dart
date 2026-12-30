@@ -86,6 +86,8 @@ void main() {
     await tester.tap(find.text('Have Claude fix the clash'));
     await tester.pump(const Duration(milliseconds: 100));
     expect(s.did.single, startsWith('t1: Your branch no longer merges cleanly into main.'));
+    expect(find.text('Sent to Claude to fix the clash. Merge when it has finished.'), findsOneWidget);
+    tester.state<ScaffoldMessengerState>(find.byType(ScaffoldMessenger)).removeCurrentSnackBar();   // it lies over the next button
     await _open(tester, ChangesScreen(store: s, taskId: 't1'));
     await tester.pump();
     expect(find.text('Merge'), findsNothing);

@@ -2,6 +2,7 @@
 // Percentages are readings of the whole plan; dollars are estimates at API prices.
 import 'package:flutter/material.dart';
 
+import 'accounts_card.dart';
 import 'clock.dart';
 import 'store.dart';
 
@@ -126,6 +127,7 @@ class _UsageScreenState extends State<UsageScreen> {
           body: u == null
               ? const Center(child: CircularProgressIndicator())
               : ListView(padding: const EdgeInsets.all(16), children: [
+                  AccountsCard(store: widget.store),
                   for (final w in windows) _Window(w: w),
                   if (u['poll_error'] != null)
                     Padding(

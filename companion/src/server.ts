@@ -28,6 +28,7 @@ import { forgetFix, learn, learnFromEdit, learnFromMessage, listFixes, spokenNam
 import { startLive, addPcm, endLive } from './voicelive.ts';
 import { usageStatus, poll as pollUsage, setNotifySettings } from './usage.ts';
 import { answer, approvalView } from './asks.ts';
+import { switchAccount } from './accounts.ts';
 import { listNeeds, answerNeed } from './needs.ts';
 import { moveTask } from './movetask.ts';
 import { addThought, editThought, act, route, listInbox, routerStats, projectsWithDescriptions, projectsToPick, setProjectDescription, releaseHeld } from './inbox.ts';
@@ -143,6 +144,11 @@ export function makeServer(token: string) {
       if (req.method === 'POST' && pm) { setProjectDescription(pm[1], String((await body(req)).description ?? '')); return send(res, 200, { details: projectsWithDescriptions() }); }
       if (req.method === 'GET' && url.pathname === '/api/usage') return send(res, 200, usageStatus());
       if (req.method === 'POST' && url.pathname === '/api/usage/refresh') { await pollUsage(); return send(res, 200, usageStatus()); }
+      if (req.method === 'POST' && url.pathname === '/api/accounts/switch') {
+        try { await switchAccount((await body(req)).id); } catch (e) { return send(res, 422, { error: (e as Error).message }); }
+        await Promise.race([pollUsage(), new Promise(r => setTimeout(r, 8000))]);   // the switch is done; a slow reading follows by itself
+        return send(res, 200, usageStatus());
+      }
       if (req.method === 'POST' && url.pathname === '/api/usage/notify') return send(res, 200, setNotifySettings(await body(req)));
       if (req.method === 'GET' && url.pathname === '/api/ideas') return send(res, 200, { ideas: listIdeas(), projects: projectsWithDescriptions() });
       if (req.method === 'POST' && url.pathname === '/api/ideas') { const b = await body(req);

@@ -85,6 +85,7 @@ const asking = (t: Thread): string | null => {
 const newId = () => randomBytes(4).toString('hex');
 const short = (p: string) => (p.startsWith(HOME) ? `~${p.slice(HOME.length)}` : p);
 const ours = (dir: string) => /devos-worktrees|devos-spike-sandbox/.test(dir);
+export const getThread = (id: string) => get(id);
 const get = (id: string) => db.prepare('select * from threads where id = ?').get(id) as Thread | undefined;
 const clip = (s: string, n: number) => { s = s.replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n)}…` : s; };
 const ends = (s: string, head: number, tail: number) => { s = s.replace(/\s+/g, ' ').trim(); return s.length > head + tail + 20 ? `${s.slice(0, head)} … ${s.slice(-tail)}` : s; };
@@ -283,10 +284,12 @@ export function projectOf(cwd: string, gitRoot: string | null): string {
 }
 
 let scanning: Promise<number> | null = null;
-/** Read sessions that are new or grew (at most `max`), oldest change first. Returns how many were read. */
-export function scan(max = PER_SCAN, nowMs = Date.now()): Promise<number> {
+/** Read sessions that are new or grew (at most `max`), oldest change first. Returns how many were read. `fresh`: also one
+ *  still being typed in, and only those changed since then (the end-of-day summary must not miss the last hour). */
+export function scan(max = PER_SCAN, nowMs = Date.now(), fresh: { since: number } | null = null): Promise<number> {
   return scanning ??= (async () => {
     let read = 0;
+    await null;   // `scanning` is set first: finishing before that would leave it set for good
     try {
       if (!existsSync(ROOT)) return 0;
       const files: { path: string; dir: string; id: string; size: number; mtime: number }[] = [];
@@ -295,7 +298,7 @@ export function scan(max = PER_SCAN, nowMs = Date.now()): Promise<number> {
         for (const f of await readdir(join(ROOT, d.name)).catch(() => [] as string[])) {
           if (!/^[0-9a-f-]{36}\.jsonl$/.test(f)) continue;
           const p = join(ROOT, d.name, f); const s = await stat(p).catch(() => null);
-          if (s && s.size > 0 && nowMs - s.mtimeMs < WINDOW && nowMs - s.mtimeMs > QUIET_MS)
+          if (s && s.size > 0 && nowMs - s.mtimeMs < WINDOW && (fresh ? s.mtimeMs >= fresh.since : nowMs - s.mtimeMs > QUIET_MS))
             files.push({ path: p, dir: join(ROOT, d.name), id: f.slice(0, -6), size: s.size, mtime: s.mtimeMs });
         }
       }
@@ -327,6 +330,12 @@ export function scan(max = PER_SCAN, nowMs = Date.now()): Promise<number> {
     } finally { scanning = null; }
     return read;
   })();
+}
+
+/** Everything typed in sessions since then, read now: waits for a scan already going, then takes what it left out. */
+export async function readSince(since: number, nowMs = Date.now()) {
+  while (scanning) await scanning;
+  return scan(40, nowMs, { since });
 }
 
 // ---- The list, and what the developer says about it ----

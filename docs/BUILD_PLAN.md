@@ -507,3 +507,10 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   Tested: `accounts-test.ts` 19/19; `phone/test/accounts_test.dart`; `autorun-test.ts` 51/51. With the two real
   accounts (`accounts-live-test.ts`): both stay signed in, each one's usage is read, and a build goes on after a switch
   back. The second was at its limit, so an answer from it hasn't been seen yet. Not run on the real phone yet.
+- **The end-of-day summary** (asked 2026-12-26: "I don't know what task I did, what I didn't", ADR 0043). At 9 pm, with a
+  notification, a chat Claude starts: finished, started and not finished (that day's only), anything else, from the
+  records DevOS has. Code sorts the records, Claude only words them, so an unmerged build is never "finished" and nothing
+  finished or started is left out. A correction typed or spoken rewrites the summary and marks the record. On Home once
+  written, on Threads always ("Write now"), with every earlier day (`daysummary.ts`, `phone/lib/day_screen.dart`). Also
+  fixed: with no Claude Code sessions folder on the Mac, the threads' scan stayed "busy" for good after its first run.
+  Tested: `daysummary-test.ts`, also with `--claude`; `phone/test/day_test.dart`. Not run on the real phone yet.

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'brief_screen.dart';
+import 'day_screen.dart' show DayCard;
 import 'busy.dart';
 import 'ideas_screen.dart' show projectLabel;
 import 'live_screen.dart' show LiveSessionScreen;
@@ -469,6 +470,7 @@ class _ThreadsScreenState extends State<ThreadsScreen> {
               onRefresh: _load,
               child: ListView(padding: const EdgeInsets.fromLTRB(12, 4, 12, 40), children: [
                 BriefCard(store: widget.store),
+                DayCard(store: widget.store),
                 if (questions.isNotEmpty) ...[
                   Padding(
                     padding: const EdgeInsets.fromLTRB(4, 16, 4, 6),

@@ -25,6 +25,7 @@ import 'usage_screen.dart';
 import 'waiting.dart' show WaitingBanner, WaitingScreen, installStep, waitingCount;
 import 'threads_screen.dart';
 import 'activities_screen.dart';
+import 'day_screen.dart' show DayCard;
 import 'due_screen.dart' show DueCard, DueScreen, daysUntil, dueWhen;
 import 'folded.dart';
 import 'checked.dart' show ChecksCard, ChecksScreen;
@@ -321,7 +322,7 @@ class HomeScreen extends StatelessWidget {
             ];
       final today = <Widget>[
             // Today: your own list for today (notes you marked), this morning's brief and its picks, then every thread.
-            if (store.threads.isNotEmpty || store.brief != null || todayNotes.isNotEmpty || (store.due?['items'] as List? ?? const []).isNotEmpty || (store.checks?['steps'] as List? ?? const []).isNotEmpty) ...[
+            if (store.threads.isNotEmpty || store.brief != null || store.daySummary != null || todayNotes.isNotEmpty || (store.due?['items'] as List? ?? const []).isNotEmpty || (store.checks?['steps'] as List? ?? const []).isNotEmpty) ...[
               SizedBox(height: 24 * gaps),
               Row(children: [
                 Text('Today', style: theme.textTheme.titleLarge),
@@ -349,6 +350,8 @@ class HomeScreen extends StatelessWidget {
                     ]),
                   ),
                 ),
+              // From 9 pm: what you did today. Before that it isn't here (Threads has "Write now").
+              if (store.daySummary != null) DayCard(store: store),
               BriefCard(store: store),
             ],
       ];

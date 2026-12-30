@@ -6,11 +6,11 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:record/record.dart';
 
 import 'busy.dart';
 import 'ideas_screen.dart' show NotesScreen, general, projectLabel;
-import 'inbox_screen.dart' show kMemoConfig, showError;
+import 'inbox_screen.dart' show showError;
+import 'memo.dart';
 import 'note_screen.dart' show showNote;
 import 'project_picker.dart' show pickProject;
 import 'project_screen.dart' show showProject;
@@ -649,39 +649,32 @@ class _SaySheet extends StatefulWidget {
 }
 
 class _SaySheetState extends State<_SaySheet> {
-  late final _text = TextEditingController(text: widget.now)..addListener(() => setState(() {}));
-  final _rec = AudioRecorder();
+  late final _text = widget.store.draftText('say:${widget.question}', original: widget.now)..addListener(() => setState(() {}));
+  late final _rec = MemoRecorder(widget.store);
   DateTime? _since;
   Timer? _tick;
-  String? _unsent;   // a recording the Mac hasn't turned into words yet: kept for another try
 
   Future<void> _start() async {
     if (!await _rec.hasPermission()) throw Exception('DevOS needs the microphone. Allow it in Settings → Apps → DevOS.');
-    await _rec.start(kMemoConfig, path: await widget.store.recordingPath());
-    if (!mounted) return;
+    await _rec.start();
+    if (!mounted) return _rec.cancel();
     setState(() => _since = DateTime.now());
     _tick = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
   }
 
   Future<void> _stop() async {
     _tick?.cancel();
-    final path = await _rec.stop();
+    final store = widget.store, box = _text, path = await _rec.stop();
     if (mounted) setState(() => _since = null);
-    if (path != null) await _words(path);
-  }
-
-  Future<void> _words(String path) async {
-    if (mounted) setState(() => _unsent = path);
-    final t = (await widget.store.transcribe(path)).trim();
-    if (!mounted) return;
-    setState(() => _unsent = null);
-    _text.text = [_text.text.trim(), t].where((x) => x.isNotEmpty).join(' ');
+    final said = path == null ? null : await dictate(store, path, box);
+    if (said != null && mounted) throw Exception(said);   // the button shows it
   }
 
   @override
   void dispose() {
     _tick?.cancel();
-    _rec.dispose();
+    // Closed while recording: what you said is in the box when you open this question again.
+    _rec.recording ? _stop().whenComplete(_rec.dispose).ignore() : _rec.dispose();
     _text.dispose();
     super.dispose();
   }
@@ -709,13 +702,20 @@ class _SaySheetState extends State<_SaySheet> {
                   alignment: Alignment.centerLeft,
                   child: _since != null
                       ? BusyButton.tonal(icon: Icons.stop, label: Text('Stop (${DateTime.now().difference(_since!).inSeconds} s)'), onPressed: _stop)
-                      : _unsent != null
-                          ? BusyButton.tonal(icon: Icons.refresh, label: const Text('Try the recording again'), onPressed: () => _words(_unsent!))
-                          : BusyButton.tonal(icon: Icons.mic_none, label: const Text('Say it'), onPressed: _start),
+                      : BusyButton.tonal(icon: Icons.mic_none, label: const Text('Say it'), onPressed: _start),
                 ),
               ),
               const SizedBox(width: 8),
-              FilledButton(onPressed: _since != null ? null : () => Navigator.pop(context, _text.text.trim()), child: const Text('Done')),
+              FilledButton(
+                onPressed: _since != null
+                    ? null
+                    : () {
+                        final t = _text.text.trim();
+                        _text.done();   // it's in the question's own box now, which keeps it
+                        Navigator.pop(context, t);
+                      },
+                child: const Text('Done'),
+              ),
             ]),
           ]),
         ),

@@ -9,8 +9,14 @@ import { existsSync, readdirSync, statSync, mkdirSync, readFileSync, copyFileSyn
 import { randomBytes } from 'node:crypto';
 import { CLAUDE_BIN, PROJECTS_DIR, WORKTREES_DIR, STUCK_MS, agentEnv } from './config.ts';
 import { claudeChoice, learnModel, modelLabel, AUTO, type Effort } from './claude.ts';
+<<<<<<< HEAD
 import { buildPick, deployPick } from './auto.ts';
 import { db, now, getTask, pendingApprovals, updateTask, alsoOf, copiesOf, type Task } from './db.ts';
+=======
+import { buildPick, deployPick, quickPick, LIGHT_RULE } from './auto.ts';
+import { replyRule } from './reply.ts';
+import { db, now, getTask, pendingApprovals, updateTask, type Task } from './db.ts';
+>>>>>>> main
 import { emit } from './events.ts';
 import { currentBranch, snapshot } from './review.ts';
 import { canReachApi, looksOffline } from './net.ts';
@@ -273,8 +279,7 @@ const FROM_PHONE = `The developer is working with you from their phone, through 
 their own checkout of the project, as at the Mac. Rules for this part:
 ${AS_AT_THE_MAC}
 - Use the project's .env, keys and config files as at the Mac; show a secret's value only when the developer asks for it.
-- Don't commit, switch branches, stash, reset or discard changes unless the developer asks: leave the work in place for them.
-- Keep replies short: they read them on a phone.`;
+- Don't commit, switch branches, stash, reset or discard changes unless the developer asks: leave the work in place for them.`;
 
 const ENV_FILE = /^\.env(\.[\w.-]+)?$/;
 // Untracked config a project needs to build and run, anywhere in it (2026-12-18: an Android build failed without
@@ -418,6 +423,7 @@ export const secretGuard = async (input: any) => {
     permissionDecisionReason: 'DevOS guard: this opens a secrets file (.env, keys), so it asks you.' } };
 };
 
+<<<<<<< HEAD
 /** What a build that spans several projects is told: where each copy is, and what each project's instructions say. */
 export function severalProjects(task: Task, others: { project: string; worktree: string }[]): string {
   return [`This task spans ${others.length + 1} projects, each in its own copy on the branch ${task.branch}:
@@ -428,6 +434,16 @@ folder", they mean all of these copies. Read a project's CLAUDE.md before changi
 each copy, and the developer reviews and merges them together. A value asked for with request_from_developer (kind "env")
 is saved for ${task.project} only: for another project, ask with kind "do".`,
     ...others.map(o => { const k = projectKnowledge(o.project, 6_000).text; return k ? `What ${o.project}'s own instructions and memory say:\n${k}` : ''; })].filter(Boolean).join('\n\n');
+=======
+/** Auto's pick for this run. A build that only resumes by itself keeps the model it had. */
+async function autoPick(taskId: string, prompt: string, resumed: boolean, byDeveloper: boolean): Promise<{ model: string; effort: Effort | null; why: string; simple?: boolean; kept?: boolean }> {
+  const before = getTask(taskId)!;
+  if (resumed && !byDeveloper && before.run_model) return { model: before.run_model, effort: (before.run_effort as Effort | null) ?? null, why: '', kept: true };
+  const last = db.prepare("select data from events where task_id = ? and kind = 'result' order by id desc limit 1").get(taskId) as { data: string } | undefined;
+  const lastOk = last ? JSON.parse(last.data)?.ok : null;
+  return deployPick(prompt) ?? (resumed && lastOk === false ? null : quickPick(prompt)) ?? buildPick({ prompt, project: before.project,
+    previous: resumed && before.run_model ? { model: modelLabel(before.run_model), effort: before.run_effort ?? null, status: lastOk === true ? 'finished' : lastOk === false ? 'without finishing' : 'stopped' } : undefined });
+>>>>>>> main
 }
 
 async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = false, fork = false) {
@@ -436,11 +452,21 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   const unattended = !!getTask(task.id)!.auto_started_at && !byDeveloper;   // a follow-up from the developer is attended
   const going = batchGoing(task.id), batched = unattended && inBatch(task.id);   // in a batch: nothing it asks may wait (batchrules.ts, ADR 0023)
   const dir = task.worktree ?? task.folder!;   // a task's own copy, or the folder of a session continued from the phone
+<<<<<<< HEAD
   const others = alsoOf(task).filter((c): c is typeof c & { worktree: string } => !!c.worktree && existsSync(c.worktree));
   const real = !task.folder && [task.project, ...others.map(o => o.project)].some(isReal);
   for (const { project, worktree } of task.worktree ? [{ project: task.project, worktree: task.worktree }, ...others] : []) {
     syncEnv(project, worktree);
     const repo = repoDir(project);
+=======
+  const real = !task.folder && isReal(task.project);
+  // Auto reads the job while the build's copy is being prepared (3 to 18 s for a project with many dependencies), not after.
+  let choice = claudeChoice(), simple = choice.model !== AUTO && !!quickPick(prompt);
+  const picking = choice.model === AUTO ? autoPick(task.id, prompt, !!resumeId, byDeveloper) : null;
+  if (task.worktree) {
+    syncEnv(task.project, task.worktree);
+    const repo = repoDir(task.project);
+>>>>>>> main
     if (repo) {
       syncClaudeContext(repo, worktree);
       if (!resumeId) {
@@ -460,7 +486,11 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   if (task.worktree && resumeId && !withEnv && hadEnv === 1) prompt = `(Note from DevOS: the project's .env is no longer in your folder: the code can't reach the database now.)\n\n${prompt}`;
   db.prepare('update tasks set env_noted = ? where id = ?').run(withEnv ? 1 : 0, task.id);
   const recorded = overview(task.project, ownRecord(task.id));
+<<<<<<< HEAD
   const append = [batched ? BATCH_RULES : unattended ? UNATTENDED : '', real ? (withEnv ? REAL_WITH_ENV : REAL) : '', task.folder ? FROM_PHONE : '', others.length ? severalProjects(task, others) : '', NEEDS_RULES, OPTIONS_RULE, recordsRule(true),
+=======
+  const append = [batched ? BATCH_RULES : unattended ? UNATTENDED : '', real ? (withEnv ? REAL_WITH_ENV : REAL) : '', task.folder ? FROM_PHONE : '', replyRule(task.project), NEEDS_RULES, OPTIONS_RULE, recordsRule(true),
+>>>>>>> main
     recorded ? `What DevOS has recorded in "${task.project}", and where each stands (as this run began):\n${recorded}` : '',
     real || task.folder ? `The developer's projects on this Mac:\n${projectFolders()}` : ''].filter(Boolean).join('\n\n');
   // The same Claude Code as at the Mac (2026-12-18): its system prompt, the developer's settings and CLAUDE.md files
@@ -468,22 +498,19 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   // phone picked others. "Don't ask" is Claude Code's auto mode, as at the Mac: its classifier approves or refuses each
   // action and asks the phone only when it can't decide. DevOS's own hooks still run first and win: pushing, deploying
   // and publishing ask the phone (and are refused in unattended runs). Everything else is as at the Mac, secrets included.
+<<<<<<< HEAD
   let choice = claudeChoice(); const strict = unattended || going; const dontAskOn = [task.project, ...others.map(o => o.project)].every(bypassOn);
+=======
+  const strict = unattended || going; const dontAskOn = bypassOn(task.project);
+>>>>>>> main
   if (choice.model === AUTO) {
-    const before = getTask(task.id)!;
-    if (resumeId && !byDeveloper && before.run_model) choice = { ...choice, model: before.run_model, effort: (before.run_effort as Effort | null) ?? null };   // resumed by itself
-    else {
-      const last = db.prepare("select data from events where task_id = ? and kind = 'result' order by id desc limit 1").get(task.id) as { data: string } | undefined;
-      const lastOk = last ? JSON.parse(last.data)?.ok : null;
-      const p = deployPick(prompt) ?? await buildPick({ prompt, project: task.project,
-        previous: resumeId && before.run_model ? { model: modelLabel(before.run_model), effort: before.run_effort ?? null, status: lastOk === true ? 'finished' : lastOk === false ? 'without finishing' : 'stopped' } : undefined });
-      choice = { ...choice, model: p.model, effort: p.effort };
-      emit(task.id, 'note', { text: `Auto picked ${modelLabel(p.model)}${p.effort ? ` · ${p.effort}` : ''}: ${p.why}` });
-    }
+    const p = await picking!;
+    choice = { ...choice, model: p.model, effort: p.effort }; simple = !!p.simple;
+    if (!p.kept) emit(task.id, 'note', { text: `Auto picked ${modelLabel(p.model)}${p.effort ? ` · ${p.effort}` : ''}: ${p.why}${simple ? ' (a simple request: quick checks)' : ''}` });
   }
   const bashGuard = dontAskOn ? hardGuard(strict) : withEnv ? envGuard(guardFor(strict)) : guardFor(strict);
   const q = query({ prompt, options: {
-    systemPrompt: { type: 'preset' as const, preset: 'claude_code' as const, ...(append ? { append } : {}) },
+    systemPrompt: { type: 'preset' as const, preset: 'claude_code' as const, append: simple ? `${append}\n\n${LIGHT_RULE}` : append },
     cwd: dir, pathToClaudeCodeExecutable: CLAUDE_BIN, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}), env: agentEnv(),
     settingSources: ['user', 'project', 'local'], permissionMode: dontAskOn ? 'auto' : 'default',
     ...(resumeId ? { resume: resumeId } : {}), ...(fork ? { forkSession: true } : {}),

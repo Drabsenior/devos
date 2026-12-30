@@ -7,6 +7,7 @@ import 'inbox_screen.dart' show showError;
 import 'note_screen.dart' show showNote;
 import 'reminders_screen.dart' show RemindersScreen;
 import 'store.dart';
+import 'checked.dart' show CheckLine;
 import 'threads_screen.dart' show showThread;
 
 /// Due and overdue (asked 2026-12-22): one list across threads, notes and CRM activities. A date DevOS found in your
@@ -122,15 +123,18 @@ class DueRow extends StatelessWidget {
         leading: Icon(_icon(item['source'] as String?), color: theme.colorScheme.primary),
         minLeadingWidth: 20,
         title: Text(what.isNotEmpty ? what : '${item['title']}', maxLines: 2, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodyLarge),
-        subtitle: Text(
-          [
-            item['kind'] == 'reminder' ? 'Reminder' : projectLabel(item['project']),
-            if (what.isNotEmpty) '${item['title']}',
-            '${dueDay(item['due'] as String?)}${sure ? '' : ' (found in your words)'}',
-          ].join(' · '),
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-        ),
+        subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(
+            [
+              item['kind'] == 'reminder' ? 'Reminder' : projectLabel(item['project']),
+              if (what.isNotEmpty) '${item['title']}',
+              '${dueDay(item['due'] as String?)}${sure ? '' : ' (found in your words)'}',
+            ].join(' · '),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
+          CheckLine(item),
+        ]),
         trailing: Text(dueWhen(days), style: theme.textTheme.labelLarge?.copyWith(color: dueColor(days))),
         onTap: () => openDue(context, store, item),
       ),
@@ -256,6 +260,9 @@ class _DueScreenState extends State<DueScreen> {
       final theme = Theme.of(context);
       final store = widget.store;
       final items = (store.due?['items'] as List? ?? const []).cast<Json>();
+      // Built, waiting for you to merge: not work still to do. And how many DevOS is looking at before listing them.
+      final review = (store.due?['review'] as List? ?? const []).cast<Json>();
+      final checking = (store.due?['checking'] as num?)?.toInt() ?? 0;
       int d(Json i) => (i['days'] as num).toInt();
       final unsure = items.where((i) => i['sure'] != true).length;
       Widget header(String t, int n, [Color? c]) => Padding(
@@ -305,7 +312,13 @@ class _DueScreenState extends State<DueScreen> {
               ...group('Tomorrow', items.where((i) => d(i) == 1).toList()),
               ...group('This week', items.where((i) => d(i) > 1 && d(i) <= 7).toList()),
               ...group('Later', items.where((i) => d(i) > 7).toList()),
-              if (items.isEmpty)
+              ...group('Built, waiting for your review', review),
+              if (checking > 0)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 16, 4, 0),
+                  child: Text('DevOS is checking $checking more: ${checking == 1 ? 'it shows' : 'they show'} here only if not done yet.', style: theme.textTheme.bodySmall),
+                ),
+              if (items.isEmpty && review.isEmpty && checking == 0)
                 Padding(
                   padding: const EdgeInsets.all(24),
                   child: Text(

@@ -5,6 +5,7 @@ import 'dart:convert';
 
 import 'package:devos_phone/busy.dart';
 import 'package:devos_phone/choices.dart';
+import 'package:devos_phone/kept.dart';
 import 'package:devos_phone/note_screen.dart';
 import 'package:devos_phone/screens.dart';
 import 'package:devos_phone/session.dart';
@@ -24,9 +25,14 @@ class _Store extends Store {
   @override
   Future<void> answer(String approvalId, String decision, {Map<String, String>? answers}) async => sent.add('$approvalId $decision');
   @override
-  Future<void> noteSay(String ideaId, String text, {bool code = false}) async => fails != null ? throw fails! : sent.add('chat: $text');
+  Sent noteSay(String ideaId, String text, {bool code = false}) => _say('chat', text);
   @override
-  Future<void> resume(String taskId, [String message = 'continue']) async => sent.add('build: $message');
+  Sent taskSay(String taskId, String message) => _say('build', message);
+  Sent _say(String to, String text) {
+    if (fails != null) throw fails!;   // it couldn't be saved on the phone
+    sent.add('$to: $text');
+    return Sent(Kept(cid: newCid(), at: DateTime.now(), to: to, where: to, path: '/', text: text), Future.value(const Went(reply: {})));
+  }
 }
 
 FilledButton _send(WidgetTester tester) => tester.widget<FilledButton>(find.ancestor(of: find.text('Send'), matching: find.bySubtype<FilledButton>()));
@@ -65,7 +71,7 @@ Future<void> _open(WidgetTester tester, Widget page, {double width = 411}) async
 }
 
 Widget _timeline(Store s) => Builder(
-    builder: (context) => ListView(children: sessionTimeline(context, s, chatId: 'c1', taskId: s.tasks.keys.firstOrNull, onSay: (t) => s.noteSay('n1', t))));
+    builder: (context) => ListView(children: sessionTimeline(context, s, chatId: 'c1', taskId: s.tasks.keys.firstOrNull, onSay: (t) async => s.noteSay('n1', t))));
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));

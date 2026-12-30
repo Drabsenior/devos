@@ -9,6 +9,7 @@ import 'screens.dart';
 import 'note_screen.dart' show showNote, NoteScreen;
 import 'busy.dart';
 import 'kept.dart';
+import 'memo.dart' show kCutShort;
 import 'talking.dart';
 import 'phone_notes.dart' show WaitingLines, tellSent;
 import 'start_where.dart';
@@ -59,7 +60,7 @@ class _CaptureBarState extends State<CaptureBar> {
     if (old.to == widget.to && old.store == widget.store) return;
     _text.dispose();   // another conversation in the same place on the screen: its own words
     _text = _box();
-    if (!keepsTalking && widget.talk == null) _talk.stop();
+    if (!keepsTalking && widget.talk == null) _talk.stop();   // what you were saying goes where you were saying it
   }
 
   late final _talk = widget.talk ?? (keepsTalking ? widget.store.talk : Talking(widget.store));
@@ -67,16 +68,16 @@ class _CaptureBarState extends State<CaptureBar> {
 
   Future<void> _record() async {
     // Taken now: by the time it stops you may be on another page.
-    final save = widget.onVoice ?? widget.store.sendRecording, went = widget.onWent, talk = _talk, key = _key;
+    final save = widget.onVoice ?? widget.store.sendRecording, went = widget.onWent, to = widget.to, talk = _talk, key = _key;
     final m = ScaffoldMessenger.of(context);
     try {
-      await talk.record(key, label: widget.hint.replaceAll('…', ''), done: (path) async {
+      await talk.record(key, label: widget.hint.replaceAll('…', ''), done: (path, cut) async {
         try {
           final s = save(path);
           s.went.then((w) {
-            if (mounted && w.reply != null) went?.call(w.reply!);
+            if (mounted && widget.to == to && w.reply != null) went?.call(w.reply!);
           }).ignore();
-          if (!mounted && m.mounted) m.showSnackBar(const SnackBar(content: Text('Voice memo sent')));
+          if ((cut || !mounted) && m.mounted) m.showSnackBar(SnackBar(content: Text(cut ? kCutShort : 'Voice memo sent')));
         } catch (e) {
           if (m.mounted) m.showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))));
         }

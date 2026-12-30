@@ -6,7 +6,7 @@ import 'package:flutter/services.dart';
 import 'busy.dart';
 import 'ideas_screen.dart' show projectLabel;
 import 'kept.dart';
-import 'memo.dart' show dictate;
+import 'memo.dart' show dictate, kCutShort;
 import 'screens.dart' show TaskScreen, WhereChoice;
 import 'note_screen.dart';
 import 'start_where.dart';
@@ -163,9 +163,12 @@ class _ComposeState extends State<_Compose> {
         corrected.then((_) => store.releaseThought(id)).ignore();
       }
       if (waits != null && !offlineDone) {   // the phone's words not yet saved: they're kept with the memo
-        if (text.isNotEmpty && store.waiting().contains(waits)) store.setPhoneText(waits, text, edited: edited);
-        words?.done();
-        _letGo(store, waits);
+        try {
+          if (text.isNotEmpty && store.waiting().contains(waits)) store.setPhoneText(waits, text, edited: edited);
+          words?.done();
+        } finally {   // also when the words couldn't be saved (a full phone): the recording still goes
+          _letGo(store, waits);
+        }
       }
     }).ignore();
     _words?.dispose();
@@ -209,6 +212,7 @@ class _ComposeState extends State<_Compose> {
     setState(() => _busy = true);
     try {
       final r = await heard;
+      if (r.cut) m?.showSnackBar(const SnackBar(content: Text(kCutShort)));
       if (!mounted) {
         if (r.id != null) await store.releaseThought(r.id!);   // nobody is here to say what it is: filed like any other
         if (r.kept != null) sayKept(m, nav, store, r.kept!.refused ? r.kept!.error : null);
@@ -390,21 +394,29 @@ class _ComposeState extends State<_Compose> {
 
   /// More of a held memo, by voice (asked 2026-12-30): it goes after [before], and DevOS checks again what the whole note
   /// is. Closed meanwhile (the mic goes on), it still goes into the note.
-  Future<void> Function(String path) _more(String id, String before) {
+  Future<void> Function(String path, bool cut) _more(String id, String before) {
     final store = widget.store, messenger = ScaffoldMessenger.maybeOf(context);
     bool here() => mounted && _held == id;
-    return (path) async {
-      Sent? sent;
-      // Saved on this phone before the recording goes.
-      final failed = await dictate(store, path, (said) => sent = store.editThought(id, '${before.trim()} ${said.trim()}', route: here()));
-      if (!here()) {
-        messenger?.showSnackBar(SnackBar(content: Text(failed ?? 'Added to your note')));
+    return (path, cut) async {
+      DraftText? box, closed;
+      // Shown at once, when it's still open. The recording stays with the note's words, then goes along with them.
+      final said = await dictate(store, path, () => box = here() && _words != null ? _words! : closed = store.draftText('memo:$id', original: before), cut: cut);
+      if (box == null) {   // no words: it's a voice note of its own now
+        here() ? setState(() => _error = said) : messenger?.showSnackBar(SnackBar(content: Text(said!)));
         return;
       }
-      if (failed != null) return setState(() => _error = failed);
-      final all = sent!.kept.text;
-      _words!.text = all;   // shown at once
-      final w = await sent!.went;
+      final all = box!.text, sent = store.editThought(id, all, route: here());
+      store.keeper.handOver('memo:$id', sent.kept);
+      if (closed != null) {
+        closed!.done();
+        closed!.dispose();
+      }
+      if (!here()) {
+        messenger?.showSnackBar(SnackBar(content: Text(said ?? 'Added to your note')));
+        return;
+      }
+      if (said != null) setState(() => _error = said);   // its end is missing
+      final w = await sent.went;
       if (!here()) return;
       if (w.reply == null) {
         setState(() => _error = "Added, and saved on your phone. ${w.refused ?? "Your Mac isn't answering: it goes there when it does."}");

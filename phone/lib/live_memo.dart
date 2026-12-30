@@ -28,7 +28,9 @@ class LiveMemo {
   String? id;
   late final String cid;
   late final File _file;
-  RandomAccessFile? _out;
+  MemoFile? _out;
+  /// The end is missing from this phone's own recording: it was full.
+  bool cut = false;
   StreamSubscription<Uint8List>? _sub;
   final _pending = BytesBuilder(copy: false);
   final List<Uint8List> _queue = [];   // pieces not yet confirmed by the Mac, from _sent on
@@ -44,22 +46,20 @@ class LiveMemo {
   Future<void> start() async {
     cid = newCid();
     _file = File('${store.keeper.recordings.path}/$cid.wav');
-    _out = _file.openSync(mode: FileMode.write)..writeFromSync(wavHeader(0));   // the length goes in at the end
+    final out = _out = MemoFile(_file);
     final Stream<Uint8List> stream;
     try {
       claimMic(this);
       stream = await _rec.startStream(kPcm);
     } catch (_) {
       freeMic(this);
-      _out!.closeSync();
+      out.finish();
       _file.deleteSync();   // nothing was recorded
       rethrow;
     }
     _sub = stream.listen((d) {
       _hear(d);
-      try {
-        _out?.writeFromSync(d);
-      } catch (_) {}   // the phone is full: it still goes to the Mac as you talk
+      out.add(d);
       _pending.add(d);
       if (_pending.length >= _piece) _cut();
     });
@@ -148,19 +148,12 @@ class LiveMemo {
     } catch (_) {}   // whatever the microphone says, what was written is kept
     freeMic(this);
     if (_pending.length > 0) _cut();
-    final out = _out;
+    if (_out?.finish() == false) cut = true;
     _out = null;
-    if (out == null) return;
-    final n = out.lengthSync() - 44;
-    out
-      ..setPositionSync(0)
-      ..writeFromSync(wavHeader(n))
-      ..flushSync()
-      ..closeSync();
   }
 
   /// Stop and hand the memo over: the Mac's inbox item when it has all of it, or what waits on this phone.
-  Future<({String? id, Kept? kept})> stop() async {
+  Future<({String? id, Kept? kept, bool cut})> stop() async {
     await _close();
     await _starting;
     final until = DateTime.now().add(const Duration(seconds: 20));
@@ -176,17 +169,17 @@ class LiveMemo {
         final item = r.statusCode == 200 ? (jsonDecode(r.body) as Json)['item'] : null;
         if (item is Json && item['id'] == id && (item['audio'] is String && item['partial'] != 1 || tooShort(_file))) {
           _file.deleteSync();
-          return (id: id, kept: null);
+          return (id: id, kept: null, cut: false);   // the Mac has all of it, also what didn't fit here
         }
       } catch (_) {}
     }
     if (tooShort(_file)) {   // a slip of the finger
       _file.deleteSync();
-      return (id: null, kept: null);
+      return (id: null, kept: null, cut: cut);
     }
     // The stream didn't get through: the whole recording goes instead (same id, so the Mac takes the item over).
     final s = store.sendRecording(_file.path, hold: hold), went = await s.went;
-    return went.reply == null ? (id: null, kept: s.kept) : (id: (went.reply!['item'] as Json)['id'] as String, kept: null);
+    return went.reply == null ? (id: null, kept: s.kept, cut: cut) : (id: (went.reply!['item'] as Json)['id'] as String, kept: null, cut: cut);
   }
 
   /// Throw it away, here and on the Mac: only when you say so.

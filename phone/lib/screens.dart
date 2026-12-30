@@ -1085,6 +1085,11 @@ class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAlive
       for (final c in _own.values.whereType<DraftText>()) {
         c.done();
       }
+      if (answer) {   // sent: not to be kept as words that never went
+        for (final q in _questions) {
+          widget.onDraft?.call('${q['question']}', null);
+        }
+      }
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))));
       if (mounted) setState(() => _busy = false);
@@ -1526,8 +1531,8 @@ class _TaskActionsState extends State<_TaskActions> {
     final m = ScaffoldMessenger.of(context), talk = _talk, key = _key;
     final of = 'the follow-up box of the ${widget.task['project']} build';
     try {
-      await talk.record(key, label: 'A follow-up on the ${widget.task['project']} build', done: (path) async {
-        final r = await talk.intoBox(key, path);
+      await talk.record(key, label: 'A follow-up on the ${widget.task['project']} build', done: (path, cut) async {
+        final r = await talk.intoBox(key, path, cut: cut);
         final say = r.error ?? (r.elsewhere ? 'What you said is in $of.' : null);
         if (say != null && m.mounted) m.showSnackBar(SnackBar(content: Text(say)));
       });
@@ -1731,8 +1736,9 @@ class _TaskActionsState extends State<_TaskActions> {
                       : () => _do(() async {
                             final text = _msg.text.trim();
                             if (text.isEmpty && finished) throw Exception(status == 'merged' ? "Say what's still wrong or what to do next." : 'Type a follow-up first.');
-                            text.isEmpty ? await widget.store.resume(id) : widget.store.taskSay(id, text);
-                            _msg.done();
+                            Sent? s;
+                            text.isEmpty ? await widget.store.resume(id) : s = widget.store.taskSay(id, text);
+                            _msg.done(s);
                             FocusManager.instance.primaryFocus?.unfocus(); // close the keyboard so the log has room
                           }),
                   tooltip: finished ? 'Send follow-up' : 'Resume',

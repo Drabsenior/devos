@@ -1,6 +1,7 @@
 // Notes on this phone: everything you typed or recorded that the Mac doesn't have yet (2026-12-18 for recordings, everything
 // since 2026-12-27, ADR 0024), what you typed and didn't send, and older recordings this app left behind. Things go to the
 // Mac by themselves when it answers, and leave this page only then, or when you delete them.
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -225,25 +226,52 @@ class _PhoneNotesScreenState extends State<PhoneNotesScreen> {
       );
 
   Widget _draft(ThemeData theme, Draft d) {
-    void gone() => setState(() => store.keeper.setDraft(d.key, '', d.where));
+    final n = d.audio.length, typed = d.text.trim().isNotEmpty, it = n == 1 ? 'recording' : 'recordings';
     return _card(
       theme,
       key: ValueKey('draft-${d.key}'),
       head: '${d.where} · ${_when(d.at)}',
-      text: d.text,
+      text: d.text.trim(),
+      none: 'You said this into the box, and its words are no longer there. The $it stay${n == 1 ? 's' : ''} until your Mac has the words, or you delete ${n == 1 ? 'it' : 'them'}.',
+      state: typed && n > 0 ? Text('With what you said ($n $it), until your Mac has the words', style: theme.textTheme.bodySmall) : null,
       buttons: [
-        TextButton.icon(
-          onPressed: () {
-            store.addThought(d.text.trim());
-            gone();
-          },
-          icon: const Icon(Icons.sticky_note_2_outlined, size: 18),
-          label: const Text('Send as a note'),
-        ),
-        TextButton.icon(onPressed: () => _copy(d.text), icon: const Icon(Icons.copy, size: 18), label: const Text('Copy')),
+        if (typed)
+          TextButton.icon(
+            onPressed: () => setState(() {
+              store.keeper.handOver(d.key, store.addThought(d.text.trim()).kept);
+              store.keeper.setDraft(d.key, '', d.where);
+            }),
+            icon: const Icon(Icons.sticky_note_2_outlined, size: 18),
+            label: const Text('Send as a note'),
+          ),
+        if (n > 0) TextButton.icon(onPressed: () => store.sendSaid(d), icon: const Icon(Icons.mic_none, size: 18), label: Text('Send the $it')),
+        if (typed) TextButton.icon(onPressed: () => _copy(d.text), icon: const Icon(Icons.copy, size: 18), label: const Text('Copy')),
         TextButton.icon(
           onPressed: () async {
-            if (await _sure('Delete these words?', "They were never sent: your Mac doesn't have them.")) gone();
+            if (!await _sure(typed ? 'Delete these words?' : 'Delete the $it?', "${typed ? 'They were' : 'What you said was'} never sent: your Mac doesn't have ${typed ? 'them' : 'it'}.${typed && n > 0 ? ' The $it of them go${n == 1 ? 'es' : ''} too.' : ''}")) return;
+            store.keeper.deleteDraft(d);
+            if (mounted) setState(() {});
+          },
+          icon: const Icon(Icons.delete_outline, size: 18),
+          label: const Text('Delete'),
+        ),
+      ],
+    );
+  }
+
+  /// A damaged entry, as it is in its file: its words can still be read and copied.
+  Widget _unreadable(ThemeData theme, File f) {
+    final raw = utf8.decode(f.readAsBytesSync(), allowMalformed: true);
+    return _card(
+      theme,
+      key: ValueKey('unreadable-${f.path}'),
+      head: _when(f.statSync().modified),
+      text: raw,
+      buttons: [
+        TextButton.icon(onPressed: () => _copy(raw), icon: const Icon(Icons.copy, size: 18), label: const Text('Copy')),
+        TextButton.icon(
+          onPressed: () async {
+            if (await _sure('Delete this?', "It can't be brought back.")) store.deleteUnreadable(f);
           },
           icon: const Icon(Icons.delete_outline, size: 18),
           label: const Text('Delete'),
@@ -288,7 +316,7 @@ class _PhoneNotesScreenState extends State<PhoneNotesScreen> {
     return ListenableBuilder(
       listenable: store,
       builder: (context, _) {
-        final waiting = store.waiting().reversed.toList(), drafts = store.keeper.drafts, found = store.keeper.found;
+        final waiting = store.waiting().reversed.toList(), drafts = store.keeper.drafts, found = store.keeper.found, unreadable = store.keeper.unreadable;
         Widget header(String title, String text) => Padding(
               padding: const EdgeInsets.only(top: 24, bottom: 8),
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -315,12 +343,17 @@ class _PhoneNotesScreenState extends State<PhoneNotesScreen> {
             const SizedBox(height: 8),
             for (final k in waiting) _item(theme, k),
             if (drafts.isNotEmpty) ...[
-              header('Typed, not sent', 'Words left in a box. They are also still in that box.'),
+              header('Not sent', 'What you typed or said into a box and left there. Words are also still in that box.'),
               for (final d in drafts) _draft(theme, d),
+            ],
+            if (unreadable.isNotEmpty) ...[
+              header("Couldn't be read", 'Something you typed or sent whose file is damaged. This is what is in it: copy what you need.'),
+              for (final f in unreadable) _unreadable(theme, f),
             ],
             if (found.isNotEmpty) ...[
               header('Older recordings found on this phone', 'From before DevOS kept track of every recording. Most reached your Mac then; listen to one to see what it is.'),
               for (final f in found.take(50)) _found(theme, f),
+              if (found.length > 50) Text('and ${found.length - 50} more, shown as you deal with these', style: theme.textTheme.bodySmall),
             ],
             const Divider(height: 48),
             Text('Speech on this phone', style: theme.textTheme.titleSmall),

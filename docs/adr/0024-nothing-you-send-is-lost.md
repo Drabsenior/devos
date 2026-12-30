@@ -15,9 +15,13 @@ Typed text was never saved on the phone. Send greyed the box out behind a spinne
 4. **What the Mac refuses stays too,** with the Mac's reason. It is tried again once an hour and when you ask, and can go as a new note instead (its chat was deleted, no words were heard). Only you delete something the Mac doesn't have, after a question.
 5. **You always see where it is.** "Saved on your phone" right after Send, then the page it became, or "Your Mac isn't answering: it goes there by itself when it does". What waits shows in the chat or page it belongs to, on Home, and all of it in "Notes on this phone", with its words, Send now, Copy and Delete.
 6. **Words not sent are kept as you type,** per box, and are back in it after closing it, leaving the page or the app being closed.
-7. **Recordings are written as you talk,** in a form that plays up to where it stops (AAC in ADTS, not .m4a; WAV with its length repaired). One cut off by the app closing is a voice note on the next start.
+7. **Recordings are written as you talk,** in a form that plays up to where it stops (AAC in ADTS, not .m4a; WAV with its length repaired). One cut off by the app closing is a voice note on the next start. What a full phone has no room for waits in memory and is tried again; if its end never fits, you're told.
 8. **Late words don't approve anything.** An item that goes later than half a minute after you sent it, or on a second try, says so (`late`): an old "yes" can't let a push or deploy through that came up since. Allow, Deny and Deploy are never kept to go later. A late edit of a note that has changed on the Mac meanwhile is refused, and your words stay on the phone.
 9. **Nothing is cut silently.** The Mac refuses a text over 20,000 characters, and says so, where it used to keep the first 8,000, 4,000 or 2,000.
+10. **What you say into a text box is kept until the Mac has the text** (asked 2026-12-29; until then the recording went as soon as its words were in the box). The recording belongs to the box (`Draft.audio`), then to what you send from it (`Kept.heard`), and is removed with that, on the Mac's word. If you erase the words, it stays with the box: "Notes on this phone" offers to send it as a voice note or delete it.
+
+### Gaps closed on 2026-12-29
+Besides 10: words you corrected on a recording now go along when it's sent as a new note instead; on a full phone a recording is still sent, and removed after; a damaged entry is shown as it is instead of being skipped silently; your own words for a batch question that is gone move to "Not sent" instead of being dropped; words being typed are put on the disk once you pause; a recording in progress goes to the conversation it was started in when that place shows another one.
 
 ## Alternatives considered
 - **A database on the phone (sqflite):** one more plugin and a schema to migrate, for a list that is nearly always empty. One file per item can't take the others with it.

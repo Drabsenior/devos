@@ -18,15 +18,16 @@ bool keepsTalking = !onMac;
 /// The recorder you see outside DevOS on Android (MemoNotice.kt): a notification with the time, what it's for, and Stop.
 const memoNotice = MethodChannel('devos/memo');
 
-/// A finished memo: the Mac's inbox item when it has all of it, or what waits on this phone.
-typedef Heard = ({String? id, Kept? kept});
+/// A finished memo: the Mac's inbox item when it has all of it, or what waits on this phone. [cut]: its end didn't fit on a
+/// full phone, and the Mac doesn't have it either.
+typedef Heard = ({String? id, Kept? kept, bool cut});
 
 class Talking extends ChangeNotifier {
   Talking(this.store);
   final Store store;
   LiveMemo? _live;       // the + box's: it streams, so its words show as you talk
   MemoRecorder? _memo;   // any other box's: recorded to a file, handed to the box when stopped
-  Future<void> Function(String path)? _done;
+  Future<void> Function(String path, bool cut)? _done;
   Timer? _tick, _meter;
   Future<Heard>? _ended;
   bool _starting = false;
@@ -99,8 +100,9 @@ class Talking extends ChangeNotifier {
     _began();
   }
 
-  /// A memo for the box [key]. [done] gets the recording once it's stopped, wherever you are by then.
-  Future<void> record(String key, {required String label, required Future<void> Function(String path) done}) async {
+  /// A memo for the box [key]. [done] gets the recording once it's stopped, wherever you are by then, and whether its end is
+  /// missing (a full phone).
+  Future<void> record(String key, {required String label, required Future<void> Function(String path, bool cut) done}) async {
     if (_starting) return;
     if (recording) throw Exception(_busy);
     _starting = true;
@@ -183,7 +185,7 @@ class Talking extends ChangeNotifier {
     () async {
       try {
         final path = await memo.stop();
-        if (path != null) await done(path);
+        if (path != null) await done(path, memo.cut);
       } catch (_) {   // the recording is on the phone either way
       } finally {
         memo.dispose().ignore();
@@ -215,19 +217,13 @@ class Talking extends ChangeNotifier {
     if (memo != null) await memo.cancel().whenComplete(memo.dispose);
   }
 
-  /// A memo meant as words in the box [key]: into the box on screen, or kept for when it's opened ([elsewhere]).
-  Future<({String? error, bool elsewhere})> intoBox(String key, String path, {String original = ''}) async {
-    var elsewhere = false;
-    final error = await dictate(store, path, (words) {
-      final open = _boxes[key];
-      final box = open ?? store.draftText(key, original: original);
-      box.add(words);
-      if (open == null) {
-        elsewhere = true;
-        box.dispose();
-      }
-    });
-    return (error: error, elsewhere: elsewhere);
+  /// A memo meant as words in the box [key]: into the box on screen, or kept for when it's opened ([elsewhere]). The
+  /// recording stays with that box until the Mac has the words (kept.dart).
+  Future<({String? error, bool elsewhere})> intoBox(String key, String path, {String original = '', bool cut = false}) async {
+    DraftText? closed;
+    final error = await dictate(store, path, () => _boxes[key] ?? (closed = store.draftText(key, original: original)), cut: cut);
+    closed?.dispose();
+    return (error: error, elsewhere: closed != null);
   }
 }
 
@@ -277,7 +273,7 @@ class ContinueByVoice extends StatelessWidget {
   /// Which note's mic this is.
   final String owner;
   /// Gets the recording once it's stopped, wherever you are by then.
-  final Future<void> Function(String path) heard;
+  final Future<void> Function(String path, bool cut) heard;
   final void Function(String message) onError;
 
   Future<void> _record() async {

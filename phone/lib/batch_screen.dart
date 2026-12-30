@@ -733,7 +733,7 @@ class _PrepCard extends StatelessWidget {
         if (said == null) continue;
         final labels = {for (final o in ((q['options'] as List?) ?? const [])) '${o['label']}'};
         final picked = labels.contains(said) ? [said] : q['multiSelect'] == true ? said.split(', ') : const <String>[];
-        store.setBatchDraft(_id, text, picked.isNotEmpty && picked.every(labels.contains) ? {'picked': picked, 'text': ''} : {'picked': <String>[], 'text': said});
+        store.setBatchDraft(_id, text, picked.isNotEmpty && picked.every(labels.contains) ? {'picked': picked, 'text': ''} : {'picked': <String>[], 'text': said, 'sent': true});
       }
     }
     await store.batchNote(_id, 'ask');
@@ -790,8 +790,8 @@ class _SaySheetState extends State<_SaySheet> {
   Future<void> _start() async {
     final m = ScaffoldMessenger.of(context), talk = _talk, key = _key, original = widget.now;
     setState(() => _error = null);
-    await talk.record(key, label: 'An answer: ${widget.question}', done: (path) async {
-      final r = await talk.intoBox(key, path, original: original);
+    await talk.record(key, label: 'An answer: ${widget.question}', done: (path, cut) async {
+      final r = await talk.intoBox(key, path, original: original, cut: cut);
       if (mounted) {
         setState(() => _error = r.error);
       } else {

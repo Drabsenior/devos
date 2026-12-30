@@ -366,20 +366,197 @@ void main() {
           final s = await start();
           final box = s.draftText('task:t1')..text = 'Also';
           var f = sound('1766800000007cc.aac');
-          expect(await dictate(s, f.path, box.add), isNull);
+          expect(await dictate(s, f.path, () => box), isNull);
           expect(box.text, 'Also the words you said');
-          expect(f.existsSync(), isFalse);
+          expect(f.existsSync(), isTrue);   // until the Mac has them, not only this box
           box.dispose();   // left the page while the Mac was still listening: still in the box when it's opened again
           f = sound('1766800000008dd.aac');
-          await dictate(s, f.path, box.add);
+          await dictate(s, f.path, () => box);
           expect(s.draftText('task:t1').text, 'Also the words you said the words you said');
           await mac.off();
           f = sound('1766800000009ee.aac');
-          expect(await dictate(s, f.path, box.add), contains('kept as a voice note'));
+          expect(await dictate(s, f.path, () => box), contains('kept as a voice note'));
           expect(f.existsSync(), isTrue);
           expect(s.waiting().single.cid, '1766800000009ee');
         }));
   });
+
+  // Asked 2026-12-29: what you say into a text box is kept until the Mac has the text.
+  group('said into a box', () {
+    test('the recording stays with the box, then with what is sent, and goes when the Mac has the words', () => real(() async {
+          var s = await start();
+          final f = sound('1766800000010aa.aac'), g = sound('1766800000011bb.aac');
+          var box = s.draftText('task:t1');
+          await dictate(s, f.path, () => box);
+          await dictate(s, g.path, () => box);
+          s = await start();   // closed and opened: not taken for recordings that were cut off
+          expect(s.waiting(), isEmpty);
+          expect(s.keeper.drafts.single.audio, hasLength(2));
+          box = s.draftText('task:t1');
+          await mac.off();
+          final sent = s.taskSay('t1', box.text);
+          box.done(sent);
+          await sent.went;
+          expect(s.keeper.drafts, isEmpty);
+          expect((f.existsSync(), g.existsSync()), (true, true));
+          s = await start();
+          expect(s.waiting().single.heard, hasLength(2));
+          mac.does = Does.error500;
+          await mac.on();
+          await s.sendKept();
+          expect((f.existsSync(), g.existsSync()), (true, true));
+          mac.does = Does.take;
+          await s.sendKept();
+          expect(mac.texts, ['the words you said the words you said']);
+          expect((f.existsSync(), g.existsSync()), (false, false));
+          expect(onDisk(), isEmpty);
+          expect((await start()).waiting(), isEmpty);
+        }));
+
+    test('the words erased: the recording is still here, to send or to delete; the next message takes it along', () => real(() async {
+          final s = await start(), f = sound('1766800000012cc.aac'), g = sound('1766800000013dd.aac');
+          final box = s.draftText('task:t1');
+          await dictate(s, f.path, () => box);
+          box.text = '';
+          box.done();
+          expect(s.keeper.drafts.single.text, isEmpty);
+          expect(f.existsSync(), isTrue);
+          s.sendSaid(s.keeper.drafts.single);
+          expect(s.keeper.drafts, isEmpty);
+          expect(s.waiting().single.upload, isTrue);
+          while (s.waiting().isNotEmpty) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+          expect(mac.taken.keys, ['1766800000012cc']);
+          expect(f.existsSync(), isFalse);
+          await dictate(s, g.path, () => box);
+          box.text = '';
+          s.keeper.deleteDraft(s.keeper.drafts.single);
+          expect(g.existsSync(), isFalse);
+          expect((await start()).waiting(), isEmpty);
+        }));
+
+    test('the page was left while it recorded: the words and the recording are in its box when it is opened again', () => real(() async {
+          var s = await start();
+          final f = sound('1766800000020ee.aac');
+          final r = await s.talk.intoBox('task:t1', f.path, cut: true);
+          expect((r.error, r.elsewhere), (kCutShort, true));
+          expect(f.existsSync(), isTrue);
+          s = await start();   // closed and opened meanwhile
+          final box = s.draftText('task:t1');
+          expect(box.text, 'the words you said');
+          s.talk.attach('task:t1', box);
+          final g = sound('1766800000021ff.aac');
+          expect((await s.talk.intoBox('task:t1', g.path)).elsewhere, isFalse);
+          expect(box.text, 'the words you said the words you said');
+          final sent = s.taskSay('t1', box.text);
+          box.done(sent);
+          await sent.went;
+          expect((f.existsSync(), g.existsSync()), (false, false));
+        }));
+
+    test('refused, then sent as a note: the recording goes along', () => real(() async {
+          final s = await start(), f = sound('1766800000014ee.aac'), box = s.draftText('task:t1');
+          await dictate(s, f.path, () => box);
+          mac.does = Does.refuse;
+          final sent = s.taskSay('t1', box.text);
+          box.done(sent);
+          await sent.went;
+          mac.does = Does.breakOff;
+          final n = s.sendAsNote(sent.kept);
+          await n.went;
+          expect(f.existsSync(), isTrue);
+          expect(s.waiting().single.heard, hasLength(1));
+          mac.does = Does.take;
+          await s.sendKept();
+          expect(f.existsSync(), isFalse);
+        }));
+
+    test("in a question's microphone sheet: it goes with the answer to that question", () => real(() async {
+          final s = await start(), f = sound('1766800000015ff.aac'), box = s.draftText('say:Which colour?');
+          await dictate(s, f.path, () => box);
+          box.done();   // Done: the words are in the question's own box
+          expect(f.existsSync(), isTrue);
+          await s.sayAnswers('ff00', {'Which colour?': 'Blue'}).went;
+          expect(f.existsSync(), isFalse);
+          expect(s.keeper.drafts, isEmpty);
+        }));
+  });
+
+  group('a full phone, a damaged file', () {
+    test('a recording sent as a note after a refusal keeps the words you corrected', () => real(() async {
+          final s = await start();
+          mac.does = Does.refuse;
+          final sent = s.sendRecording(sound('1766800000016aa.aac').path, toNote: '0a0a0a0a');
+          await sent.went;
+          s.setPhoneText(sent.kept, 'as I corrected it', edited: true);
+          mac.does = Does.breakOff;
+          await s.sendAsNote(sent.kept).went;
+          final k = (await start()).waiting().single;
+          expect((k.to, k.text, k.edited), ('notes', 'as I corrected it', true));
+        }));
+
+    test('no room for its entry: a recording is sent all the same, and removed only then', () => real(() async {
+          final s = await start(), f = sound('1766800000017bb.aac');
+          Directory('${home.path}/kept').deleteSync(recursive: true);
+          mac.does = Does.breakOff;
+          await s.sendRecording(f.path).went;
+          expect(f.existsSync(), isTrue);
+          mac.does = Does.take;
+          await s.sendKept();
+          expect(mac.taken.keys, ['1766800000017bb']);
+          expect(f.existsSync(), isFalse);
+          expect(s.waiting(), isEmpty);
+        }));
+
+    test('no room while recording: what waits in memory is written when there is some, and it says when there never was', () {
+      final d = _Disk()..room = 5;
+      var m = MemoFile.on(d, wav: false)..add(Uint8List.fromList([1, 2, 3]))..add(Uint8List.fromList([4, 5, 6]));
+      expect(d.bytes, [1, 2, 3]);   // not half a piece
+      d.room = 100;
+      m.add(Uint8List.fromList([7]));
+      expect(d.bytes, [1, 2, 3, 4, 5, 6, 7]);
+      expect(m.finish(), isTrue);
+      final full = _Disk()..room = 2;
+      m = MemoFile.on(full, wav: false)..add(Uint8List.fromList([1, 2]))..add(Uint8List.fromList([3]));
+      expect(m.finish(), isFalse);
+      expect(full.bytes, [1, 2]);
+    });
+
+    test('an entry that cannot be read is shown as it is, and does not hide the others', () => real(() async {
+          await mac.off();
+          var s = await start();
+          await s.addThought('fine').went;
+          File('${home.path}/kept/1766800000018cc.json').writeAsStringSync('{"text":"half of an ent');
+          sound('1766800000018cc.aac');
+          s = await start();
+          expect(s.waiting().map((k) => k.text), unorderedEquals(['fine', '']));
+          s = await start();   // its recording has an entry of its own by now; the damaged one is still there
+          expect(s.waiting(), hasLength(2));
+          expect(s.keeper.unreadable.single.readAsStringSync(), contains('half of an ent'));
+        }));
+
+    test('words typed are made sure of on the disk once you pause', () => real(() async {
+          final s = await start(), box = s.draftText('compose')..text = 'half a thought';
+          s.didChangeAppLifecycleState(AppLifecycleState.paused);
+          expect((await start()).draftText('compose').text, 'half a thought');
+          box.text = '';
+          s.keeper.settle(now: true);
+          expect(onDisk('drafts'), isEmpty);
+        }));
+  });
+
+  test("a batch's question is gone: your own words for it stay on the phone; sent ones don't come back", () => real(() async {
+        final s = await start();
+        Map<String, dynamic> batch(List<String> qs) => {'batch': {'id': 'b1', 'status': 'draft', 'notes': [{'id': 'n1', 'asks': [{'id': 'a1', 'status': 'pending', 'tool': 'AskUserQuestion', 'input': {'questions': [for (final q in qs) {'question': q}]}}]}]}};
+        s.setBatch(batch(['Which date?', 'Which colour?', 'Which size?']));
+        s.setBatchDraft('n1', 'Which date?', {'picked': <String>[], 'text': 'Year first'});
+        s.setBatchDraft('n1', 'Which colour?', {'picked': ['Blue'], 'text': ''});
+        s.setBatchDraft('n1', 'Which size?', {'picked': <String>[], 'text': 'Large', 'sent': true});
+        s.setBatch(batch([]));
+        expect(s.batchDrafts, isEmpty);
+        expect(s.keeper.drafts.map((d) => (d.where, d.text)), [('Answer to "Which date?"', 'Year first')]);
+      }));
 
   group('on screen', () {
     setUp(() {
@@ -717,10 +894,13 @@ void main() {
     testWidgets('the page of notes on this phone: what waits, what was never sent, older recordings; Delete asks first', (tester) async {
       sound('1766700000000bb.m4a');
       mac.port = 1;
+      late File said;
       final s = (await tester.runAsync(() async {
         final s = await start();
         await s.addThought('waiting').went;
         s.keeper.setDraft('reminder', 'never sent', 'Reminder');
+        said = sound('1766800000019dd.aac');
+        s.keeper.heardInto('task:t1', said.path, 'Message to a task');
         return s;
       }))!;
       tester.view.physicalSize = const Size(411, 1600);
@@ -731,6 +911,14 @@ void main() {
       expect(find.text('waiting'), findsOneWidget);
       expect(find.text('never sent'), findsOneWidget);
       expect(find.text('Send as a voice note'), findsOneWidget);
+      expect(find.textContaining('You said this into the box'), findsOneWidget);
+      expect(find.text('Send the recording'), findsOneWidget);
+      await tester.tap(find.descendant(of: find.byKey(const ValueKey('draft-task:t1')), matching: find.text('Delete')));
+      await tester.pumpAndSettle();
+      expect(said.existsSync(), isTrue);   // asks first
+      await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+      await tester.pumpAndSettle();
+      expect(said.existsSync(), isFalse);
       await tester.tap(find.descendant(of: find.byKey(ValueKey('kept-${s.waiting().single.cid}')), matching: find.text('Delete')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Cancel'));
@@ -747,3 +935,28 @@ void main() {
 }
 
 class _Real extends HttpOverrides {}
+
+/// A file on a phone with [room] for so many bytes.
+class _Disk implements RandomAccessFile {
+  List<int> bytes = [];
+  int room = 0, at = 0;
+  @override
+  int positionSync() => at;
+  @override
+  void setPositionSync(int p) => at = p;
+  @override
+  void truncateSync(int n) => bytes = bytes.sublist(0, n);
+  @override
+  void writeFromSync(List<int> b, [int start = 0, int? end]) {
+    final fits = b.take(room - bytes.length).toList();
+    bytes = [...bytes, ...fits];
+    at = bytes.length;
+    if (fits.length < b.length) throw const FileSystemException('No space left on device');
+  }
+  @override
+  void flushSync() {}
+  @override
+  void closeSync() {}
+  @override
+  dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
+}

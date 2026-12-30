@@ -507,7 +507,7 @@ class _NewChatState extends State<_NewChat> {
         _hearing = path != null;
       });
     }
-    return path == null ? null : dictate(store, path, box.add);
+    return path == null ? null : dictate(store, path, () => box, cut: _rec.cut);
   }
 
   /// Say it instead of typing (asked 2026-12-23: "an option for an audio memo on the Claude chat on the PC"): click to
@@ -539,7 +539,7 @@ class _NewChatState extends State<_NewChat> {
     try {
       // No Ask/Agent switch (asked 2026-12-23): Claude answers a question, and starts the build when told to build.
       final Sent s = widget.store.chatSay(null, words, project: p);
-      _text.done();
+      _text.done(s);
       setState(() => _busy = true);
       final reply = await tellSent(context, widget.store, s);
       final note = (reply?['chat'] as Json?)?['idea_id'] as String?;

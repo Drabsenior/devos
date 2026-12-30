@@ -12,6 +12,7 @@ import 'session.dart';
 import 'screens.dart' show TaskScreen, HomeButton;
 import 'notices.dart' show ShowsTask, askingTask, askingChat;
 import 'kept.dart' show Sent;
+import 'memo.dart' show kCutShort;
 import 'store.dart';
 import 'windows.dart' show OwnWindowButton;
 import 'threads_screen.dart' show showThread;
@@ -60,10 +61,11 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
   late final _talk = keepsTalking ? widget.store.talk : Talking(widget.store);
 
   /// What you say goes into the note itself, not to Claude. The recording waits on the phone while the Mac can't be reached.
-  Future<void> Function(String path) _moreOfNote(String id) {
-    final store = widget.store;
-    return (path) async {
+  Future<void> Function(String path, bool cut) _moreOfNote(String id) {
+    final store = widget.store, messenger = ScaffoldMessenger.maybeOf(context);
+    return (path, cut) async {
       store.sendRecording(path, toNote: id, add: true);
+      if (cut) messenger?.showSnackBar(const SnackBar(content: Text(kCutShort)));
       if (mounted) setState(() => _fullText = true);   // what was added is at the end
     };
   }

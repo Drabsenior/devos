@@ -422,7 +422,7 @@ export async function answerThread(id: string, answer: string, text = '') {
     const st: Status = (STATUSES as readonly string[]).includes(out.status) ? out.status : t.status;
     db.prepare(`update threads set status = ?, done_text = ?, left_text = ?, next_step = ?, ask = ?, ask_after = null, answer = ?, answered_at = ?,
       set_by = 'you', set_at = ?, done_at = ? where id = ?`).run(st, String(out.done || t.done_text).slice(0, 600), String(out.left ?? '').slice(0, 600),
-      String(out.next ?? '').slice(0, 200), st === 'open' || st === 'later' ? String(out.ask ?? '').slice(0, 200) : '', text.trim().slice(0, 600), at, at,
+      String(out.next ?? '').slice(0, 200), st === 'open' || st === 'later' ? String(out.ask ?? '').slice(0, 200) : '', text.trim(), at, at,
       st === 'done' ? (t.done_at ?? at) : null, id);
   } else throw new Error('answer yes, no or other');
   emit(null, 'threads', { id });

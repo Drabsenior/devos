@@ -98,7 +98,7 @@ class _DesktopShellState extends State<DesktopShell> {
       bindings: {
         for (var i = 0; i < 9 && i < _sections.length; i++)
           SingleActivator(LogicalKeyboardKey(LogicalKeyboardKey.digit1.keyId + i), meta: true): () => _go(i),
-        const SingleActivator(LogicalKeyboardKey.keyN, meta: true): () => showCompose(context, store, 'note'),
+        const SingleActivator(LogicalKeyboardKey.keyN, meta: true): () => showCompose(context, store),
         const SingleActivator(LogicalKeyboardKey.keyL, meta: true): () => _inWorkspace((w) => w.newChat()),
         const SingleActivator(LogicalKeyboardKey.backquote, control: true): () => _inWorkspace((w) => w.toggleTerminal()),
       },
@@ -187,7 +187,7 @@ class _Rail extends StatelessWidget {
         width: 61,
         child: Column(children: [
           const SizedBox(height: 10),
-          item(Icons.add, 'New note or task   ⌘N', false, () => showCompose(context, store, 'note')),
+          item(Icons.add, 'New note or task   ⌘N', false, () => showCompose(context, store)),
           const Padding(padding: EdgeInsets.symmetric(horizontal: 14, vertical: 6), child: Divider(height: 1)),
           for (var i = 0; i < _sections.length; i++)
             if (!_sections[i].more) section(i),

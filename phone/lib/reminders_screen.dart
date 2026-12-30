@@ -7,6 +7,7 @@ import 'busy.dart';
 import 'checked.dart' show CheckCard, CheckLine, closedByCheck;
 import 'due_screen.dart';
 import 'inbox_screen.dart' show showError;
+import 'phone_notes.dart' show WaitingLines, closeSheet, tellSent;
 import 'store.dart';
 
 /// How often one comes back, by the note's urgency (ideas.ts).
@@ -20,9 +21,8 @@ class RemindersScreen extends StatefulWidget {
 }
 
 class _RemindersScreenState extends State<RemindersScreen> {
-  final _text = TextEditingController();
+  late final _text = widget.store.draftText('reminder');   // kept as you type
   String? _due;
-  bool _adding = false;
 
   @override
   void initState() {
@@ -46,14 +46,12 @@ class _RemindersScreenState extends State<RemindersScreen> {
 
   Future<void> _add() async {
     final text = _text.text.trim();
-    if (text.isEmpty || _adding) return;
-    setState(() => _adding = true);
+    if (text.isEmpty) return;
     await _try(() async {
-      await widget.store.addReminder(text, due: _due);
-      _text.clear();
-      _due = null;
+      widget.store.addReminder(text, due: _due);   // saved on this phone; shown under the box until the Mac has it
+      _text.done();
+      setState(() => _due = null);
     });
-    if (mounted) setState(() => _adding = false);
   }
 
   Future<void> _tick(Json r, bool done) async {
@@ -131,9 +129,10 @@ class _RemindersScreenState extends State<RemindersScreen> {
                 decoration: InputDecoration(
                   labelText: 'Remind me to…',
                   border: const OutlineInputBorder(),
-                  suffixIcon: IconButton(tooltip: 'Add reminder', icon: const Icon(Icons.add), onPressed: _adding ? null : _add),
+                  suffixIcon: IconButton(tooltip: 'Add reminder', icon: const Icon(Icons.add), onPressed: _add),
                 ),
               ),
+              WaitingLines(store: store, to: 'reminder'),
               Align(
                 alignment: Alignment.centerLeft,
                 child: TextButton.icon(
@@ -176,7 +175,7 @@ class _ReminderSheet extends StatefulWidget {
 }
 
 class _ReminderSheetState extends State<_ReminderSheet> {
-  late final _text = TextEditingController(text: '${widget.store.reminders[widget.id]?['text'] ?? ''}');
+  late final _text = widget.store.draftText('edit:${widget.id}', original: '${widget.store.reminders[widget.id]?['text'] ?? ''}');
 
   @override
   void dispose() {
@@ -235,9 +234,13 @@ class _ReminderSheetState extends State<_ReminderSheet> {
                 const Spacer(),
                 BusyButton(
                   onPressed: () async {
-                    final nav = Navigator.of(context), t = _text.text.trim();
-                    if (t.isNotEmpty && t != r['text']) await change({'text': t, 'title': t.split('\n').first});
-                    nav.pop();
+                    final t = _text.text.trim();
+                    if (t.isNotEmpty && t != r['text']) {
+                      final s = store.editNote(r, title: t.split('\n').first, text: t);
+                      _text.done();
+                      await tellSent(context, store, s);
+                    }
+                    if (context.mounted) closeSheet(context);
                   },
                   label: const Text('Save'),
                 ),

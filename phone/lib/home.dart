@@ -67,7 +67,7 @@ class HomeScreen extends StatelessWidget {
           dueNotes.length +
           (store.remindersDue > 0 ? 1 : 0) +
           (decide > 0 ? 1 : 0) +
-          (store.voicePending > 0 ? 1 : 0);
+          keptOnPhone(store).where((k) => k.$1 > 0).length;
 
       final ws = (store.usage?['windows'] as List?)?.cast<Json>() ?? const [];
       Json? w(String n) => ws.where((x) => x['window'] == n).firstOrNull;
@@ -182,14 +182,14 @@ class HomeScreen extends StatelessWidget {
                       ),
                     ),
                   ),
-                if (store.voicePending > 0)
-                  _DueCard(
-                    icon: Icons.cloud_upload_outlined,
-                    title:
-                        '${store.voicePending} voice note${store.voicePending == 1 ? '' : 's'} not sent yet · tap to send now',
-                    sub: 'Kept on your phone until the Mac has it${store.voiceError == null ? '' : ' · last try: ${store.voiceError}'}',
-                    onTap: () => go(PhoneNotesScreen(store: store)),
-                  ),
+                for (final (n, title, sub) in keptOnPhone(store))
+                  if (n > 0)
+                    _DueCard(
+                      icon: Icons.phone_android,
+                      title: title,
+                      sub: sub,
+                      onTap: () => go(PhoneNotesScreen(store: store)),
+                    ),
                 // What Claude asked you for while it works: do it now, answer here (never folded away).
                 for (final n in asked)
                   NeedCard(
@@ -329,12 +329,12 @@ class HomeScreen extends StatelessWidget {
                     Text(store.live ? 'Syncing with your Mac…' : 'Waiting for your Mac…', style: Theme.of(context).textTheme.titleMedium),
                     if (!store.live && !onMac) ...[
                       const SizedBox(height: 6),
-                      Text('You can still record a note with +. It waits on this phone until the Mac answers.',
+                      Text('You can still type or record a note with +. It is saved on this phone and goes to your Mac when it answers.',
                           textAlign: TextAlign.center, style: Theme.of(context).textTheme.bodySmall),
                       const SizedBox(height: 8),
                       TextButton(
                         onPressed: () => go(PhoneNotesScreen(store: store)),
-                        child: Text(store.voicePending > 0 ? 'Notes on this phone (${store.voicePending})' : 'Notes on this phone'),
+                        child: Text(store.waiting().isNotEmpty ? 'Notes on this phone (${store.waiting().length})' : 'Notes on this phone'),
                       ),
                     ],
                   ]),
@@ -948,15 +948,15 @@ class AppMenu extends StatelessWidget {
             showClaudePicker(nav.context, store);
           },
         ),
-        // Voice notes while the Mac can't be reached: the phone's own speech model, and notes waiting here (2026-12-18).
+        // What the Mac doesn't have yet, typed or recorded; and the phone's own speech model, for when it's out of reach.
         item(
-          Icons.mic_off_outlined,
-          'Voice notes offline',
-          store.voicePending > 0
-              ? '${store.voicePending} waiting on this phone'
+          Icons.phone_android,
+          'Notes on this phone',
+          store.waiting().isNotEmpty
+              ? '${store.waiting().length} waiting for your Mac'
               : store.speechReady ? 'Speech model on this phone: ready' : 'Get the speech model for when the Mac is out of reach',
           () => go(PhoneNotesScreen(store: store)),
-          badge: store.voicePending,
+          badge: store.waiting().length,
         ),
         const Divider(indent: 28, endIndent: 28),
         item(
@@ -1026,4 +1026,14 @@ class AppMenu extends StatelessWidget {
       ],
     );
   }
+}
+
+/// What's only on this phone, for the list of what needs you: how many, and what to say about it.
+List<(int, String, String)> keptOnPhone(Store store) {
+  final n = store.waiting().length, refused = store.waiting().where((k) => k.refused).length, found = store.keeper.found.length;
+  return [
+    (n, '$n thing${n == 1 ? '' : 's'} you sent ${n == 1 ? 'is' : 'are'} still on your phone',
+        refused > 0 ? "Your Mac didn't take $refused of them: tap to see why" : '${store.live ? 'On the way to your Mac' : 'Your Mac gets ${n == 1 ? 'it' : 'them'} when it answers'} · tap to see or send now'),
+    (found, '$found older recording${found == 1 ? '' : 's'} found on your phone', 'From before DevOS kept track of every one · tap to listen, send or delete'),
+  ];
 }

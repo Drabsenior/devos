@@ -2,16 +2,16 @@
 // chats on the left; the chat in the middle, Ask (talk it through, nothing changes) or Agent (Claude Code in the
 // project's folder, as in your terminal); on the right what needs you, the project's threads, notes and due dates, what
 // changed, and what's running everywhere; a terminal in the project's folder at the bottom (⌃`).
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:record/record.dart';
 
 import 'activities_screen.dart' show ActivityScreen, ActivitiesScreen;
 import 'ideas_screen.dart' show openStatuses, priorityIcons, projectLabel;
 import 'jobs_screen.dart' show investigationQueue;
-import 'inbox_screen.dart' show kMemoConfig;
+import 'kept.dart' show Sent;
+import 'memo.dart';
+import 'phone_notes.dart' show WaitingLines, tellSent;
 import 'live_screen.dart' show LiveSessionScreen, liveActive, liveStatus;
 import 'needs_card.dart';
 import 'choices.dart' show askerTitle;
@@ -24,6 +24,7 @@ import 'terminal_panel.dart';
 import 'threads_screen.dart' show showThread;
 import 'usage_screen.dart' show usageColor;
 import 'run_status.dart' show ClaudeChip;
+import 'windows.dart';
 
 class Workspace extends StatefulWidget {
   const Workspace({super.key, required this.store});
@@ -368,6 +369,7 @@ class WorkspaceState extends State<Workspace> {
       _Fold(
         title: 'Running everywhere',
         count: running.length + store.liveSessions.where(liveActive).length + investigating.length + inLine.length,
+        trailing: AllInWindowsButton(store: store, small: true),
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
@@ -382,15 +384,16 @@ class WorkspaceState extends State<Workspace> {
           ),
           if (running.isEmpty && !store.liveSessions.any(liveActive) && investigating.isEmpty && inLine.isEmpty) const _Quiet('Nothing running.'),
           for (final a in investigating)
-            _Line(Icons.manage_search, 'Investigating: ${a['title']}', '${a['project']} · answers in its conversation', () => _push(ActivityScreen(store: store, id: a['id'] as String))),
+            _Line(Icons.manage_search, 'Investigating: ${a['title']}', '${a['project']} · answers in its conversation', () => _push(ActivityScreen(store: store, id: a['id'] as String)), window: 'activity:${a['id']}'),
           if (inLine.isNotEmpty)
             _Line(Icons.hourglass_top, '${inLine.length} investigation${inLine.length == 1 ? '' : 's'} in line', 'next: ${inLine.first['title']}',
                 () => _push(ActivitiesScreen(store: store))),
           for (final t in running)
-            _Line(Icons.play_circle_outline, t['prompt'] as String, '${t['project']} · ${statusLabel(t)}', () => _select('task:${t['id']}', project: t['project'] as String?)),
+            _Line(Icons.play_circle_outline, t['prompt'] as String, '${t['project']} · ${statusLabel(t)}', () => _select('task:${t['id']}', project: t['project'] as String?),
+                window: 'task:${t['id']}'),
           for (final l in store.liveSessions.where(liveActive))
             _Line(Icons.terminal, (l['title'] ?? l['last'] ?? 'Session') as String, '${l['project'] ?? ''} · ${liveStatus(l['status'])}',
-                () => _select('live:${l['id']}', project: l['project'] as String?)),
+                () => _select('live:${l['id']}', project: l['project'] as String?), window: 'live:${l['id']}'),
         ],
       ),
     ]);
@@ -433,15 +436,27 @@ class _NewChat extends StatefulWidget {
 }
 
 class _NewChatState extends State<_NewChat> {
-  final _text = TextEditingController();
-  final _rec = AudioRecorder();
+  late final _text = widget.store.draftText('new-chat:${widget.project ?? ''}');   // kept as you type
+  late final _rec = MemoRecorder(widget.store);
   bool _busy = false, _recording = false, _hearing = false;
 
   @override
   void dispose() {
+    // Left while recording: what you said still ends up in the box, there when you come back.
+    _rec.recording ? _heard().whenComplete(_rec.dispose).ignore() : _rec.dispose();
     _text.dispose();
-    _rec.dispose();
     super.dispose();
+  }
+
+  Future<String?> _heard() async {
+    final store = widget.store, box = _text, path = await _rec.stop();
+    if (mounted) {
+      setState(() {
+        _recording = false;
+        _hearing = path != null;
+      });
+    }
+    return path == null ? null : dictate(store, path, box);
   }
 
   /// Say it instead of typing (asked 2026-12-23: "an option for an audio memo on the Claude chat on the PC"): click to
@@ -449,48 +464,38 @@ class _NewChatState extends State<_NewChat> {
   Future<void> _mic() async {
     final m = ScaffoldMessenger.of(context);
     if (_hearing) return;
-    if (_recording) {
-      final path = await _rec.stop();
-      setState(() {
-        _recording = false;
-        _hearing = path != null;
-      });
-      if (path == null) return;
-      try {
-        final words = await widget.store.transcribe(path);
-        final before = _text.text.trimRight();
-        _text.text = [before, words.trim()].where((x) => x.isNotEmpty).join(before.endsWith('\n') ? '' : ' ');
-        _text.selection = TextSelection.collapsed(offset: _text.text.length);
-      } catch (e) {
-        m.showSnackBar(SnackBar(content: Text("Couldn't turn it into text: ${e.toString().replaceFirst('Exception: ', '')}")));
-      } finally {
-        try {
-          File(path).deleteSync();
-        } catch (_) {}
-        if (mounted) setState(() => _hearing = false);
+    try {
+      if (_recording) {
+        final said = await _heard();
+        if (said != null) m.showSnackBar(SnackBar(content: Text(said)));
+        return;
       }
-      return;
+      if (!await _rec.hasPermission()) throw Exception('DevOS needs the microphone: allow it in System Settings → Privacy & Security → Microphone.');
+      await _rec.start();
+      if (!mounted) return _rec.cancel();
+      setState(() => _recording = true);
+    } catch (e) {
+      m.showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))));
+    } finally {
+      if (mounted) setState(() => _hearing = false);
     }
-    if (!await _rec.hasPermission()) {
-      m.showSnackBar(const SnackBar(content: Text('DevOS needs the microphone: allow it in System Settings → Privacy & Security → Microphone.')));
-      return;
-    }
-    await _rec.start(kMemoConfig, path: await widget.store.recordingPath());
-    setState(() => _recording = true);
   }
 
   Future<void> _send() async {
     final words = _text.text.trim(), p = widget.project;
     if (words.isEmpty || p == null || _busy) return;
-    setState(() => _busy = true);
     final m = ScaffoldMessenger.of(context);
     try {
       // No Ask/Agent switch (asked 2026-12-23): Claude answers a question, and starts the build when told to build.
-      final chat = await widget.store.chatSay(null, words, project: p);
-      final note = widget.store.chats[chat]?['idea_id'] as String?;
-      if (note != null) widget.onStarted('note:$note');
+      final Sent s = widget.store.chatSay(null, words, project: p);
+      _text.done();
+      setState(() => _busy = true);
+      final reply = await tellSent(context, widget.store, s);
+      final note = (reply?['chat'] as Json?)?['idea_id'] as String?;
+      if (note != null && mounted) widget.onStarted('note:$note');
     } catch (e) {
       m.showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))));
+    } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
@@ -536,6 +541,7 @@ class _NewChatState extends State<_NewChat> {
                 ),
               ),
             ),
+            WaitingLines(store: widget.store, to: 'new-chat'),
             const SizedBox(height: 10),
             Row(children: [
               ClaudeChip(store: widget.store, ask: true, project: p),
@@ -802,9 +808,12 @@ class _FoldState extends State<_Fold> {
           child: Row(children: [
             Icon(_open ? Icons.expand_more : Icons.chevron_right, size: 18),
             const SizedBox(width: 4),
-            Flexible(child: Text(widget.title.toUpperCase(), overflow: TextOverflow.ellipsis, style: theme.textTheme.labelMedium?.copyWith(letterSpacing: 0.8))),
-            if (widget.count > 0) ...[const SizedBox(width: 8), Badge(label: Text('${widget.count}'))],
-            const Spacer(),
+            Expanded(
+              child: Row(children: [
+                Flexible(child: Text(widget.title.toUpperCase(), overflow: TextOverflow.ellipsis, style: theme.textTheme.labelMedium?.copyWith(letterSpacing: 0.8))),
+                if (widget.count > 0) ...[const SizedBox(width: 8), Badge(label: Text('${widget.count}'))],
+              ]),
+            ),
             ?widget.trailing,
           ]),
         ),
@@ -836,11 +845,12 @@ class _Quiet extends StatelessWidget {
 }
 
 class _Line extends StatelessWidget {
-  const _Line(this.icon, this.title, this.sub, this.onTap, {this.late = false});
+  const _Line(this.icon, this.title, this.sub, this.onTap, {this.late = false, this.window});
   final IconData icon;
   final String title, sub;
   final VoidCallback? onTap;
   final bool late;
+  final String? window;   // it can open in a window of its own (windows.dart)
 
   @override
   Widget build(BuildContext context) {
@@ -860,6 +870,7 @@ class _Line extends StatelessWidget {
                     style: theme.textTheme.bodySmall?.copyWith(color: late ? Colors.red : theme.colorScheme.outline)),
             ]),
           ),
+          if (window != null) OwnWindowButton(window!, small: true),
         ]),
       ),
     );

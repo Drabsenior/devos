@@ -19,6 +19,7 @@ import 'brief_screen.dart';
 import 'threads_screen.dart';
 import 'due_screen.dart' show DueScreen;
 import 'reminders_screen.dart';
+import 'windows.dart';
 
 /// Where a notification leads: its task, Notes, the morning brief, Threads, usage, or nowhere (Home).
 void openNotice(NavigatorState nav, Store store, Json data) {
@@ -166,9 +167,10 @@ mixin ShowsTask<T extends StatefulWidget> on State<T> {
   Store get store;
   String? get shownTask;
   bool _onTop = false;
+  int _view = 0;   // the window it's in
   late final Store _registered;
 
-  String? _page() => _onTop ? shownTask : null;
+  String? _page() => _onTop && windows.inFront(_view) ? shownTask : null;
 
   @override
   void initState() {
@@ -179,6 +181,7 @@ mixin ShowsTask<T extends StatefulWidget> on State<T> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _view = View.of(context).viewId;
     _onTop = ModalRoute.isCurrentOf(context) ?? true;   // runs again when another page covers this one, or goes away
     WidgetsBinding.instance.addPostFrameCallback((_) => _registered.taskPagesChanged.value++);
   }
@@ -239,7 +242,7 @@ class _NoticePopupState extends State<NoticePopup> {
 
   void _arrived() {
     final n = widget.store.popup.value;
-    if (n == null) return;
+    if (n == null || !windows.inFront(View.of(context).viewId)) return;   // the window you're in shows it
     if (_inFront(n)) {   // you're looking at it: a buzz is enough
       HapticFeedback.heavyImpact();
       return;
@@ -262,6 +265,25 @@ class _NoticePopupState extends State<NoticePopup> {
 
   void _pageOpened() {
     if (_visible && _inFront(_shown)) _close();
+  }
+
+  /// In its own window if it has one, else in the main window.
+  void _open(Json data) {
+    final key = switch (data) {
+      {'screen': 'activity', 'activity_id': final String id} => 'activity:$id',
+      {'screen': String _} => null,
+      {'task_id': final String id} => 'task:$id',
+      {'idea_id': final String id} => 'note:$id',
+      _ => null,
+    };
+    if (key != null && windows.isOpen(key)) {
+      windows.open(key);
+      return;
+    }
+    final nav = widget.navigator.currentState;
+    if (nav == null) return;
+    windows.showMain();
+    openNotice(nav, widget.store, data);
   }
 
   void _close() {
@@ -292,8 +314,7 @@ class _NoticePopupState extends State<NoticePopup> {
             onVerticalDragEnd: (d) => (d.primaryVelocity ?? 0) < 0 ? _close() : null,
             onTap: () {
               _close();
-              final nav = widget.navigator.currentState;
-              if (nav != null) openNotice(nav, widget.store, (n['data'] as Json?) ?? const {});
+              _open((n['data'] as Json?) ?? const {});
               widget.store.markNoticesSeen();
             },
             child: Builder(builder: (context) {

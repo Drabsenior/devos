@@ -6,7 +6,9 @@ import 'package:flutter/material.dart';
 
 import 'choices.dart';
 import 'inbox_screen.dart' show CaptureBar;
+import 'kept.dart' show Sent;
 import 'note_screen.dart' show ChatBubble;
+import 'phone_notes.dart' show WaitingLines;
 import 'run_status.dart';
 import 'screens.dart' show TaskEntry, ApprovalCard, workingLine, withoutRepeat, DontAskSwitch, EnvSwitch, ChangesScreen, TaskScreen;
 import 'store.dart';
@@ -14,7 +16,7 @@ import 'store.dart';
 const _working = ['running', 'waiting_approval', 'queued', 'paused_offline'];
 
 /// The timeline's widgets, to put in the page's list: messages and build blocks in the order they happened.
-/// [onSay] sends a message to the chat: what a tap on one of a reply's buttons does.
+/// [onSay] sends a message to the chat: what Send under a reply's buttons does.
 List<Widget> sessionTimeline(BuildContext context, Store store,
     {String? chatId, String? taskId, Future<void> Function(String id)? onKeep, Future<void> Function(String text)? onSay}) {
   final msgs = chatId == null ? const <Json>[] : (store.chatMessages[chatId] ?? const <Json>[]);
@@ -43,7 +45,7 @@ List<Widget> sessionTimeline(BuildContext context, Store store,
   for (final (i, (_, kind, x)) in items.indexed) {
     if (kind == 'msg') {
       flush();
-      out.add(ChatBubble(m: x, onKeep: onKeep));
+      out.add(ChatBubble(m: x, store: store, onKeep: onKeep));
     } else if (kind == 'start') {
       flush();
       out.add(_YouToBuild(text: 'Build started', small: true));
@@ -71,10 +73,11 @@ List<Widget> sessionTimeline(BuildContext context, Store store,
   // The answers to the question at the very end: the chat's last reply, or the build when it was the last to speak.
   final newest = items.where((x) => x.$2 != 'start').lastOrNull;
   if (newest?.$2 == 'msg' && onSay != null && replyOptions(newest!.$3).isNotEmpty) {
-    out.add(OptionButtons(key: ValueKey('options-${newest.$3['id']}'), options: replyOptions(newest.$3), onPick: onSay));
+    out.add(OptionButtons(key: ValueKey('options-${newest.$3['id']}'), options: replyOptions(newest.$3), onSend: onSay));
   } else if (newest?.$2 == 'ev' && buildOptions(store, taskId).isNotEmpty) {
-    out.add(OptionButtons(key: ValueKey('options-$taskId-${log.length}'), options: buildOptions(store, taskId), onPick: (s) => store.resume(taskId!, s)));
+    out.add(OptionButtons(key: ValueKey('options-$taskId'), options: buildOptions(store, taskId), onSend: (s) async => store.taskSay(taskId!, s)));
   }
+  if (taskId != null) out.add(WaitingLines(store: store, to: 'task:$taskId'));
   return out;
 }
 
@@ -132,7 +135,8 @@ class _BuildBlockState extends State<_BuildBlock> {
   static const _words = {'text', 'result', 'error', 'merged', 'discarded'};
   // Auto's pick and why stays in sight too.
   static bool _isWords(Json e) => _words.contains(e['kind']) || (e['kind'] == 'note' && '${(e['data'] as Json?)?['text']}'.startsWith('Auto picked'));
-  bool? _all;   // the header: every step open or folded; null until tapped
+  bool _open = false;   // the whole build shown (the header); folded by default
+  bool? _all;   // every run of steps open or folded; null: the live run's latest steps open
   final _runs = <int, bool>{};   // one run of steps opened or folded by hand
 
   @override
@@ -189,14 +193,21 @@ class _BuildBlockState extends State<_BuildBlock> {
         ));
       }
     }
-    final allOpen = _all ?? false;
+    // Folded (the default, asked 2026-12-24: "the chat is very messy inside a task … I want the build collapsed by default,
+    // just see what I said and the AI's response"): one line, and the build's answer once it has one. Open: all of it.
+    final answer = widget.entries.lastWhere(
+        (e) => (e['kind'] == 'result' && e['repeat'] != true && '${(e['data'] as Json?)?['text'] ?? ''}'.trim().isNotEmpty) || e['kind'] == 'text',
+        orElse: () => const {});
+    final failed = result.isNotEmpty && !ok ? result : null;
+    final model = widget.task?['run_model'] as String?;
     return Card(
       margin: const EdgeInsets.symmetric(vertical: 6),
       color: theme.colorScheme.surfaceContainerHigh,
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         InkWell(
           onTap: () => setState(() {
-            _all = !allOpen;
+            _open = !_open;
+            _all = null;
             _runs.clear();
           }),
           child: Padding(
@@ -209,17 +220,26 @@ class _BuildBlockState extends State<_BuildBlock> {
               const SizedBox(width: 10),
               Expanded(
                   child: Text(
-                      ['Build', if (widget.task?['run_model'] != null) '${modelLabel(widget.task!['run_model'] as String)}${widget.task?['run_effort'] != null ? ' ${widget.task!['run_effort']}' : ''}',
-                        '$steps step${steps == 1 ? '' : 's'}', status].join(' · '),
+                      [
+                        'Build',
+                        if (model != null) '${modelLabel(model)}${widget.task?['run_effort'] != null ? ' ${widget.task!['run_effort']}' : ''}',
+                        '$steps step${steps == 1 ? '' : 's'}',
+                        status,
+                      ].join(' · '),
                       style: theme.textTheme.titleSmall)),
-              Tooltip(message: allOpen ? 'Fold every step' : 'Open every step', child: Icon(allOpen ? Icons.unfold_less : Icons.unfold_more)),
+              Tooltip(message: _open ? 'Fold the build' : 'Show all of the build', child: Icon(_open ? Icons.expand_less : Icons.expand_more)),
             ]),
           ),
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            ...body,
+            if (_open)
+              ...body
+            else if (!widget.live) ...[
+              if (answer.isNotEmpty) TaskEntry(e: answer),
+              if (failed != null && !identical(failed, answer)) TaskEntry(e: failed),
+            ],
             if (widget.live && widget.task?['status'] == 'running') bg ? BackgroundNote(store: widget.store, taskId: taskId) : workingLine(widget.entries),
             if (widget.live && taskId != null && const ['running', 'waiting_approval'].contains(widget.task?['status']))
               Align(alignment: Alignment.centerLeft, child: StopControl(store: widget.store, taskId: taskId, compact: true)),
@@ -233,10 +253,12 @@ class _BuildBlockState extends State<_BuildBlock> {
 /// The one box, with no Ask/Build switch (asked 2026-12-23: "if I tell it to build it should build, if I ask a question it
 /// should answer"): everything goes to Claude, which answers a question and starts (or tells) the build when told to build.
 class SessionComposer extends StatefulWidget {
-  const SessionComposer({super.key, required this.store, required this.onAsk, required this.onBuild, required this.writing, required this.buildWorking, this.full = true, this.held = false});
+  const SessionComposer({super.key, required this.store, required this.to, required this.onAsk, required this.onVoice, required this.onBuild, required this.writing, required this.buildWorking, this.full = true, this.held = false});
   final Store store;
   final bool full;   // Ask has full access (activities always do; a note has a switch)
-  final Future<void> Function(String text) onAsk;
+  final String to;   // where it sends, as CaptureBar.to
+  final Sent Function(String text) onAsk;
+  final Sent Function(String path) onVoice;
   final Future<void> Function(String text) onBuild;
   final bool writing, buildWorking, held;   // held: a card in the conversation waits for a tap
   @override
@@ -244,9 +266,6 @@ class SessionComposer extends StatefulWidget {
 }
 
 class _SessionComposerState extends State<SessionComposer> {
-
-  Future<void> _send(String text) => widget.onAsk(text);
-
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -270,11 +289,9 @@ class _SessionComposerState extends State<SessionComposer> {
       CaptureBar(
         store: widget.store,
         hint: widget.held ? 'Tap a button above, or say something else…' : widget.writing ? 'Claude is writing…' : 'Ask, or say what to build…',
-        onText: _send,
-        onVoice: (path) async {
-          await _send(await widget.store.transcribe(path));
-          return '';
-        },
+        to: widget.to,
+        onText: widget.onAsk,
+        onVoice: widget.onVoice,
       ),
     ]);
   }

@@ -5,13 +5,13 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 const execFileP = promisify(execFile);
-import { mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, rmSync, chmodSync, unlinkSync, existsSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, rmSync, chmodSync, unlinkSync, existsSync, openSync, fsyncSync, closeSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { DATA } from './config.ts';
 import { db, now } from './db.ts';
 import { emit } from './events.ts';
-import { route } from './inbox.ts';
-import { allProjects } from './ideas.ts';
+import { route, editThought } from './inbox.ts';
+import { allProjects, updateIdea, NOTE_MAX } from './ideas.ts';
 import { dropLive } from './voicelive.ts';
 import { vocabulary } from './vocab.ts';
 import { applyFixes, heardNow, namesByUse } from './heard.ts';
@@ -21,7 +21,8 @@ mkdirSync(AUDIO_DIR, { recursive: true, mode: 0o700 });
 const KEEP_DAYS = 30;
 // Speech to text is Whisper large-v3-turbo (5-bit) on the Mac, with whisper.cpp. On 12 real memos (2026-12-23, M4) it
 // took 2-7 s each, up to 92 s of audio, against 4 s to over 2 minutes for Gemini, whose hedged requests were dropped.
-const MAX_BYTES = 12 << 20;   // about 6 minutes of 16 kHz mono WAV
+/** The largest recording taken: about 20 minutes of 16 kHz mono WAV (a memo stops at 5; one found on the phone may be longer). */
+export const MAX_AUDIO = 40 << 20;
 
 const cols = new Set((db.prepare('pragma table_info(inbox)').all() as any[]).map(c => c.name));
 if (!cols.has('audio')) db.exec('alter table inbox add column audio text');
@@ -30,7 +31,6 @@ if (!cols.has('gemini_usd')) db.exec('alter table inbox add column gemini_usd re
 if (!cols.has('clean')) db.exec('alter table inbox add column clean text');
 if (!cols.has('partial')) db.exec('alter table inbox add column partial integer not null default 0');   // only part of a streamed memo arrived
 if (!cols.has('phone_text')) db.exec('alter table inbox add column phone_text text');   // an offline memo's rough words from the phone, kept as a fallback
-if (!cols.has('client_id')) db.exec('alter table inbox add column client_id text');   // the phone's id for a recording: a retried upload isn't saved twice             // the router's cleaned-up version
 
 /** The key, read from the Keychain each time (so adding or changing it needs no restart). */
 export function geminiKey(): string | null {
@@ -63,29 +63,43 @@ export function speechSeconds(wav: Buffer): number | null {
 
 const MIME: Record<string, string> = { wav: 'audio/wav', m4a: 'audio/m4a', aac: 'audio/aac', ogg: 'audio/ogg', mp3: 'audio/mp3' };   // what afconvert takes
 
+/** Write a recording and see it on the disk before anything says the Mac has it: the phone deletes its own copy then. */
+export function keepAudio(file: string, audio: Buffer) {
+  const fd = openSync(`${AUDIO_DIR}${file}`, 'w', 0o600);
+  try { writeFileSync(fd, audio); fsyncSync(fd); } finally { closeSync(fd); }
+}
+
 /** Save the memo and start transcribing it. Returns the new inbox item. */
 /** `text`: the words the phone already made of it, offline (2026-12-18). Corrected there (`edited`), they're used as
  *  they are. Otherwise the Mac transcribes the recording again with its larger model, which knows the project words
  *  (2026-12-23: the phone's small model wrote "devil is" for DevOS), and the phone's words are only the fallback. */
 export function addVoiceMemo(audio: Buffer, ext: string, ask = false, clientId: string | null = null, hold = false, text: string | null = null, edited = false) {
   if (clientId) {   // the phone retries until it hears back: the same recording arriving twice is one memo
-    const seen = db.prepare('select * from inbox where client_id = ?').get(clientId) as { id: string; audio: string | null; status: string; partial?: number } | undefined;
+    const seen = db.prepare('select * from inbox where client_id = ?').get(clientId) as { id: string; audio: string | null; status: string; partial?: number; idea_id: string | null } | undefined;
     // A memo streamed live whose stream broke: the phone sends the whole recording, which takes over that item.
     if (seen && ['recording', 'new', 'transcribing', 'routing'].includes(seen.status) && (!seen.audio || seen.partial) && MIME[ext] && audio.length >= 1000) {
       dropLive(seen.id);
-      writeFileSync(`${AUDIO_DIR}${seen.id}.${ext}`, audio, { mode: 0o600 });
+      keepAudio(`${seen.id}.${ext}`, audio);
       set(seen.id, { audio: `${seen.id}.${ext}`, text: '', partial: 0 });
       void transcribe(seen.id);
       return db.prepare('select * from inbox where id = ?').get(seen.id);
     }
-    if (seen) return seen;
+    // What arrived of a broken stream was already filed, sent or dismissed when the whole recording came: it's a memo of
+    // its own then. (Until 2026-12-27 it was answered "already here", and the phone deleted the only whole copy.)
+    if (seen && (!seen.audio || seen.partial) && MIME[ext] && audio.length >= 1000) db.prepare('update inbox set client_id = null where id = ?').run(seen.id);
+    else if (seen) {
+      // The words were corrected on the phone after a try it didn't hear back from: the correction still counts.
+      const w = edited ? text?.trim().slice(0, NOTE_MAX) : null;
+      if (w) try { editThought(seen.id, w); } catch { if (seen.idea_id) updateIdea(seen.idea_id, { text: w }); else set(seen.id, { phone_text: w }); }
+      return db.prepare('select * from inbox where id = ?').get(seen.id);
+    }
   }
   if (!MIME[ext]) throw new Error(`unsupported audio type: ${ext}`);
   if (audio.length < 1000) throw new Error('the recording is empty');
-  if (audio.length > MAX_BYTES) throw new Error('the recording is too long (about 6 minutes at most)');
+  if (audio.length > MAX_AUDIO) throw new Error('the recording is too long (about 20 minutes at most)');
   const id = randomBytes(4).toString('hex'); const at = now(); const file = `${id}.${ext}`;
-  writeFileSync(`${AUDIO_DIR}${file}`, audio, { mode: 0o600 });
-  const words = text?.trim().slice(0, 4000) || null;
+  keepAudio(file, audio);
+  const words = text?.trim().slice(0, NOTE_MAX) || null;
   const keep = !!words && edited;
   db.prepare('insert into inbox (id, text, source, status, audio, ask, client_id, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(id, words ?? '', 'voice', keep ? 'routing' : 'transcribing', file, ask ? 1 : 0, clientId, at, at);
   if (hold) db.prepare('update inbox set hold = 1 where id = ?').run(id);
@@ -146,11 +160,11 @@ async function whisper(wav: Buffer, hint: string): Promise<string> {
 }
 
 /** Speech to text with Whisper on the Mac: the words, or why there are none. Shared by voice memos and the chat mic. */
-export async function speechToText(audio: Buffer, ext: string, force = false, part?: { before: string }): Promise<{ text: string; usd: number; engine?: string } | { error: string }> {
+export async function speechToText(audio: Buffer, ext: string, force = false, part?: { before: string }): Promise<{ text: string; usd: number; engine?: string } | { error: string; silent?: boolean }> {
   if (!MIME[ext]) return { error: `unsupported audio type: ${ext}` };
   if (ext !== 'wav') { audio = toWav(audio, ext); ext = 'wav'; }
   const speech = force ? null : speechSeconds(audio);
-  if (speech !== null && speech < 0.3) return { error: "Didn't hear any speech: the recording is almost silent. Try again sends it anyway." };
+  if (speech !== null && speech < 0.3) return { error: "Didn't hear any speech: the recording is almost silent.", silent: true };
   if (!whisperReady()) return { error: "Speech to text isn't set up on the Mac: Whisper's large model (data/whisper/ggml-large-v3-turbo-q5_0.bin) is missing." };
   // Whisper's prompt is text it reads as "what came before": their own terms, then the memo so far. Folder names
   // ("taxi-pay-admin") are left out: on 12 memos (2026-12-23) Whisper wrote them into memos where they weren't said, and
@@ -194,7 +208,7 @@ export async function transcribe(id: string, force = false) {
   };
   try {
     const r = await speechToText(readFileSync(`${AUDIO_DIR}${item.audio}`), item.audio.split('.').pop()!, force);
-    if ('error' in r) { if (await fallback(r.error)) return; return set(id, { status: 'new', error: r.error }); }
+    if ('error' in r) { if (await fallback(r.error)) return; return set(id, { status: 'new', error: r.silent ? `${r.error} Try again sends it anyway.` : r.error }); }
     set(id, { text: r.text, transcript: r.text, status: 'routing' });
     await route(id);
   } catch (e) {

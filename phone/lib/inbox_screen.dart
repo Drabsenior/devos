@@ -1,45 +1,45 @@
 // Capturing notes (milestones 3 and 6): type or talk; DevOS cleans a memo up, files it under a project with a guessed
 // urgency, and only asks when it sounds like work to start now (nothing starts until you tap).
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:record/record.dart';
-
-import 'live_memo.dart' show kRecordService;
 
 import 'ideas_screen.dart';
 import 'screens.dart';
 import 'note_screen.dart' show showNote, NoteScreen;
 import 'busy.dart';
+import 'kept.dart';
+import 'memo.dart';
+import 'phone_notes.dart' show WaitingLines, tellSent;
+import 'start_where.dart';
 import 'store.dart';
-
-/// How every memo is recorded: AAC at 32 kbit/s, 16 kHz mono. Clear speech at about 240 KB a minute (WAV was 2 MB),
-/// so a long memo uploads in seconds over mobile data. The Mac converts it for Whisper.
-const kMemoConfig = RecordConfig(encoder: AudioEncoder.aacLc, sampleRate: 16000, numChannels: 1, bitRate: 32000, autoGain: true, noiseSuppress: true,
-    androidConfig: kRecordService);
 
 /// Tasks a thought can be sent to as a follow-up (the companion's resumable statuses).
 const _followable = {'done', 'failed', 'interrupted', 'needs_you', 'paused_offline'};
 
-/// Type or talk a note at the bottom of the Notes screen. DevOS files it by itself: nothing to pick first.
+/// Type or talk, at the bottom of a screen: a note by default, or a message in the conversation it's under. Sent, it's saved
+/// on this phone first (the box empties at once), and shown above the box until the Mac has it.
 class CaptureBar extends StatefulWidget {
-  const CaptureBar({super.key, required this.store, this.onSent, this.hint = 'Jot a note…', this.onText, this.onVoice});
+  const CaptureBar({super.key, required this.store, this.to = 'notes', this.hint = 'Jot a note…', this.onText, this.onVoice, this.onWent});
   final Store store;
-  final VoidCallback? onSent;
+  /// Where it sends (Store.whereOf): what you type is kept for that place, and what still waits to go there shows here.
+  final String to;
   final String hint;
   /// What sending does; a note by default.
-  final Future<void> Function(String text)? onText;
-  /// What a finished recording does; a new voice note by default. Returns null when it stays on the phone for later.
-  final Future<String?> Function(String path)? onVoice;
+  final Sent Function(String text)? onText;
+  /// What a finished recording does; a new voice note by default.
+  final Sent Function(String path)? onVoice;
+  /// The Mac has it, and answered this (only while this is still on screen).
+  final void Function(Json reply)? onWent;
 
   @override
   State<CaptureBar> createState() => _CaptureBarState();
 }
 
 class _CaptureBarState extends State<CaptureBar> {
-  final _text = TextEditingController();
+  late DraftText _text = _box();
   final _focus = FocusNode();
+  DraftText _box() => widget.store.draftText(widget.to)..addListener(() => setState(() {}));
   /// Typing (the keyboard is up, or there are words): the mic slides away and Send takes its place.
   bool _typing(BuildContext context) =>
       (_focus.hasFocus && MediaQuery.viewInsetsOf(context).bottom > 0) || _text.text.trim().isNotEmpty;
@@ -48,77 +48,82 @@ class _CaptureBarState extends State<CaptureBar> {
   void initState() {
     super.initState();
     _focus.addListener(() => setState(() {}));
-    _text.addListener(() => setState(() {}));
   }
 
-  bool _sending = false;
-  final _rec = AudioRecorder();
+  @override
+  void didUpdateWidget(CaptureBar old) {
+    super.didUpdateWidget(old);
+    if (old.to == widget.to && old.store == widget.store) return;
+    _text.dispose();   // another conversation in the same place on the screen: its own words
+    _text = _box();
+  }
+
+  late final _rec = MemoRecorder(widget.store);
   DateTime? _recStart;
   Timer? _recTick;
-  static const _maxMemo = Duration(minutes: 5);
 
   Future<void> _record() async {
     if (!await _rec.hasPermission()) {
       if (mounted) showError(context, 'DevOS needs the microphone to record memos. Allow it in Settings → Apps → DevOS.');
       return;
     }
-    await _rec.start(kMemoConfig, path: await widget.store.recordingPath());
+    try {
+      await _rec.start();
+    } catch (e) {
+      if (mounted) showError(context, e);
+      return;
+    }
+    if (!mounted) return _rec.cancel();
     setState(() => _recStart = DateTime.now());
     _recTick = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
-      if (DateTime.now().difference(_recStart!) >= _maxMemo) {
-        _stop(send: true);
+      if (DateTime.now().difference(_recStart!) >= kMaxMemo) {
+        _stop();
       } else {
         setState(() {});
       }
     });
   }
 
-  Future<void> _stop({required bool send}) async {
+  /// Also when the page is closed while recording: only Cancel throws away what you said.
+  Future<void> _stop() async {
     _recTick?.cancel();
+    final save = widget.onVoice ?? widget.store.sendRecording, went = widget.onWent;
     final path = await _rec.stop();
-    setState(() => _recStart = null);
-    if (path == null) return;
-    if (!send) {
-      try {
-        File(path).deleteSync();
-      } catch (_) {}
-      return;
-    }
-    setState(() => _sending = true);
+    if (mounted) setState(() => _recStart = null);
+    if (path != null) _send(() => save(path), went);
+  }
+
+  Future<void> _cancel() async {
+    _recTick?.cancel();
+    await _rec.cancel();
+    if (mounted) setState(() => _recStart = null);
+  }
+
+  void _send(Sent Function() save, void Function(Json)? went) {
     try {
-      final id = await (widget.onVoice ?? widget.store.sendRecording)(path);
-      if (id == null && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text("Saved on your phone. DevOS sends it as soon as the Mac answers."), duration: Duration(seconds: 6)));
-      }
-      widget.onSent?.call();
-    } catch (e) {
+      save().went.then((w) {
+        if (mounted && w.reply != null) went?.call(w.reply!);
+      });
+    } catch (e) {   // it couldn't be saved: the words are still in the box, a recording is still in its file
       if (mounted) showError(context, e);
-    } finally {
-      if (mounted) setState(() => _sending = false);
     }
   }
 
-  Future<void> _add() async {
+  void _add() {
     final t = _text.text.trim();
-    if (t.isEmpty || _sending) return;
-    setState(() => _sending = true);
-    try {
-      await (widget.onText ?? widget.store.addThought)(t);
-      _text.clear();
-      widget.onSent?.call();
-    } catch (e) {
-      if (mounted) showError(context, e);
-    } finally {
-      if (mounted) setState(() => _sending = false);
-    }
+    if (t.isEmpty) return;
+    _send(() {
+      final s = (widget.onText ?? widget.store.addThought)(t);
+      _text.done();   // only now that it's saved
+      return s;
+    }, widget.onWent);
   }
 
   @override
   void dispose() {
     _recTick?.cancel();
-    _rec.dispose();
+    _rec.recording ? _stop().whenComplete(_rec.dispose) : _rec.dispose();
     _text.dispose();
     _focus.dispose();
     super.dispose();
@@ -131,7 +136,9 @@ class _CaptureBarState extends State<CaptureBar> {
       top: false,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-        child: _recStart != null
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          WaitingLines(store: widget.store, to: widget.to),
+          _recStart != null
             ? Row(
                 children: [
                   Icon(Icons.fiber_manual_record, color: Colors.red.shade400),
@@ -142,9 +149,9 @@ class _CaptureBarState extends State<CaptureBar> {
                       style: Theme.of(context).textTheme.titleMedium,
                     ),
                   ),
-                  TextButton(onPressed: () => _stop(send: false), child: const Text('Cancel')),
+                  TextButton(onPressed: _cancel, child: const Text('Cancel')),
                   const SizedBox(width: 4),
-                  FilledButton.icon(onPressed: () => _stop(send: true), icon: const Icon(Icons.stop), label: const Text('Stop and send')),
+                  FilledButton.icon(onPressed: _stop, icon: const Icon(Icons.stop), label: const Text('Stop and send')),
                 ],
               )
             : Row(
@@ -155,7 +162,6 @@ class _CaptureBarState extends State<CaptureBar> {
                       focusNode: _focus,
                       minLines: 1,
                       maxLines: 4,
-                      enabled: !_sending,
                       keyboardType: TextInputType.text,   // wraps long lines; Enter sends
                       textInputAction: TextInputAction.send,
                       onSubmitted: (_) => _add(),
@@ -173,15 +179,13 @@ class _CaptureBarState extends State<CaptureBar> {
                       position: Tween(begin: Offset(child.key == const ValueKey('send') ? 1.2 : -1.2, 0), end: Offset.zero).animate(anim),
                       child: FadeTransition(opacity: anim, child: ScaleTransition(scale: anim, child: child)),
                     ),
-                    child: _sending
-                        ? const SizedBox(key: ValueKey('busy'), width: 48, height: 48,
-                            child: Center(child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))))
-                        : typing
+                    child: typing
                         ? IconButton.filled(key: const ValueKey('send'), tooltip: 'Send', onPressed: _add, icon: const Icon(Icons.send))
                         : IconButton.filledTonal(key: const ValueKey('mic'), tooltip: 'Record a voice memo', onPressed: _record, icon: const Icon(Icons.mic_none)),
                   ),
                 ],
               ),
+        ]),
       ),
     );
   }
@@ -240,9 +244,9 @@ class _ThoughtCardState extends State<ThoughtCard> {
   }
 
   Future<void> _editText() async {
-    final c = TextEditingController(text: widget.item['text'] as String);
+    final id = widget.item['id'] as String, c = widget.store.draftText('memo:$id', original: widget.item['text'] as String);
     final heard = widget.item['transcript'] as String?;
-    final text = await showDialog<String>(
+    final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Edit'),
@@ -258,21 +262,27 @@ class _ThoughtCardState extends State<ThoughtCard> {
           ],
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, c.text), child: const Text('Save and sort again')),
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save and sort again')),
         ],
       ),
     );
-    c.dispose();
-    if (text == null || text.trim().isEmpty || text.trim() == widget.item['text']) return;
-    setState(() => _busy = true);
-    try {
-      await widget.store.editThought(widget.item['id'] as String, text);
-    } catch (e) {
-      if (mounted) showError(context, e);
-    } finally {
-      if (mounted) setState(() => _busy = false);
+    final text = c.text.trim(), changed = text.isNotEmpty && text != c.original.trim();
+    if (ok == true && changed && mounted) {
+      setState(() => _busy = true);
+      try {
+        final s = widget.store.editThought(id, text);
+        c.done();
+        await tellSent(context, widget.store, s);
+      } catch (e) {
+        if (mounted) showError(context, e);
+      } finally {
+        if (mounted) setState(() => _busy = false);
+      }
+    } else if (ok != null) {
+      c.done();   // Cancel; closed any other way, the words stay for next time
     }
+    c.dispose();
   }
 
   void _choose() => showModalBottomSheet(
@@ -456,7 +466,16 @@ class _ThoughtCardState extends State<ThoughtCard> {
         ];
       case 'new_task':
         return [
-          BusyButton(onPressed: () => _act({'action': 'start', 'project': project}, open: true), label: Text(lastInFolder ? 'Start in your folder' : 'Start in a copy')),
+          if (unsureWhere(s))
+            BusyButton(
+              onPressed: () async {
+                final c = await askWhere(context, widget.store, guess: project, newName: newNameOf(s), basedOn: basedOnOf(s));
+                if (c != null && mounted) await _act(c, open: true);
+              },
+              label: const Text('Start…'),
+            )
+          else
+            BusyButton(onPressed: () => _act({'action': 'start', 'project': project}, open: true), label: Text(lastInFolder ? 'Start in your folder' : 'Start in a copy')),
           BusyButton.outlined(onPressed: () => _act({'action': 'queue', 'project': project}), label: const Text('Queue')),
         ];
       case 'follow_up':
@@ -469,8 +488,11 @@ class _ThoughtCardState extends State<ThoughtCard> {
       case 'new_project':
         return [
           BusyButton(
-            onPressed: () => _act({'action': 'new_project', 'project': project}, open: true),
-            label: const Text('Create and start'),
+            onPressed: () async {
+              final c = await askNewProject(context, widget.store, name: project, basedOn: basedOnOf(s));
+              if (c != null && mounted) await _act(c, open: true);
+            },
+            label: Text('${newProjectLabel(s)}…'),
           ),
         ];
       default:
@@ -559,7 +581,7 @@ class _ChooseSheet extends StatefulWidget {
 class _ChooseSheetState extends State<_ChooseSheet> {
   String? _project;
   String? _ideaProject;
-  late final TextEditingController _name;
+  Json? _s;
 
   @override
   void initState() {
@@ -567,24 +589,22 @@ class _ChooseSheetState extends State<_ChooseSheet> {
     final s = widget.item['suggestion'] == null ? null : Store.decode(widget.item['suggestion'] as String);
     final p = s?['project'] as String?;
     _project = widget.store.projects.contains(p) ? p : (widget.store.projects.isEmpty ? null : widget.store.projects.first);
-    _name = TextEditingController(text: s?['decision'] == 'new_project' ? p : '');
+    _s = s;
     final all = widget.store.allProjects;
     _ideaProject = all.contains(p) ? p : (all.isEmpty ? null : all.first);
-  }
-
-  @override
-  void dispose() {
-    _name.dispose();
-    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final store = widget.store;
     final theme = Theme.of(context);
+<<<<<<< HEAD
     final recent = store.sortedTasks.where((t) => t['done_at'] == null && _followable.contains(t['status'])).take(5).toList();
     final name = _name.text.trim();
     final nameOk = RegExp(r'^[a-z0-9][a-z0-9-]{1,39}$').hasMatch(name) && !store.projects.contains(name);
+=======
+    final recent = store.sortedTasks.where((t) => _followable.contains(t['status'])).take(5).toList();
+>>>>>>> main
     final pad = MediaQuery.of(context);
     return Padding(
       padding: EdgeInsets.fromLTRB(
@@ -653,22 +673,13 @@ class _ChooseSheetState extends State<_ChooseSheet> {
                 ),
             ],
             const Divider(height: 24),
-            Text('New project', style: theme.textTheme.titleSmall),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _name,
-                    onChanged: (_) => setState(() {}),
-                    decoration: const InputDecoration(hintText: 'folder-name', helperText: 'lowercase letters, digits and dashes'),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                BusyButton(
-                  onPressed: nameOk ? () => widget.onChoice({'action': 'new_project', 'project': name}, true) : null,
-                  label: const Text('Create and start'),
-                ),
-              ],
+            BusyButton.tonal(
+              onPressed: () async {
+                final c = await askNewProject(context, store, name: newNameOf(_s), basedOn: basedOnOf(_s));
+                if (c != null && mounted) await widget.onChoice(c, true);
+              },
+              icon: Icons.create_new_folder_outlined,
+              label: Text('${newProjectLabel(_s)}…'),
             ),
             const Divider(height: 24),
             BusyButton.text(onPressed: () => widget.onChoice({'action': 'dismiss'}, false), label: const Text('Dismiss')),

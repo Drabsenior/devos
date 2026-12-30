@@ -20,7 +20,8 @@ class ProjectScreen extends StatelessWidget {
   static const _taskGroups = [
     ('Needs you', {'waiting_approval', 'waiting_you', 'needs_you'}),
     ('Running', {'running', 'paused_offline'}),
-    ('To review', {'done', 'failed', 'interrupted'}),
+    ('Stopped', {'interrupted'}),
+    ('To review', {'done', 'failed'}),
     ('Queued', {'queued'}),
   ];
 

@@ -13,11 +13,13 @@ import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { db, now, getTask } from './db.ts';
+import { db, inBatch, now, getTask } from './db.ts';
 import { emit } from './events.ts';
 import { notify } from './push.ts';
 import { repoDir } from './folders.ts';
 import { optionsTool, OPTIONS_TOOL } from './options.ts';
+import { reportTool, REPORT_TOOL } from './batchrules.ts';
+import { recordTools, RECORD_TOOLS } from './knowledge.ts';
 
 db.exec(`create table if not exists task_needs (id text primary key, task_id text not null, kind text not null, title text not null,
   steps text not null default '', env_name text, env_file text, status text not null, note text, created_at text not null,
@@ -94,7 +96,15 @@ export function deliverHook(taskId: string, event: 'PostToolUse' | 'Stop') {
   };
 }
 
-/** Claude's tools in a build: these requests, and buttons for the question it ends with (options.ts). */
+/** The record a build belongs to: its note's or activity's, or the build itself (knowledge.ts). */
+export function ownRecord(taskId: string): string {
+  const of = (table: string) => db.prepare("select 1 from sqlite_master where type = 'table' and name = ?").get(table)
+    ? (db.prepare(`select id from ${table} where task_id = ?`).get(taskId) as { id: string } | undefined)?.id : undefined;
+  const note = of('ideas'), act = note ? undefined : of('activities');
+  return note ? `note:${note}` : act ? `activity:${act}` : `build:${taskId}`;
+}
+
+/** Claude's tools in a build: these requests, buttons for the question it ends with (options.ts), and DevOS's records. */
 export function needTools(taskId: string) {
   const list = () => {
     const ns = needsOf(taskId);
@@ -124,13 +134,15 @@ export function needTools(taskId: string) {
         } catch (e) { return { content: [{ type: 'text' as const, text: `Not sent: ${(e as Error).message}` }], isError: true }; }
       }),
     optionsTool(options => emit(taskId, 'options', { options })),
+    ...(inBatch(taskId) ? [reportTool(taskId)] : []),
     tool('check_requests', 'Where your requests to the developer stand.', {}, async () => ({ content: [{ type: 'text' as const, text: list() }] })),
+    ...recordTools(ownRecord(taskId)),
   ] });
 }
-export const NEED_TOOLS = ['mcp__devos__request_from_developer', 'mcp__devos__check_requests', OPTIONS_TOOL];
+export const NEED_TOOLS = ['mcp__devos__request_from_developer', 'mcp__devos__check_requests', OPTIONS_TOOL, REPORT_TOOL, ...RECORD_TOOLS];
 
 /** Told to every task: ask early for what only the developer can do. */
-export const NEEDS_RULES = `Things only the developer can do (connect a device such as their phone for wireless debugging, create a database or an account, enable something in a console, give an API key or another value for an environment variable, tell you which test account or data to use): ask for each with the devos request_from_developer tool as soon as you know you'll need it, ideally before you start coding, so they can do it while you work. Don't wait until the end to mention them. Then carry on with everything that doesn't depend on them. For an environment variable use kind "env" with its name: they type the value on their phone and DevOS writes it into the .env file; you never see it. If you reach a step you can't do without an open request, end your turn saying what you're waiting for: DevOS carries on with you when they're done. Questions about what to build still go through AskUserQuestion as usual.`;
+export const NEEDS_RULES = `Things only the developer can do (connect a device such as their phone for wireless debugging, create a database or an account, enable something in a console, give an API key or another value for an environment variable, tell you which test account or data to use): ask for each with the devos request_from_developer tool as soon as you know you'll need it, ideally before you start coding, so they can do it while you work. Don't wait until the end to mention them. Then carry on with everything that doesn't depend on them. For an environment variable use kind "env" with its name: they type the value on their phone and DevOS writes it into the .env file; you never see it. If you reach a step you can't do without an open request, end your turn saying what you're waiting for: DevOS carries on with you when they're done. Questions about what to build still go through AskUserQuestion as usual. Never ask them whether code work is done or whether you should check it: check it. When something is left to try by hand, say what you tested yourself and ask how they want to test the rest, with the ways as answers.`;
 
 // ---- The developer answers (from the phone) ----
 
@@ -177,7 +189,7 @@ export function answerNeed(id: string, b: { action?: unknown; note?: unknown; va
   const n = get(id); if (!n) throw new Error('no such request');
   if (n.status !== 'open') throw new Error('this request is already answered');
   const action = String(b.action ?? '');
-  const note = typeof b.note === 'string' && b.note.trim() ? b.note.trim().slice(0, 2000) : null;
+  const note = typeof b.note === 'string' && b.note.trim() ? b.note.trim().slice(0, 20_000) : null;
   let status: 'done' | 'skipped' = 'done';
   if (action === 'skip') status = 'skipped';
   else if (n.kind === 'env') {
@@ -202,6 +214,7 @@ export function answerNeed(id: string, b: { action?: unknown; note?: unknown; va
   return done;
 }
 
+<<<<<<< HEAD
 /** The task was marked done: what it still asked for isn't needed any more. */
 export function skipNeeds(taskId: string) {
   for (const n of openNeeds(taskId)) {
@@ -209,12 +222,17 @@ export function skipNeeds(taskId: string) {
     emit(taskId, 'need', view(get(n.id)!));
   }
 }
+=======
+/** What a task that waited for the developer is told once everything is answered; marks the answers told. */
+export const answeredMessage = (taskId: string) =>
+  `${undelivered(taskId)}\n\nEverything you asked the developer for is answered. Carry on: do the steps that needed it (and the checks that depend on it), then finish.`;
+>>>>>>> main
 
 /** A task that stopped to wait for the developer carries on when the last request is answered. */
 function carryOn(taskId: string) {
   const t = getTask(taskId);
   if (!t || t.status !== 'waiting_you' || openNeeds(taskId).length) return;
-  const told = undelivered(taskId);
-  void import('./agent.ts').then(m => m.resume(taskId, `${told}\n\nEverything you asked the developer for is answered. Carry on: do the steps that needed it (and the checks that depend on it), then finish.`))
+  if (inBatch(taskId)) return;   // its batch carries it on, when there is a place for it (batch.ts)
+  void import('./agent.ts').then(m => m.resume(taskId, answeredMessage(taskId)))
     .catch(e => emit(taskId, 'error', { message: `couldn't carry on: ${(e as Error).message}` }));
 }

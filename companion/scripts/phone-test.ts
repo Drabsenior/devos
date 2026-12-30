@@ -326,6 +326,7 @@ try {
     });
     await step('the board shows it under its project', async () => {
       await menu('Notes'); await waitFor(/^Add$/, 10_000);   // by the menu, not Back: the keyboard check can be wrong, and an extra Back leaves the app
+      await tap(/^View and filter$/); await sleep(600); await tap(/^By project(\n|$)/); await sleep(600);
       await scrollTo(new RegExp(`^${P}\\n`), 8); await tap(new RegExp(`^${P}\\n`), 15_000);
       await waitFor(/streak counter/i); shot('22-notes-board'); back(); await sleep(600);
     });
@@ -633,7 +634,7 @@ try {
     if (n?.project !== 'general') throw new Error(`filed in ${n?.project}`);
     await api(`/api/ideas/${n.id}`, { status: 'dropped' });
   });
-  await step('projects screen', async () => { await tap(/^Projects$/); await waitFor(/Small JavaScript math utility/); shot('13-projects'); back(); });
+  await step('projects screen', async () => { await menu('Projects'); await waitFor(/Small JavaScript math utility/); shot('13-projects'); back(); });
   const queued = (await api('/api/tasks')).tasks.filter((t: any) => t.status === 'queued' && /cube function/.test(t.prompt));
   for (const t of queued) await api(`/api/tasks/${t.id}/discard`, {});
   await toTaskList();

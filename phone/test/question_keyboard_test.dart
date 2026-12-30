@@ -149,6 +149,9 @@ void main() {
     ];
     s.activities['x1'] = {'id': 'x1', 'title': 'Settings page', 'project': 'demo', 'status': 'building', 'task_id': 't1', 'priority': 2, 'description': 'A settings page.'};
     await _open(tester, ActivityScreen(store: s, id: 'x1'));
+    // The build is folded by default now (one line); open it to see its steps, as the developer would.
+    await tester.tap(find.textContaining('steps').first);
+    await _settle(tester);
     final field = find.descendant(of: find.byType(ClaudeAsksCard), matching: find.byType(TextField));
     await _type(tester, field, 'In the side menu');
     FocusManager.instance.primaryFocus?.unfocus();

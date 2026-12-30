@@ -2,16 +2,16 @@
 // your prompts, Claude's answers, each tool it runs and how that went. Type or talk below to continue it from the
 // phone: a copy of the conversation carries on as a task in the same folder (the terminal's own session is left as is).
 import 'dart:async';
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'ideas_screen.dart' show projectLabel;
-import 'inbox_screen.dart' show CaptureBar, showError;
+import 'inbox_screen.dart' show CaptureBar;
 import 'note_screen.dart' show replyStyle;
 import 'screens.dart' show TaskScreen, statusLabel;
 import 'prompts_screen.dart' show ago;
 import 'store.dart';
+import 'windows.dart' show OwnWindowButton;
 import 'scroll_down.dart';
 import 'preview_screen.dart';
 
@@ -46,7 +46,7 @@ class LiveRow extends StatelessWidget {
           title: Text('${session['title'] ?? 'Claude Code session'}', maxLines: 2, overflow: TextOverflow.ellipsis),
           subtitle: Text('${projectLabel(session['project'])} · ${liveStatus(session['status'])} · ${session['where']}',
               maxLines: 1, overflow: TextOverflow.ellipsis),
-          trailing: liveStatusIcon(context, session['status']),
+          trailing: Row(mainAxisSize: MainAxisSize.min, children: [liveStatusIcon(context, session['status']), OwnWindowButton('live:${session['id']}')]),
           onTap: () => Navigator.push(context,
               MaterialPageRoute(builder: (_) => LiveSessionScreen(store: store, id: session['id'] as String, title: session['title'] as String?))),
         ),
@@ -100,12 +100,9 @@ class _LiveSessionScreenState extends State<LiveSessionScreen> {
     }
   }
 
-  /// Continue the session from the phone, then follow it on its task page.
-  Future<void> _continue(String text) async {
-    final nav = Navigator.of(context);
-    final tid = await widget.store.continueSession(widget.id, text);
-    nav.pushReplacement(MaterialPageRoute(builder: (_) => TaskScreen(store: widget.store, taskId: tid)));
-  }
+  /// Continued from the phone: follow it on its task page.
+  void _openTask(Json reply) => Navigator.of(context)
+      .pushReplacement(MaterialPageRoute(builder: (_) => TaskScreen(store: widget.store, taskId: (reply['task'] as Json)['id'] as String)));
 
   Widget _continuedCard(BuildContext context, List<Json> tasks) {
     final t = tasks.first;
@@ -170,6 +167,7 @@ class _LiveSessionScreenState extends State<LiveSessionScreen> {
       appBar: AppBar(
         title: Text('${s?['title'] ?? widget.title ?? 'Claude Code session'}', maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: [
+          OwnWindowButton('live:${widget.id}'),
           if (s?['project'] != null)
             IconButton(
               tooltip: 'Preview',
@@ -238,20 +236,10 @@ class _LiveSessionScreenState extends State<LiveSessionScreen> {
             CaptureBar(
               store: widget.store,
               hint: 'Continue this session…',
-              onText: _continue,
-              onVoice: (path) async {
-                try {
-                  final words = await widget.store.transcribe(path);
-                  try {
-                    File(path).deleteSync();
-                  } catch (_) {}
-                  await _continue(words);
-                  return '';
-                } catch (e) {
-                  if (mounted) showError(context, e);
-                  return '';
-                }
-              },
+              to: 'session:${widget.id}',
+              onText: (t) => widget.store.continueSession(widget.id, t),
+              onVoice: (path) => widget.store.continueSession(widget.id, '', audio: path),
+              onWent: _openTask,
             ),
         ] else
           SafeArea(top: false, child: const SizedBox(height: 8)),

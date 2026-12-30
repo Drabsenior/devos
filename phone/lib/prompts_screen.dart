@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'ideas_screen.dart' show NotesScreen, projectLabel;
+import 'phone_notes.dart' show tellSent;
 import 'screens.dart';
 import 'live_screen.dart' show LiveSessionScreen, liveActive, liveStatus, liveStatusIcon;
 import 'store.dart';
@@ -265,7 +266,7 @@ void showPrompt(BuildContext context, Store store, String project, Json p) => sh
                   onPressed: () async {
                     Navigator.pop(ctx);
                     final nav = Navigator.of(context);
-                    await store.addThought('$project: ${p['text']}');
+                    await tellSent(context, store, store.addThought('$project: ${p['text']}'));
                     nav.push(MaterialPageRoute(builder: (_) => NotesScreen(store: store)));
                   },
                 ),

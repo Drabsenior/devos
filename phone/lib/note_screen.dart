@@ -503,12 +503,16 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
             expandedCrossAxisAlignment: CrossAxisAlignment.start,
             leading: const Icon(Icons.merge_type, size: 20),
             title: Text('Merged from ${(idea['merged_from'] as List).length} notes', style: theme.textTheme.bodyMedium),
+            subtitle: projectsOf(idea).length > 1
+                ? Text('One task for ${projectsOf(idea).map(projectLabel).join(' and ')}', style: theme.textTheme.bodySmall)
+                : null,
             children: [
               for (final n in (idea['merged_from'] as List).cast<Json>())
                 Padding(
                   padding: const EdgeInsets.only(bottom: 10),
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text('${n['title']}', style: theme.textTheme.titleSmall),
+                    Text(n['project'] == null || n['project'] == idea['project'] ? '${n['title']}' : '${n['title']} · ${projectLabel(n['project'])}',
+                        style: theme.textTheme.titleSmall),
                     Text('${n['text']}', style: theme.textTheme.bodySmall),
                   ]),
                 ),

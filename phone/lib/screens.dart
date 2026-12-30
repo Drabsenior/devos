@@ -345,7 +345,7 @@ class ProjectTasksScreen extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
         listenable: store,
         builder: (context, _) {
-          final all = store.sortedTasks.where((t) => t['project'] == project).toList();
+          final all = store.sortedTasks.where((t) => taskWorksIn(t, project)).toList();
           final open = all.where((t) => !_finished.contains(t['status'])).toList();
           final done = all.where((t) => _finished.contains(t['status'])).toList();
           Widget row(Json t) => ListTile(
@@ -501,7 +501,7 @@ Future<String?> moveTask(BuildContext context, Store store, Json t) async {
   var inFolder = t['folder'] != null;   // where it worked before, unless changed here
   if (t['status'] != 'queued') {
     final worked = (store.log[id] ?? const []).any((e) => e['kind'] == 'tool');
-    final where = await _askMove(context, to: to, from: from, inFolder: inFolder, worked: worked);
+    final where = await _askMove(context, to: to, from: from, inFolder: inFolder, worked: worked, several: t['also'] != null);
     if (where == null) return null;
     inFolder = where;
   }
@@ -518,7 +518,7 @@ Future<String?> moveTask(BuildContext context, Store store, Json t) async {
 }
 
 /// Where it starts in the new project. True: your folder; false: its own copy; null: cancelled.
-Future<bool?> _askMove(BuildContext context, {required String to, required String from, required bool inFolder, required bool worked}) {
+Future<bool?> _askMove(BuildContext context, {required String to, required String from, required bool inFolder, required bool worked, bool several = false}) {
   final before = lastInFolder;
   lastInFolder = inFolder;   // the choice shown; your usual one comes back after
   return showDialog<bool>(
@@ -530,8 +530,8 @@ Future<bool?> _askMove(BuildContext context, {required String to, required Strin
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text('It starts again there from the beginning, with the same request.'
                 '${worked && inFolder ? ' Anything it already changed in your ${projectLabel(from)} folder stays as it is.' : ''}'),
-            const SizedBox(height: 16),
-            WhereChoice(onChanged: () => set(() {})),
+            // Across several projects it always works in its own copy of each.
+            if (!several) ...[const SizedBox(height: 16), WhereChoice(onChanged: () => set(() {}))],
           ]),
         ),
         actions: [
@@ -648,9 +648,9 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 if (t != null && (canMoveTask(t) || const {'running', 'waiting_approval'}.contains(t['status'])))
-                  ProjectButton(label: t['project'] as String, style: Theme.of(context).textTheme.titleLarge, onTap: () => _move(t))
+                  ProjectButton(label: taskProjects(t), style: Theme.of(context).textTheme.titleLarge, onTap: () => _move(t))
                 else
-                  Text(t?['project'] as String? ?? 'Task', maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.titleLarge),
+                  Text(t?['project'] == null ? 'Task' : taskProjects(t!), maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.titleLarge),
                 if (t != null) Text(statusLabel(t), style: Theme.of(context).textTheme.bodySmall),
               ]),
             ),
@@ -1085,6 +1085,14 @@ class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAlive
 }
 
 /// What a finished task changed, and the Merge / Discard decision (ADR 0005).
+/// A build's project, or projects: one made from notes merged across them has a copy of each (`also`, JSON from the Mac).
+String taskProjects(Json t) => _projectsIn(t).join(' + ');
+bool taskWorksIn(Json t, String project) => _projectsIn(t).contains(project);
+List<Object?> _projectsIn(Json t) => [
+      t['project'],
+      if (t['also'] is String) for (final c in (jsonDecode(t['also'] as String) as List)) (c as Map)['project'],
+    ];
+
 class ChangesScreen extends StatefulWidget {
   const ChangesScreen({super.key, required this.store, required this.taskId});
   final Store store;
@@ -1153,6 +1161,10 @@ class _ChangesScreenState extends State<ChangesScreen> {
     );
   }
 
+  /// Said when the build spans several projects: all of them are merged or discarded together.
+  String _in(Json c) => c['projects'] is List ? ', in ${(c['projects'] as List).join(' and ')}' : '';
+  String _copies(Json c) => c['projects'] is List ? 'copies' : 'copy';
+
   Future<void> _confirm(String action, Json c) async {
     final merge = action == 'merge';
     final ok = await showDialog<bool>(
@@ -1160,8 +1172,8 @@ class _ChangesScreenState extends State<ChangesScreen> {
       builder: (context) => AlertDialog(
         title: Text(merge ? 'Merge into ${c['base']}?' : 'Discard these changes?'),
         content: Text(merge
-            ? 'The changes go into ${c['base']} on your Mac. Then the task\'s copy and its branch ${c['branch']} are removed.'
-            : 'The task\'s copy and its branch ${c['branch']} are deleted. This can\'t be undone.'),
+            ? 'The changes go into ${c['base']} on your Mac${_in(c)}. Then the task\'s ${_copies(c)} and its branch ${c['branch']} are removed.'
+            : 'The task\'s ${_copies(c)} and its branch ${c['branch']} are deleted${_in(c)}. This can\'t be undone.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(merge ? 'Merge' : 'Discard')),
@@ -1217,7 +1229,8 @@ class _Summary extends StatelessWidget {
             Expanded(child: Text(text, style: const TextStyle(fontWeight: FontWeight.w600))),
           ]),
           const SizedBox(height: 6),
-          Text('${files.length} file${files.length == 1 ? '' : 's'} · +$adds −$dels · branch ${c['branch']}',
+          Text('${files.length} file${files.length == 1 ? '' : 's'} · +$adds −$dels · branch ${c['branch']}'
+              '${c['projects'] is List ? ' · ${(c['projects'] as List).join(' and ')}, merged together' : ''}',
               style: Theme.of(context).textTheme.bodySmall),
         ]),
       ),

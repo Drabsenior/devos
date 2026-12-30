@@ -355,6 +355,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     // Which Claude Code sessions are open is only sent when it changes: a change while the app slept may be missed.
     if (state == AppLifecycleState.resumed && _open && pairing != null) {
       refreshLive().catchError((_) {});
+      refreshSessions().catchError((_) {});
       refreshTasks().catchError((_) {});
     }
   }
@@ -390,7 +391,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _hydrate() async {
     await Future.wait([
       refreshNotices(), refreshUsage(), refreshIdeas(), refreshInbox(), refreshAutorun(), refreshPrompts(), refreshChats(),
-      refreshThreads(), refreshPlans(), refreshDue(), refreshChecks(), refreshLive(), refreshTasks(), refreshActivities(), refreshMac(), refreshClaude(), refreshFlutterProjects(), refreshBatch(),
+      refreshThreads(), refreshPlans(), refreshDue(), refreshChecks(), refreshLive(), refreshSessions(), refreshTasks(), refreshActivities(), refreshMac(), refreshClaude(), refreshFlutterProjects(), refreshBatch(),
     ].map((f) => f.catchError((_) {})));
     synced = true;
     notifyListeners();
@@ -569,7 +570,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       case 'notices_cleared':
         notices = [];
       case 'live':
-        liveSessions = List<Json>.from(((data as Json)['sessions'] ?? const []) as List);
+        _setLive(List<Json>.from(((data as Json)['sessions'] ?? const []) as List));
       case 'inbox':
         final item = data as Json;
         if (item['status'] == 'dismissed') {
@@ -1149,15 +1150,18 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   // ---- Several notes built as one batch (ADR 0023) ----
   Json? batch;                          // the one being prepared or running, else the last one
   List<Json> batchEarlier = const [];   // earlier ones: {id, started_at, ended_at, counts}
-  /// Notes being picked for a batch on the Notes page; null: not picking.
+  /// Notes being picked on the Notes page, for a batch or ([pickingToMerge]) to merge into one; null: not picking.
   Set<String>? picking;
+  bool pickingToMerge = false;
   /// What was picked or written for a batch's questions and not sent yet ({picked, text}, by note and question): kept on this
   /// phone, also when the app is closed.
   final Map<String, Json> batchDrafts = {};
   String _draftKey(String noteId, String question) => '${batch?['id']}/$noteId/$question';
 
-  void setPicking(Set<String>? ids) {
+  /// [merge] left out: the picking stays what it was.
+  void setPicking(Set<String>? ids, {bool? merge}) {
     picking = ids;
+    pickingToMerge = ids != null && (merge ?? pickingToMerge);
     notifyListeners();
   }
 
@@ -1364,6 +1368,15 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     return _upsertIdea(j);
   }
 
+  /// Merge notes you picked yourself, from any projects, into one (Claude writes it). Returns the new note.
+  Future<Json> mergeNotes(List<String> ids) async {
+    final j = await _postLong('/api/plans/merge', {'ids': ids}, 150);
+    for (final n in ids) {
+      ideas.remove(n);
+    }
+    return _upsertIdea(j);
+  }
+
   Future<void> dismissPlan(String id) async {
     planMerges = [for (final m in planMerges) if (m['id'] != id) m];
     notifyListeners();
@@ -1494,8 +1507,16 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> refreshLive() async {
     final r = await http.get(Uri.parse('${pairing!.base}/api/live'), headers: _headers).timeout(const Duration(seconds: 15));
     if (r.statusCode != 200) throw Exception('live: HTTP ${r.statusCode}');
-    liveSessions = List<Json>.from((jsonDecode(r.body) as Json)['sessions'] as List);
+    _setLive(List<Json>.from((jsonDecode(r.body) as Json)['sessions'] as List));
     notifyListeners();
+  }
+
+  /// The sessions open on the Mac. When one opens or closes, the list of all sessions is read again: a closed one stays
+  /// on Home, under Recent.
+  void _setLive(List<Json> open) {
+    final before = {for (final s in liveSessions) s['id']}, after = {for (final s in open) s['id']};
+    liveSessions = open;
+    if (synced && (before.length != after.length || !before.containsAll(after))) refreshSessions().catchError((_) {});
   }
 
   /// Continue one of your Claude Code sessions from the phone: it runs as a task in that session's folder (the reply has it).

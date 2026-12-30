@@ -12,7 +12,7 @@ import { CLAUDE_BIN, DATA, MODEL, agentEnv } from './config.ts';
 /** One button. `question`: which question it answers; the phone groups by it when there is more than one. */
 export type Option = { label: string; send: string; question?: string };
 export type Asked = { question?: string; options: { label: string; send?: string }[] };
-export const OPTIONS_TOOL = 'mcp__devos__offer_options', BUILD_TOOL = 'mcp__devos__start_build';
+export const OPTIONS_TOOL = 'mcp__devos__offer_options', BUILD_TOOL = 'mcp__devos__start_build', TUNE_TOOL = 'mcp__devos__offer_tuning';
 
 /** The buttons as they are kept: one list, in order. A question with fewer than two different answers has none. */
 export function asOptions(asked: Asked[]): Option[] {
@@ -108,7 +108,7 @@ export function beforeOptions() {
         if (b.type === 'text') said.set(mid, `${said.get(mid) ?? ''}${b.text}`);
         if (b.type === 'tool_use') called.set(mid, (called.get(mid) ?? new Set()).add(b.name));
         if (b.type === 'tool_use' && b.name === BUILD_TOOL) lastBuild = mid;
-        if (b.type === 'tool_use' && b.name === OPTIONS_TOOL) kept = (said.get(mid) ?? '').trim();
+        if (b.type === 'tool_use' && (b.name === OPTIONS_TOOL || b.name === TUNE_TOOL)) kept = (said.get(mid) ?? '').trim();
       }
     },
     /** The build being started was called for beside the buttons: they haven't chosen yet. */

@@ -462,3 +462,14 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   notification. Under them, threads and notes due in the next two weeks. A reminder is stored as a note of kind
   `reminder` with no project, and is left out of the Notes page and of what chats, the sorter, plans and the brief read
   as notes (dates still show as due). Tested: `phone/test/reminders_test.dart`. Not run on the real phone yet.
+- **Embedded preview and tuning** (asked 2026-12-25: "configuring and picking things to see what I like and what I don't
+  like", "embedded"; ADR 0039). Web apps from Preview open inside DevOS, on the phone and in the Mac app (a new button in
+  its toolbar); "In browser" stays. Say "let me tune the driver page" in a chat or a build: a card appears, and opens the
+  real page with controls beside it (color knob, sliders, samples to like or skip, sections to drag). "Original" compares;
+  "Keep this" sends the exact values to Claude, which writes them into the code. Web apps only.
+  Also fixed: a dev server you started yourself now reaches its backend from the phone; a dev server just started could be
+  missing from the next scan.
+  Tested: `tune-test.ts` 34/34, and 4/4 with `--claude`; `preview-test.ts` 28/28; `phone/test/tune_test.dart`;
+  `tune-phone-test.ts` 12/12 on the real phone (Galaxy A16). In the Mac app: opening, live changes, "Keep this" and
+  Preview were checked by script. Not seen yet: the Mac app on screen or with a mouse (macOS lets the test take neither
+  screenshots of it nor send it clicks).

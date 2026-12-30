@@ -22,6 +22,7 @@ import { repoDir, isReal, projectFolders, workingProjects, SECRET, PROTECTED, by
 import { sessionActivity, liveSessions } from './live.ts';
 import { queueAsk, dropAsk, describe } from './asks.ts';
 import { OPTIONS_RULE, DEPLOY_RULE, beforeOptions, findOptions } from './options.ts';
+import { tuneRule } from './tune.ts';
 import { needTools, NEED_TOOLS, NEEDS_RULES, deliverHook, openNeeds, undelivered, undeliveredCount, ownRecord } from './needs.ts';
 import { overview, recordsRule } from './knowledge.ts';
 import { projectKnowledge } from './context.ts';
@@ -473,7 +474,7 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   if (task.worktree && resumeId && !withEnv && hadEnv === 1) prompt = `(Note from DevOS: the project's .env is no longer in your folder: the code can't reach the database now.)\n\n${prompt}`;
   db.prepare('update tasks set env_noted = ? where id = ?').run(withEnv ? 1 : 0, task.id);
   const recorded = overview(task.project, ownRecord(task.id));
-  const append = [batched ? BATCH_RULES : unattended ? UNATTENDED : '', real ? (withEnv ? REAL_WITH_ENV : REAL) : '', task.folder ? FROM_PHONE : '', others.length ? severalProjects(task, others) : '', replyRule(task.project), NEEDS_RULES, OPTIONS_RULE, recordsRule(true),
+  const append = [batched ? BATCH_RULES : unattended ? UNATTENDED : '', real ? (withEnv ? REAL_WITH_ENV : REAL) : '', task.folder ? FROM_PHONE : '', others.length ? severalProjects(task, others) : '', replyRule(task.project), NEEDS_RULES, OPTIONS_RULE, unattended ? '' : tuneRule(null), recordsRule(true),
     recorded ? `What DevOS has recorded in "${task.project}", and where each stands (as this run began):\n${recorded}` : '',
     real || task.folder ? `The developer's projects on this Mac:\n${projectFolders()}` : ''].filter(Boolean).join('\n\n');
   // The same Claude Code as at the Mac (2026-12-18): its system prompt, the developer's settings and CLAUDE.md files

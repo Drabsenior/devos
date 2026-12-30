@@ -214,7 +214,6 @@ export function answerNeed(id: string, b: { action?: unknown; note?: unknown; va
   return done;
 }
 
-<<<<<<< HEAD
 /** The task was marked done: what it still asked for isn't needed any more. */
 export function skipNeeds(taskId: string) {
   for (const n of openNeeds(taskId)) {
@@ -222,11 +221,10 @@ export function skipNeeds(taskId: string) {
     emit(taskId, 'need', view(get(n.id)!));
   }
 }
-=======
+
 /** What a task that waited for the developer is told once everything is answered; marks the answers told. */
 export const answeredMessage = (taskId: string) =>
   `${undelivered(taskId)}\n\nEverything you asked the developer for is answered. Carry on: do the steps that needed it (and the checks that depend on it), then finish.`;
->>>>>>> main
 
 /** A task that stopped to wait for the developer carries on when the last request is answered. */
 function carryOn(taskId: string) {

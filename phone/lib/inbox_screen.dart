@@ -598,13 +598,7 @@ class _ChooseSheetState extends State<_ChooseSheet> {
   Widget build(BuildContext context) {
     final store = widget.store;
     final theme = Theme.of(context);
-<<<<<<< HEAD
     final recent = store.sortedTasks.where((t) => t['done_at'] == null && _followable.contains(t['status'])).take(5).toList();
-    final name = _name.text.trim();
-    final nameOk = RegExp(r'^[a-z0-9][a-z0-9-]{1,39}$').hasMatch(name) && !store.projects.contains(name);
-=======
-    final recent = store.sortedTasks.where((t) => _followable.contains(t['status'])).take(5).toList();
->>>>>>> main
     final pad = MediaQuery.of(context);
     return Padding(
       padding: EdgeInsets.fromLTRB(

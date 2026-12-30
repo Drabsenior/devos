@@ -299,16 +299,7 @@ class _NotesScreenState extends State<NotesScreen> {
               ),
               if (_filtering)
                 TextButton(
-<<<<<<< HEAD
-                  onPressed: () => setState(() {
-                    _q.clear();
-                    _when = 'any';
-                    _proj = null;
-                    _voice = _done = false;
-                  }),
-=======
                   onPressed: () => change(_clearFilters),
->>>>>>> main
                   child: const Text('Clear'),
                 ),
             ],
@@ -322,7 +313,7 @@ class _NotesScreenState extends State<NotesScreen> {
     _q.clear();
     _when = 'any';
     _proj = null;
-    _voice = false;
+    _voice = _done = false;
   }
 
   /// The other views and the filters, from the bottom of the screen: the page itself starts with your notes.
@@ -768,21 +759,15 @@ class NoteTile extends StatelessWidget {
         // its own item for screen readers, not merged into the project card
         contentPadding: EdgeInsets.zero,
         dense: true,
-<<<<<<< HEAD
         // The tick (in the colour of its urgency) marks it done; in a list you ordered, its place comes first.
-        leading: Row(
+        leading: pick
+            ? Checkbox(value: store.picking!.contains(id), onChanged: (_) => pickNote(store, id))
+            : Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             if (number != null)
               SizedBox(
                 width: 18,
-=======
-        leading: pick
-            ? Checkbox(value: store.picking!.contains(id), onChanged: (_) => pickNote(store, id))
-            : number != null
-            ? SizedBox(
-                width: 22,
->>>>>>> main
                 child: Text(
                   '$number',
                   textAlign: TextAlign.center,

@@ -5,15 +5,11 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 
 import 'busy.dart';
-<<<<<<< HEAD
 import 'done.dart';
-import 'inbox_screen.dart' show kMemoConfig;
-=======
 import 'kept.dart';
 import 'memo.dart';
 import 'phone_notes.dart' show PhoneNotesScreen, WaitingLines, closeSheet, tellSent;
 import 'ideas_screen.dart' show projectLabel;
->>>>>>> main
 import 'note_screen.dart' show replyStyle;
 import 'notices.dart' show NoticeBell, ShowsTask;
 
@@ -1702,7 +1698,6 @@ class _TaskActionsState extends State<_TaskActions> {
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: Wrap(spacing: 8, runSpacing: 4, children: [
-<<<<<<< HEAD
               // Tested, or not needed any more: out of the lists, with its note, and its copy cleaned up.
               if (canFinish(t))
                 BusyButton(
@@ -1717,9 +1712,6 @@ class _TaskActionsState extends State<_TaskActions> {
                 ),
               if (t['done_at'] != null)
                 BusyButton.outlined(icon: Icons.undo, label: const Text('Put it back'), onPressed: () => widget.store.undoWork('tasks/$id')),
-              if (_reviewable.contains(status) && t['branch'] != null)
-                FilledButton.tonalIcon(
-=======
               if (canMoveTask(t))
                 OutlinedButton.icon(
                   icon: const Icon(Icons.drive_file_move_outlined),
@@ -1728,8 +1720,7 @@ class _TaskActionsState extends State<_TaskActions> {
                 ),
               // A moved build whose copy was kept: look at what it had changed, or discard it.
               if ((_reviewable.contains(status) || (t['moved_to'] != null && status == 'interrupted')) && t['branch'] != null)
-                FilledButton.icon(
->>>>>>> main
+                FilledButton.tonalIcon(
                   icon: const Icon(Icons.difference),
                   label: const Text('Review changes'),
                   onPressed: () => Navigator.of(context)

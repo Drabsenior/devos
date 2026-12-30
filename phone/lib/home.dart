@@ -393,11 +393,8 @@ class HomeScreen extends StatelessWidget {
     final allRunning = store.sortedTasks.where((t) => order.contains(t['status']) && !inRunningBatch(store, t['id'] as String)).toList()
       ..sort((a, b) => order.indexOf(a['status'] as String).compareTo(order.indexOf(b['status'] as String)));
     final running = allRunning.take(3).toList();
-<<<<<<< HEAD
-=======
     // Builds stopped in the last day stay in sight (asked 2026-12-25); older ones are in Jobs, Stopped.
     final stopped = _justStopped(store);
->>>>>>> main
     final allTalks = store.ideas.values.where((i) => i['chat_id'] != null && i['status'] != 'done' && within(i['touched_at'], const Duration(days: 1))).toList()
       ..sort((a, b) => '${b['touched_at']}'.compareTo('${a['touched_at']}'));
     final talks = allTalks.take(2).toList();
@@ -502,11 +499,7 @@ class HomeScreen extends StatelessWidget {
           ),
         );
     final items = <(String, Widget)>[
-<<<<<<< HEAD
-      for (final t in store.tasks.values.where((t) => t['done_at'] == null && !inActive.contains(t['status'])))
-=======
-      for (final t in store.tasks.values.where((t) => !inActive.contains(t['status']) && !stoppedInActive.contains(t['id'])))
->>>>>>> main
+      for (final t in store.tasks.values.where((t) => t['done_at'] == null && !inActive.contains(t['status']) && !stoppedInActive.contains(t['id'])))
         (
           '${t['updated_at'] ?? t['created_at']}',
           row(Icons.play_circle_outline, '${t['prompt']}',
@@ -514,8 +507,6 @@ class HomeScreen extends StatelessWidget {
               () => go(TaskScreen(store: store, taskId: t['id'] as String)), trailing: taskTrailing(store, t))
         ),
       for (final l in store.liveSessions.where((l) => !liveActive(l))) ('${l['last_at']}', LiveRow(store: store, session: l)),
-<<<<<<< HEAD
-=======
       // Activities you talked about or had investigated, opening their conversation.
       for (final a in store.activities.values.where((a) => a['chat_id'] != null && a['investigate'] != 'running' && a['investigate'] != 'queued'))
         (
@@ -524,7 +515,6 @@ class HomeScreen extends StatelessWidget {
               '${projectLabel(a['project'])} · ${activityState(a)} · ${ago((a['investigated_at'] ?? a['updated_at']) as String?)}',
               () => go(ActivityScreen(store: store, id: a['id'] as String)))
         ),
->>>>>>> main
       for (final i in store.ideas.values.where((i) => i['chat_id'] != null && i['status'] != 'done' && !talksInActive.contains(i['id'])))
         (
           '${i['touched_at']}',

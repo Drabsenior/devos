@@ -670,7 +670,6 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-<<<<<<< HEAD
   /// Mark a note or a build done ([what]: ideas/ or tasks/ and its id). Null once it is; else what to ask first, because
   /// its build has changes that aren't merged (then call it again with [how]: merge, keep or discard).
   Future<Json?> finishWork(String what, {String? how}) async => _applyDone(await _postLong('/api/$what/done', {'how': ?how}, 90));
@@ -695,7 +694,8 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     final j = jsonDecode(r.body) as Json;
     if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
     return j;
-=======
+  }
+
   /// Move a stopped or queued build to the project it belongs to. A stopped one starts again there (`inFolder`: in your
   /// own checkout). Returns the build in the new project, and whether the old copy was kept because it has work in it.
   Future<({String id, bool kept})> moveTask(String taskId, String project, {required bool inFolder}) async {
@@ -704,7 +704,6 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     tasks[task['id'] as String] = task;
     notifyListeners();
     return (id: task['id'] as String, kept: j['kept'] == true);
->>>>>>> main
   }
 
   DateTime? _moveTried;

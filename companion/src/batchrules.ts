@@ -82,7 +82,7 @@ export function answerUnwatched(taskId: string, toolName: string, input: Record<
     const asked = ((input.questions as { question?: string }[] | undefined) ?? []).map(q => String(q.question ?? '').trim()).filter(Boolean);
     emit(taskId, 'batch_unasked', { questions: asked });
     return { behavior: 'deny', message: "This runs in a batch, so nobody answers questions now. If a reasonable choice is safe and easy to change later, make it, go on, "
-      + 'and list it under assumptions in batch_report. If a wrong choice would do harm or waste the work, ask with request_from_developer (kind "info"), '
+      + 'and list it under assumptions in batch_report. If a wrong choice would do harm or waste the work, ask with request_from_developer (kind "info", the possible answers as options), '
       + "finish what doesn't depend on it, and end your turn." };
   }
   const title = describe(toolName, input, cwd);

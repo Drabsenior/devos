@@ -68,7 +68,13 @@ export type Task = { id: string; project: string; prompt: string; status: string
   base_branch: string | null; base_commit: string | null; merged_commit: string | null; resume_failures: number; allowed_rules: string | null;
   auto_run: number; auto_started_at: string | null; auto_when: 'leftover' | 'reset'; auto_added_at: string | null; folder: string | null; moved_to?: string | null; next_message?: string | null;
   run_model?: string | null; run_effort?: string | null; run_mode?: string | null;
-  builds_on?: string; run_request?: string | null; wait_reason?: string | null; wait_since?: string | null };
+  builds_on?: string; run_request?: string | null; wait_reason?: string | null; wait_since?: string | null; also?: string | null };
+// A build that spans several projects (notes merged across them): its own copy of each other project, on the same branch.
+if (!new Set((db.prepare('pragma table_info(tasks)').all() as { name: string }[]).map(c => c.name)).has('also')) db.exec('alter table tasks add column also text');
+export type Copy = { project: string; worktree: string | null; base_branch: string | null; base_commit: string | null };
+export const alsoOf = (t: { also?: string | null }): Copy[] => t.also ? JSON.parse(t.also) : [];
+/** Every copy a task works in, its own project's first. */
+export const copiesOf = (t: Task): Copy[] => [{ project: t.project, worktree: t.worktree, base_branch: t.base_branch, base_commit: t.base_commit }, ...alsoOf(t)];
 export type Approval = { id: string; task_id: string; tool: string; input: string; title: string; status: string;
   message: string | null; created_at: string; answered_at: string | null; suggested: string | null; reason: string | null;
   chat_id: string | null; action: string | null; note_id: string | null };

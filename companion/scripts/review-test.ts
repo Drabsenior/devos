@@ -103,5 +103,20 @@ check('9 a clash names the build and the file', cl?.with.map(t => t.id).join() =
 const p4 = fakeTask(wt => writeFileSync(`${wt}/r.txt`, '<<<<<<< HEAD\na\n=======\nb\n>>>>>>> x\n'));
 check('9 conflict marks left behind are not merged', changes(p4).merge === 'conflict' && /conflicts/.test(await err(() => merge(p4))));
 
+// 10. A build across two projects (ADR 0038) with what ADR 0025 added: one review and merge, never fitted in by itself.
+const other = `${root}/projects/other`; mkdirSync(other, { recursive: true });
+sh(other, 'init', '-q', '-b', 'main'); sh(other, 'config', 'user.name', 'Test'); sh(other, 'config', 'user.email', 'test@localhost');
+writeFileSync(`${other}/o.txt`, 'o\n'); sh(other, 'add', '-A'); sh(other, 'commit', '-q', '-m', 'init');
+const m1 = fakeTask(wt => writeFileSync(`${wt}/ten.txt`, 'from the build\n'));
+const wt2 = `${WORKTREES_DIR}/other-${m1}`, base2 = sh(other, 'rev-parse', 'HEAD');
+sh(other, 'worktree', 'add', '-q', '-b', `devos/${m1}`, wt2, base2); writeFileSync(`${wt2}/o.txt`, 'o\nmore\n');
+db.prepare('update tasks set also = ?, session_id = ? where id = ?').run(JSON.stringify([{ project: 'other', worktree: wt2, base_branch: 'main', base_commit: base2 }]), 'x', m1);
+const c10 = changes(m1);
+check('10 both projects in one review', c10.projects?.join() === 'demo,other' && c10.files.map(f => f.path).join() === 'demo/ten.txt,other/o.txt' && c10.builds_on.length === 0, JSON.stringify(c10.files.map(f => f.path)));
+writeFileSync(`${repo}/ten.txt`, 'from the developer\n'); sh(repo, 'add', '-A'); sh(repo, 'commit', '-q', '-m', 'ten');
+const { fitToBase } = await import('../src/agent.ts');
+check('10 a conflict there is not fitted in by itself', changes(m1).conflicts.join() === 'demo/ten.txt' && /several projects/.test(await err(() => fitToBase(m1))));
+check('10 and nothing of either is merged', /settle them on the Mac/.test(await err(() => merge(m1))) && sh(other, 'show', 'main:o.txt') === 'o');
+
 console.log(results.join('\n'));
 console.log(`${results.filter(r => r.startsWith('PASS')).length}/${results.length} passed`);

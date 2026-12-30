@@ -250,16 +250,16 @@ void main() {
     for (final (id, status) in [('a', 'idea'), ('b', 'idea'), ('c', 'built')]) {
       s.ideas[id] = {'id': id, 'title': 'Note $id', 'text': '', 'project': 'demo', 'status': status, 'urgency': 'week', 'created_at': '2026-12-26T10:00:00Z', 'priority': id == 'a' ? 'today' : null, 'priority_rank': 1};
     }
-    await _open(tester, NotesScreen(store: s));
+    await _open(tester, NotesScreen(store: s, when: 'any'));   // these notes are older than today, which Notes opens on
     expect(find.text('Note c'), findsOneWidget);
-    await _tap(tester, find.byTooltip('Build several notes in one go'));
-    expect(find.text('Pick notes for a batch'), findsOneWidget);
+    await _tap(tester, find.byTooltip('Merge or build several notes'));
+    expect(find.text('Pick notes'), findsOneWidget);
     expect(find.text('Note c'), findsNothing);
     await _tap(tester, find.text('Note a'));
     await _tap(tester, find.text('Note b'));
     await _tap(tester, find.text('Note b'));
     expect(find.text('1 note picked'), findsOneWidget);
-    await _tap(tester, find.widgetWithText(BusyButton, 'Prepare'));
+    await _tap(tester, find.widgetWithText(BusyButton, 'Prepare batch'));
     expect(s.calls.single, ' {"ids":["a"]}');
     expect(find.byType(BatchScreen), findsOneWidget);
     expect(s.picking, isNull);

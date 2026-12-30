@@ -36,3 +36,4 @@ The developer was asked beforehand how clashes, approving, new ideas and the num
 − Git finds lines that clash, not ideas that do. Two notes can go together in git and still contradict each other; telling the builds about each other makes that less likely, not impossible.
 − Only notes of one batch are fitted together: open builds from elsewhere show a conflict at the merge, and then "Fit it in" helps.
 − A note that finished only a part isn't checked until it is done.
+− A build across several projects (ADR 0038) is checked in its own project's copy only, and is never fitted in by itself: its conflicts are settled on the Mac.

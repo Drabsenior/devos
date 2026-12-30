@@ -16,14 +16,14 @@ import { randomBytes } from 'node:crypto';
 import { CLAUDE_BIN, WORKTREES_DIR, agentEnv } from './config.ts';
 import { approvalView, dropAsk, queueAsk } from './asks.ts';
 import { activeTasks, noRoom as noRoomOnMac, waitingTasks } from './capacity.ts';
-import { db, now, getApproval, getTask, updateTask, type Approval, type Task } from './db.ts';
+import { db, alsoOf, now, getApproval, getTask, updateTask, type Approval, type Task } from './db.ts';
 import { emit, subscribe } from './events.ts';
 import { endIdleRun, resume, runStates, startQueued, stop } from './agent.ts';
 import { CONTINUE, hitLimit, setAutoRun, usedUp } from './autorun.ts';
 import { codeGuard } from './chat.ts';
 import { projectKnowledge } from './context.ts';
 import { bypassOn, linkedFolder, projectFolders, repoDir, whyNoTasks } from './folders.ts';
-import { GENERAL, REMINDER, getIdea, hasCode, ideaToTask, notePrompt } from './ideas.ts';
+import { GENERAL, REMINDER, alsoProjects, getIdea, hasCode, ideaToTask, notePrompt } from './ideas.ts';
 import { danger, proposeRules } from './memory.ts';
 import { answeredMessage, openNeeds } from './needs.ts';
 import { alongside, fitMessage, sharedFiles, type Other, type Report } from './batchrules.ts';
@@ -93,7 +93,11 @@ function whyNot(i: NonNullable<ReturnType<typeof getIdea>>): string | null {
   if (i.project === GENERAL) return 'It belongs to no project yet: move it to one.';
   if (!hasCode(i.project)) return linkedFolder(i.project) ? whyNoTasks(i.project)
     : `${i.project} has no code folder on this Mac: link one on its page, or move the note to another project.`;
-  try { currentBranch(repoDir(i.project)!); } catch { return `${i.project}'s folder has no branch checked out, or no commit yet: fix that at the Mac first.`; }
+  // Merged across projects, it works in each of them.
+  for (const p of [i.project, ...alsoProjects(i)]) {
+    if (!hasCode(p)) return whyNoTasks(p);
+    try { currentBranch(repoDir(p)!); } catch { return `${p}'s folder has no branch checked out, or no commit yet: fix that at the Mac first.`; }
+  }
   return null;
 }
 
@@ -468,7 +472,8 @@ function checkFits(b: Batch) {
       const names = c.with.map(x => `"${byTask(x.id)?.title ?? x.id}"`), whom = [...names, ...(c.base ? [`what is on ${t.base_branch} now`] : [])].join(' and ');
       const why = `It changes the same lines as ${whom}, in ${c.files.join(', ')}`;
       setNote(n, { fit_why: why });
-      if (n.fit_try >= MAX_FITS) clash({ ...n, fit_why: why }, `fitting it in didn't work ${MAX_FITS} times`);
+      if (alsoOf(t).length) setNote(n, { fit: 'clash', fit_why: `${why}. A build across several projects isn't fitted in by itself: settle it on the Mac.` });
+      else if (n.fit_try >= MAX_FITS) clash({ ...n, fit_why: why }, `fitting it in didn't work ${MAX_FITS} times`);
       else setNote(n, { carry_on: 'fit' });
     } catch (e) { console.error(`[batch] fit ${n.idea_id}: ${(e as Error).message}`); setNote(n, { fit: 'clash', fit_why: `DevOS couldn't check whether it goes together with the others: ${(e as Error).message.slice(0, 200)}` }); }
   }
@@ -682,7 +687,7 @@ function noteView(n: Note, ns: Note[]) {
   const state = stateOf(n), after = ['queued', 'ready', 'unread'].includes(n.state) && !n.task_id ? waitsFor(n, ns) : null;
   const on = t ? (JSON.parse(t.builds_on ?? '[]') as { id: string }[]).map(u => byTask(u.id)?.title).filter(x => !!x) : [];
   return { id: n.idea_id, title: n.title, project: n.project, state, understood: n.understood, warning: n.warning, unread: n.unread, files: JSON.parse(n.files) as string[],
-    after: after && { title: after.n.title, files: after.files }, builds_on: on, fit: n.fit,
+    after: after && { title: after.n.title, files: after.files }, builds_on: on, fit: t && alsoOf(t).length ? null : n.fit,   // its other copies weren't checked
     why: n.why ?? (n.fit === 'clash' && ['needs_you', 'stopped'].includes(state) ? n.fit_why : n.carry_on === 'fit' || (n.fit === 'fixing' && ['running', 'waiting_on'].includes(state)) ? `${n.fit_why}. Its build fits the two together.` : null) ?? (n.carry_on === 'limit' ? 'Cut off by your limit. It goes on when that resets.' : n.carry_on === 'restart' ? 'DevOS restarted. It goes on.' : n.carry_on === 'answered' ? 'You answered. It goes on as soon as there is a place.'
       : t?.status === 'needs_you' ? "It couldn't go on after the Mac was offline." : state === 'failed' ? String(t?.result ?? '').slice(0, 300) : null),
     asks: asksOf(n).map(approvalView),

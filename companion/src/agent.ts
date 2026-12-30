@@ -11,7 +11,7 @@ import { CLAUDE_BIN, PROJECTS_DIR, WORKTREES_DIR, STUCK_MS, agentEnv } from './c
 import { claudeChoice, learnModel, modelLabel, AUTO, type Effort } from './claude.ts';
 import { buildPick, deployPick, quickPick, LIGHT_RULE } from './auto.ts';
 import { replyRule } from './reply.ts';
-import { db, now, getTask, pendingApprovals, updateTask, type Task } from './db.ts';
+import { db, now, getTask, pendingApprovals, updateTask, alsoOf, copiesOf, type Task } from './db.ts';
 import { emit } from './events.ts';
 import { bringIn, changes, currentBranch, snapshot, takeBack, type startPoint } from './review.ts';
 import { canReachApi, looksOffline } from './net.ts';
@@ -21,9 +21,11 @@ import { onRateLimitEvent, addTaskTokens } from './usage.ts';
 import { repoDir, isReal, projectFolders, workingProjects, SECRET, PROTECTED, bypassOn, envOn } from './folders.ts';
 import { sessionActivity, liveSessions } from './live.ts';
 import { queueAsk, dropAsk, describe } from './asks.ts';
-import { OPTIONS_RULE, DEPLOY_RULE, beforeOptions } from './options.ts';
+import { OPTIONS_RULE, DEPLOY_RULE, beforeOptions, findOptions } from './options.ts';
+import { tuneRule } from './tune.ts';
 import { needTools, NEED_TOOLS, NEEDS_RULES, deliverHook, openNeeds, undelivered, undeliveredCount, ownRecord } from './needs.ts';
 import { overview, recordsRule } from './knowledge.ts';
+import { projectKnowledge } from './context.ts';
 import { notify } from './push.ts';
 import { homedir, tmpdir } from 'node:os';
 import { resolve, relative, isAbsolute, dirname } from 'node:path';
@@ -48,12 +50,16 @@ export function listProjects(): string[] {
 }
 
 /** Start a task now, or queue it for the "before you leave" check (its worktree is made when it starts). */
-export function startTask(project: string, prompt: string, queue = false): Task {
-  if (!listProjects().includes(project)) throw new Error(`unknown project: ${project}`);
+export function startTask(project: string, prompt: string, queue = false, also: string[] = []): Task {
+  for (const p of [project, ...also]) if (!listProjects().includes(p)) throw new Error(`unknown project: ${p}`);
   if (!prompt.trim()) throw new Error('empty prompt');
   const tid = id(); const t = now();
+  // Two names for one repository are one copy.
+  const seen = new Set([repoDir(project)]);
+  const more = also.filter(p => { const r = repoDir(p); return !seen.has(r) && !!seen.add(r); });
   db.prepare('insert into tasks (id, project, prompt, status, branch, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?)')
     .run(tid, project, prompt, 'queued', `devos/${tid}`, t, t);
+  if (more.length) updateTask(tid, { also: JSON.stringify(more.map(p => ({ project: p, worktree: null, base_branch: null, base_commit: null }))) });
   if (queue) { const task = getTask(tid)!; emit(tid, 'task', task); return task; }
   return startQueued(tid, []);
 }
@@ -63,14 +69,30 @@ export function startTask(project: string, prompt: string, queue = false): Task 
 export function startQueued(taskId: string, rules: string[], from: ReturnType<typeof startPoint> = null): Task {
   const q = getTask(taskId);
   if (!q || q.status !== 'queued') throw new Error('task is not queued');
-  const worktree = `${WORKTREES_DIR}/${q.project}-${q.id}`;
-  const repo = repoDir(q.project);
-  if (!repo) throw new Error(`${q.project} has no folder tasks can work in`);
-  const { branch, commit } = currentBranch(repo), base = { branch, commit: from?.commit ?? commit };
+  // `from` is for the task's own project; its other copies start from their branch as it is.
+  // Every project's folder and branch looked at before any copy is made; a copy that fails takes the made ones with it.
+  const copies = [q.project, ...alsoOf(q).map(c => c.project)].map(project => {
+    const repo = repoDir(project);
+    if (!repo) throw new Error(`${project} has no folder tasks can work in`);
+    const { branch, commit } = currentBranch(repo);
+    return { project, repo, worktree: `${WORKTREES_DIR}/${project}-${q.id}`, base: { branch, commit: (project === q.project && from?.commit) || commit } };
+  });
   mkdirSync(WORKTREES_DIR, { recursive: true });
-  execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', '-b', q.branch!, worktree, base.commit], { stdio: 'pipe' });
-  syncEnv(q.project, worktree);
-  const task = updateTask(taskId, { status: 'running', worktree, base_branch: base.branch, base_commit: base.commit, builds_on: JSON.stringify(from?.builds_on ?? []), allowed_rules: JSON.stringify(rules) });
+  const made: typeof copies = [];
+  try {
+    for (const c of copies) {
+      execFileSync('git', ['-C', c.repo, 'worktree', 'add', '-q', '-b', q.branch!, c.worktree, c.base.commit], { stdio: 'pipe' });
+      made.push(c);
+      syncEnv(c.project, c.worktree);
+    }
+  } catch (e) {
+    for (const c of made) for (const a of [['worktree', 'remove', '--force', c.worktree], ['branch', '-D', q.branch!]])
+      try { execFileSync('git', ['-C', c.repo, ...a], { stdio: 'pipe' }); } catch {}
+    throw e;
+  }
+  const [own, ...others] = copies.map(c => ({ project: c.project, worktree: c.worktree, base_branch: c.base.branch, base_commit: c.base.commit }));
+  const task = updateTask(taskId, { status: 'running', worktree: own.worktree, base_branch: own.base_branch, base_commit: own.base_commit,
+    builds_on: JSON.stringify(from?.builds_on ?? []), allowed_rules: JSON.stringify(rules), ...(others.length ? { also: JSON.stringify(others) } : {}) });
   emit(taskId, 'task', task);
   if (rules.length) emit(taskId, 'preapproved', { rules, labels: rules.map(label) });
   void run(task, task.prompt);
@@ -169,6 +191,7 @@ export function fitToBase(taskId: string): Task {
   const c = changes(taskId), t = getTask(taskId)!;
   if (!['done', 'failed', 'interrupted'].includes(t.status)) throw new Error(`task is ${t.status}`);
   if (c.merge !== 'conflict') throw new Error(`it has no conflicts with ${c.base}`);
+  if (c.projects) throw new Error("a build across several projects can't be fitted in by itself: settle the conflicts on the Mac");
   if (!t.session_id || !t.worktree || !existsSync(t.worktree)) throw new Error('its conversation or its copy of the project is gone');
   const before = bringIn(t, []);
   try { return resume(taskId, fitMessage([], c.base, before.files.length ? before.files : c.conflicts), false); }
@@ -181,19 +204,26 @@ export function fitToBase(taskId: string): Task {
  *  it changes now goes to review and merge again, as a diff from the new starting point. */
 function reopenCopy(t: Task): Task {
   if (!t.worktree || !t.branch) throw new Error('this task worked in your folder, not its own copy');
-  const repo = repoDir(t.project);
-  if (!repo) throw new Error(`${t.project} has no folder tasks can work in`);
-  if (existsSync(t.worktree)) throw new Error(`${t.worktree} is in the way: move it, then try again`);
-  const git = (...a: string[]) => execFileSync('git', ['-C', repo, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  git('worktree', 'prune');
-  let base = t.base_branch ?? '', commit = '';
-  try { commit = base ? git('rev-parse', '--verify', `refs/heads/${base}`) : ''; } catch {}
-  if (!commit) ({ branch: base, commit } = currentBranch(repo));
-  // -B: the branch was deleted at the merge, or (merged by hand) its commits are all in the base already.
-  git('worktree', 'add', '-q', '-B', t.branch, t.worktree, commit);
-  syncEnv(t.project, t.worktree);
-  const task = updateTask(t.id, { base_branch: base, base_commit: commit, merged_commit: null });
-  emit(t.id, 'reopened', { base, commit: commit.slice(0, 12) });
+  const found = copiesOf(t).map(c => {
+    const repo = repoDir(c.project);
+    if (!repo) throw new Error(`${c.project} has no folder tasks can work in`);
+    if (existsSync(c.worktree!)) throw new Error(`${c.worktree} is in the way: move it, then try again`);
+    return { ...c, repo };
+  });
+  const reopened = found.map(c => {
+    const git = (...a: string[]) => execFileSync('git', ['-C', c.repo, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    git('worktree', 'prune');
+    let base = c.base_branch ?? '', commit = '';
+    try { commit = base ? git('rev-parse', '--verify', `refs/heads/${base}`) : ''; } catch {}
+    if (!commit) ({ branch: base, commit } = currentBranch(c.repo));
+    // -B: the branch was deleted at the merge, or (merged by hand) its commits are all in the base already.
+    git('worktree', 'add', '-q', '-B', t.branch!, c.worktree!, commit);
+    syncEnv(c.project, c.worktree!);
+    return { project: c.project, worktree: c.worktree, base_branch: base, base_commit: commit };
+  });
+  const [own, ...others] = reopened;
+  const task = updateTask(t.id, { base_branch: own.base_branch, base_commit: own.base_commit, merged_commit: null, ...(others.length ? { also: JSON.stringify(others) } : {}) });
+  emit(t.id, 'reopened', { base: own.base_branch, commit: own.base_commit.slice(0, 12) });
   return task;
 }
 
@@ -405,6 +435,18 @@ export const secretGuard = async (input: any) => {
     permissionDecisionReason: 'DevOS guard: this opens a secrets file (.env, keys), so it asks you.' } };
 };
 
+/** What a build that spans several projects is told: where each copy is, and what each project's instructions say. */
+export function severalProjects(task: Task, others: { project: string; worktree: string }[]): string {
+  return [`This task spans ${others.length + 1} projects, each in its own copy on the branch ${task.branch}:
+- ${task.project}: ${task.worktree} (your current folder)
+${others.map(o => `- ${o.project}: ${o.worktree}`).join('\n')}
+Make each project's changes in its own copy above, never in the developer's checkout of it. Where these rules say "this
+folder", they mean all of these copies. Read a project's CLAUDE.md before changing it, and run its own tests. DevOS commits
+each copy, and the developer reviews and merges them together. A value asked for with request_from_developer (kind "env")
+is saved for ${task.project} only: for another project, ask with kind "do".`,
+    ...others.map(o => { const k = projectKnowledge(o.project, 6_000).text; return k ? `What ${o.project}'s own instructions and memory say:\n${k}` : ''; })].filter(Boolean).join('\n\n');
+}
+
 /** Auto's pick for this run. A build that only resumes by itself keeps the model it had. */
 async function autoPick(taskId: string, prompt: string, resumed: boolean, byDeveloper: boolean): Promise<{ model: string; effort: Effort | null; why: string; simple?: boolean; kept?: boolean }> {
   const before = getTask(taskId)!;
@@ -421,19 +463,20 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   const unattended = !!getTask(task.id)!.auto_started_at && !byDeveloper;   // a follow-up from the developer is attended
   const going = batchGoing(task.id), batched = unattended && inBatch(task.id);   // in a batch: nothing it asks may wait (batchrules.ts, ADR 0023)
   const dir = task.worktree ?? task.folder!;   // a task's own copy, or the folder of a session continued from the phone
-  const real = !task.folder && isReal(task.project);
+  const others = alsoOf(task).filter((c): c is typeof c & { worktree: string } => !!c.worktree && existsSync(c.worktree));
+  const real = !task.folder && [task.project, ...others.map(o => o.project)].some(isReal);
   // Auto reads the job while the build's copy is being prepared (3 to 18 s for a project with many dependencies), not after.
   let choice = claudeChoice(), simple = choice.model !== AUTO && !!quickPick(prompt);
   const picking = choice.model === AUTO ? autoPick(task.id, prompt, !!resumeId, byDeveloper) : null;
-  if (task.worktree) {
-    syncEnv(task.project, task.worktree);
-    const repo = repoDir(task.project);
+  for (const { project, worktree } of task.worktree ? [{ project: task.project, worktree: task.worktree }, ...others] : []) {
+    syncEnv(project, worktree);
+    const repo = repoDir(project);
     if (repo) {
-      syncClaudeContext(repo, task.worktree);
+      syncClaudeContext(repo, worktree);
       if (!resumeId) {
-        if (existsSync(`${repo}/node_modules`) && !existsSync(`${task.worktree}/node_modules`))
+        if (existsSync(`${repo}/node_modules`) && !existsSync(`${worktree}/node_modules`))
           emit(task.id, 'note', { text: 'Copying the dependencies from your checkout (a clone: no download, no extra space)…' });
-        const cloned = await cloneDeps(repo, task.worktree);
+        const cloned = await cloneDeps(repo, worktree);
         if (cloned.length) emit(task.id, 'note', { text: `Dependencies from your checkout: ${cloned.join(', ')} (cloned, no reinstall)` });
       }
     }
@@ -447,7 +490,7 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   if (task.worktree && resumeId && !withEnv && hadEnv === 1) prompt = `(Note from DevOS: the project's .env is no longer in your folder: the code can't reach the database now.)\n\n${prompt}`;
   db.prepare('update tasks set env_noted = ? where id = ?').run(withEnv ? 1 : 0, task.id);
   const recorded = overview(task.project, ownRecord(task.id));
-  const append = [batched ? BATCH_RULES : unattended ? UNATTENDED : '', real ? (withEnv ? REAL_WITH_ENV : REAL) : '', task.folder ? FROM_PHONE : '', replyRule(task.project), NEEDS_RULES, OPTIONS_RULE, recordsRule(true),
+  const append = [batched ? BATCH_RULES : unattended ? UNATTENDED : '', real ? (withEnv ? REAL_WITH_ENV : REAL) : '', task.folder ? FROM_PHONE : '', others.length ? severalProjects(task, others) : '', replyRule(task.project), NEEDS_RULES, OPTIONS_RULE, unattended ? '' : tuneRule(null), recordsRule(true),
     recorded ? `What DevOS has recorded in "${task.project}", and where each stands (as this run began):\n${recorded}` : '',
     real || task.folder ? `The developer's projects on this Mac:\n${projectFolders()}` : ''].filter(Boolean).join('\n\n');
   // The same Claude Code as at the Mac (2026-12-18): its system prompt, the developer's settings and CLAUDE.md files
@@ -455,7 +498,7 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   // phone picked others. "Don't ask" is Claude Code's auto mode, as at the Mac: its classifier approves or refuses each
   // action and asks the phone only when it can't decide. DevOS's own hooks still run first and win: pushing, deploying
   // and publishing ask the phone (and are refused in unattended runs). Everything else is as at the Mac, secrets included.
-  const strict = unattended || going; const dontAskOn = bypassOn(task.project);
+  const strict = unattended || going; const dontAskOn = [task.project, ...others.map(o => o.project)].every(bypassOn);
   if (choice.model === AUTO) {
     const p = await picking!;
     choice = { ...choice, model: p.model, effort: p.effort }; simple = !!p.simple;
@@ -468,8 +511,9 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
     settingSources: ['user', 'project', 'local'], permissionMode: dontAskOn ? 'auto' : 'default',
     ...(resumeId ? { resume: resumeId } : {}), ...(fork ? { forkSession: true } : {}),
     // This task's pre-approvals, plus edits inside its own worktree (it's on its own branch; nothing merges unreviewed).
-    allowedTools: [...JSON.parse(getTask(task.id)!.allowed_rules ?? '[]'), `Edit(/${dir}/**)`, ...NEED_TOOLS,
+    allowedTools: [...JSON.parse(getTask(task.id)!.allowed_rules ?? '[]'), `Edit(/${dir}/**)`, ...others.map(o => `Edit(/${o.worktree}/**)`), ...NEED_TOOLS,
       ...(going ? [`Read(/${WORKTREES_DIR}/${task.project}-*/**)`] : [])],   // the batch's other notes in this project, to fit in with (ADR 0025)
+    ...(others.length ? { additionalDirectories: others.map(o => o.worktree) } : {}),
     ...(batched ? { disallowedTools: refusedRules(task.id) } : {}),
     // Asking the developer for what only they can do, while it keeps working (needs.ts); their answers reach it at its
     // next step, or before it stops.
@@ -562,14 +606,24 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   if (waitingFor.length) {
     void notify(`Claude is waiting for you · ${task.project}`, waitingFor.length === 1 ? waitingFor[0].title : `${waitingFor.length} things: ${waitingFor.map(n => n.title).join('; ')}`,
       { task_id: task.id }, `waiting-${task.id}`, true).catch(() => {});
-  } else if (status === 'done' && undeliveredCount(task.id)) {   // answered just as it finished: tell it, and let it finish with that
-    setTimeout(() => { try { resume(task.id, `${undelivered(task.id)}\n\nCarry on with that, then finish.`, batched); } catch {} }, 500);
   }
+  if (status === 'done' && undeliveredCount(task.id)) {   // answered just as it finished: tell it, and let it finish with that
+    setTimeout(() => { try { resume(task.id, `${undelivered(task.id)}\n\nCarry on with that, then finish.`, batched); } catch {} }, 500);
+  } else if (status === 'done' || waitingFor.length) void addButtons(task.id, outcome.result, waitingFor.map(n => n.title)).catch(() => {});
   refreshBusy();
   if (!task.folder && ['done', 'failed', 'interrupted', 'waiting_you'].includes(status)) {   // never commits in the developer's own checkout
     try { if (snapshot(getTask(task.id)!)) emit(task.id, 'snapshot', { branch: task.branch }); }
     catch (e) { emit(task.id, 'error', { message: `couldn't commit the task's changes: ${(e as Error).message.slice(0, 300)}` }); }
   }
+}
+
+/** The build's last words ask a choice and it offered no buttons: DevOS adds them (ADR 0040), unless the build has gone on or
+ *  was merged meanwhile. The phone shows the buttons offered since the build last started (choices.dart, buildOptions). */
+async function addButtons(taskId: string, text: string, apart: string[] = []) {
+  const latest = () => db.prepare("select id, kind from events where task_id = ? and kind in ('options', 'resumed') order by id desc limit 1").get(taskId) as { id: number; kind: string } | undefined;
+  const before = latest(); if (before?.kind === 'options') return;
+  const options = await findOptions(text, apart);
+  if (options.length && latest()?.id === before?.id && ['done', 'waiting_you'].includes(getTask(taskId)?.status ?? '')) emit(taskId, 'options', { options });
 }
 
 /** A failed run is "paused: offline" when it looks like the network, not the task (ADR 0009). */

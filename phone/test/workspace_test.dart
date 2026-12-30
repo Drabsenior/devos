@@ -1,5 +1,8 @@
 // The desktop workspace starts on a note box, with no project opened by itself (asked 2026-12-28).
+import 'dart:convert';
+
 import 'package:devos_phone/compose.dart';
+import 'package:devos_phone/note_screen.dart';
 import 'package:devos_phone/stats_bar.dart';
 import 'package:devos_phone/store.dart';
 import 'package:devos_phone/workspace.dart';
@@ -58,6 +61,39 @@ void main() {
     expect(find.byType(NoteBox), findsOneWidget);
     expect(find.text('remember this'), findsOneWidget);   // what you typed is still there
     expect(tester.takeException(), isNull);
+  });
+
+  // 2026-12-30: DevOS on the Mac was closed before the pick, and the note was nowhere on the right.
+  testWidgets('a note not filed yet is listed too, and opens', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1400, 900);
+    addTearDown(tester.view.reset);
+    final store = _Mac()..synced = true;
+    final now = DateTime.now().toUtc().toIso8601String();
+    Json item(String id, String text, String status, {String? project}) => {
+          'id': id, 'text': text, 'source': 'typed', 'status': status, 'created_at': now, 'updated_at': now,
+          if (project != null) 'suggestion': jsonEncode({'decision': 'idea', 'project': project, 'title': text, 'confidence': 0.9, 'reason': 'r'}),
+        };
+    store.inbox['a'] = item('a', 'closed before the pick', 'new', project: 'other');
+    store.inbox['b'] = item('b', 'just sent', 'routing');
+    store.inbox['c'] = item('c', 'filed already', 'filed', project: 'other');
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Workspace(store: store))));
+    await tester.pumpAndSettle();
+    expect(find.text('closed before the pick'), findsOneWidget);
+    expect(find.textContaining('waiting for your pick'), findsOneWidget);
+    expect(find.text('just sent'), findsOneWidget);
+    expect(find.text('filed already'), findsNothing);   // it's a note now
+    expect(find.text('No open notes.'), findsNothing);
+    await tester.tap(find.text('closed before the pick'));
+    await tester.pumpAndSettle();
+    expect(find.byType(NoteScreen), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    Navigator.of(tester.element(find.byType(NoteScreen))).pop();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('demo'));   // another project: only its own
+    await tester.pumpAndSettle();
+    expect(find.text('closed before the pick'), findsNothing);
   });
 
   testWidgets('the stats stay on top, whatever is open, in a wide and in the smallest window', (tester) async {

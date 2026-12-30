@@ -77,6 +77,21 @@ await refresh(); v = waitingView();
 check('one that clashes says so, with the files', v.steps.find(s => s.task_id === clash)?.merge === 'conflict' && v.steps.find(s => s.task_id === clash)?.conflicts[0] === 'a.txt', v.steps);
 check("keeping a clashing one is refused, with git's reason", (await call(`/api/waiting/task:${clash}/keep`, {})).status === 422);
 
+// While its build is on the clash it was sent ("Have Claude fix it"), it stays on the list, saying so, and isn't counted.
+const was = waitingView().count;
+updateTask(clash, { status: 'running' });
+emit(clash, 'resumed', { message: 'Your branch no longer merges cleanly into main. Merge main into this branch here.', auto: false });
+await refresh(); v = waitingView();
+check('one being fixed stays, marked, and is not counted', v.steps.find(s => s.task_id === clash)?.fixing === true && v.count === was - 1, v);
+emit(clash, 'resumed', { message: 'continue', auto: true });
+await refresh();
+check('still the same job after a pause', waitingView().steps.find(s => s.task_id === clash)?.fixing === true, waitingView().steps);
+emit(clash, 'resumed', { message: 'now add a footer', auto: false });
+await refresh();
+check('working on something else, it leaves the list', !waitingView().steps.some(s => s.task_id === clash), waitingView().steps);
+updateTask(clash, { status: 'done' });
+await refresh();
+
 // 2. Reminders: an hour after it ended, then 4 hours, then daily, all in one notification.
 db.prepare('delete from waiting').run();
 const from = Date.now();

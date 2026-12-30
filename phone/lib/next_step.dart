@@ -47,6 +47,26 @@ Future<void> askClaudeToFix(BuildContext context, Store store, String taskId, Ob
   ));
 }
 
+/// Why a build's merge has to wait, while it does: it's on a clash, on something else, or your word is still on its way
+/// to the Mac. Null: nothing in the way. [fixing]: the Mac says it's on the clash.
+String? claudeBusy(Store store, String taskId, {bool fixing = false}) {
+  if (fixing) return 'Claude is fixing the clash…';
+  if (const ['running', 'waiting_approval', 'queued', 'paused_offline'].contains(store.tasks[taskId]?['status'])) return 'Claude is working on it…';
+  return store.waiting('task:$taskId').any((k) => !k.refused) ? 'Waiting to reach your Mac…' : null;
+}
+
+/// The button's place while [claudeBusy]: greyed, with a spinner.
+class ClaudeBusyButton extends StatelessWidget {
+  const ClaudeBusyButton(this.words, {super.key});
+  final String words;
+
+  @override
+  Widget build(BuildContext context) => FilledButton.icon(
+      onPressed: null,
+      icon: const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+      label: Text(words, textAlign: TextAlign.center));
+}
+
 class NextStepCard extends StatelessWidget {
   const NextStepCard({super.key, required this.store, required this.idea, this.onHome = false});
   final Store store;
@@ -56,7 +76,9 @@ class NextStepCard extends StatelessWidget {
   final bool onHome;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(listenable: store, builder: (context, _) => _card(context));
+
+  Widget _card(BuildContext context) {
     final n = nextStepOf(idea);
     if (n == null) return const SizedBox.shrink();
     final theme = Theme.of(context);
@@ -73,14 +95,19 @@ class NextStepCard extends StatelessWidget {
     Future<void> say(String t, {bool choice = false}) => tellSent(context, store, store.taskSay(taskId, t, choice: choice));
 
     final review = stage == 'review' && merge != 'nothing';
+    final busy = review ? claudeBusy(store, taskId, fixing: n['fixing'] == true) : null;
     final buttons = <Widget>[
-      if (review && merge == 'conflict') BusyButton(
+      if (busy != null) ...[
+        ClaudeBusyButton(busy),
+        TextButton(onPressed: () => go(TaskScreen(store: store, taskId: taskId)), child: const Text('Watch')),
+      ],
+      if (busy == null && review && merge == 'conflict') BusyButton(
           onPressed: () => askClaudeToFix(context, store, taskId, base),
           icon: Icons.build_outlined,
           label: const Text('Have Claude fix the clash'),
           busyLabel: const Text('Sending to Claude…'),
         ),
-      if (review)
+      if (review && busy == null)
         merge == 'conflict'
             ? OutlinedButton(onPressed: () => go(ChangesScreen(store: store, taskId: taskId)), child: const Text('See the changes'))
             : FilledButton.icon(
@@ -115,7 +142,7 @@ class NextStepCard extends StatelessWidget {
               ]),
             ),
           if (onHome) const SizedBox(height: 8),
-          Text(nextStepLine(n), style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
+          Text(n['fixing'] == true ? 'Built. Merge when the clash is fixed' : nextStepLine(n), style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
           if (merge == 'conflict' && (n['conflicts'] as List?)?.isNotEmpty == true)
             Text(_files((n['conflicts'] as List).cast<String>()), style: theme.textTheme.bodySmall),
           if (ask.isNotEmpty) ...[label('Claude asks'), words(ask)],

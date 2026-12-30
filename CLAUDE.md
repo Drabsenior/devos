@@ -8,6 +8,7 @@ The real DevOS code. Plan: `docs/BUILD_PLAN.md`. Decisions: `docs/adr/` (follow 
 
 ## Testing
 - Companion: `cd companion && npx tsc --noEmit`; merge logic `npx tsx scripts/review-test.ts <scratch dir>` (no Claude calls); network drops `npx tsx scripts/outage-test.ts <scratch dir>` (local proxy, a few Haiku turns; never turns Wi-Fi off).
+- Memos that got stuck, and "Thank you." made up for silence: `npx tsx scripts/stuck-memo-test.ts <scratch dir>` (no Claude calls: stand-ins; about 5 s; `REAL=<memo.wav>` runs the real Whisper on it with silence around it).
 - Voice: the Gemini key is in the Keychain (service `dev.devos.gemini`, account `devos`); never print it. Test memo: `say -o memo.wav --data-format=LEI16@16000 "…"`, then `POST /api/inbox/voice?ext=wav` with the file as the body.
 - Misheard names (`src/heard.ts`: names as spoken, corrections learned): `npx tsx scripts/heard-test.ts <scratch dir>` (no model calls); `GET /api/voice-words` lists what it knows, `POST {"forget": "…"}` removes one.
 - Notes: `npx tsx scripts/ideas-test.ts <scratch dir>` (`ROUTER=0` skips its seven Haiku calls).
@@ -19,6 +20,8 @@ The real DevOS code. Plan: `docs/BUILD_PLAN.md`. Decisions: `docs/adr/` (follow 
 - Up next (said or typed on a build's page while it works, done after it, ADR 0033): `npx tsx scripts/up-next-test.ts <scratch dir>` (no Claude calls: a stand-in agent; five parts side by side, about 7 s; `ONLY=order`, `stops`, `needs`, `restart` or `voice` for one; `SPEECH=1` with `DEVOS_WHISPER_MODEL` sends a spoken memo). The phone's side: `phone/test/up_next_test.dart` (`SHOTS=<folder>` saves pictures of the page).
 - Moving a build started in the wrong project (`src/movetask.ts`, `POST /api/tasks/<id>/move`): `npx tsx scripts/move-task-test.ts <scratch dir>` (no Claude calls: a stand-in agent); notes and threads: `scripts/move-test.ts`.
 - The manager (one per project; a tab on the phone, what the Mac app opens on, ADR 0034, 0035): `npx tsx scripts/manager-test.ts <scratch dir>` (no Claude calls: a stand-in agent, `scripts/manager-standin.ts`; `--claude` instead has a few short Haiku turns); `GET /api/manager?project=<name>`; `phone/test/manager_test.dart`; on a phone or an emulator, in a separate "DevOS test" app, `scripts/manager-phone-test.ts` (its header says how to build that app; `SERVE=1` only runs its made-up Mac).
+- What isn't merged, and merging several builds with one card (`src/unmerged.ts`, ADR 0038): `npx tsx scripts/merge-all-test.ts <scratch dir>` (no Claude calls: the manager's stand-in; about 15 s).
+- Pages that stay at their end as they grow (`phone/lib/scroll_down.dart`: give `ScrollDown` what the end is made of in `grows`): `phone/test/follow_end_test.dart`.
 - Terminal: `npx tsx scripts/term-test.ts <scratch dir>` (no Claude calls); the page is re-read per request, so page fixes need only reopening it on the phone.
 - Git status of projects: `npx tsx scripts/git-test.ts <scratch dir>` (a made-up home folder, no Claude calls; `--claude` adds three short Haiku replies); `GET /api/projects/<name>/git`.
 - Usage: `npx tsx scripts/usage-test.ts <scratch dir>` (no Claude calls); `GET /api/usage`, `POST /api/usage/refresh`.

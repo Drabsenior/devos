@@ -473,7 +473,7 @@ const JUST_YES = /^\W*(yes|yeah|yep|yup|ok|okay|sure|go ahead|go for it|do it|pl
 export const isJustYes = (text: string) => JUST_YES.test(text);
 /** A yes to this card: the manager's Build or Merge isn't tapped by "push it", nor a push by "merge it". */
 export const yesTo = (action: string | null, text: string) => action !== 'Build' && action !== 'Merge' ? JUST_YES.test(text)
-  : !/\b(run|push|deploy|publish|ship)\b/i.test(text) && JUST_YES.test(text.replace(new RegExp(`\\b(${action === 'Build' ? 'build|start' : 'merge'})\\b( it\\b| this\\b| that\\b)?`, 'i'), 'run it'));
+  : !/\b(run|push|deploy|publish|ship)\b/i.test(text) && JUST_YES.test(text.replace(new RegExp(`\\b(${action === 'Build' ? 'build|start' : 'merge'})\\b( it\\b| this\\b| that\\b| them( all)?\\b| all( of them)?\\b)?`, 'i'), 'run it'));
 
 /** What an investigation is told beside the developer's tap (ingest.ts): look only, then the finding, the fix, and
  *  their next step as buttons. Nobody is watching while it runs, so nothing waits for a tap and nothing changes. */
@@ -557,7 +557,7 @@ async function answer(c: Chat, reply: Msg, code = false, investigate = false, to
     // Full access: as at the Mac, except that a push, deploy or publish waits for a tap on its card, as in builds, and so
     // does anything Claude Code itself would stop to ask about. The answer goes on from there, in the same session.
     const pushHook = async (input: any) => OUTWARD.has(danger(String(input.tool_input?.command ?? '')) ?? '') ? guardFor(false)(input) : {};
-    const hold = async (tool: string, input: Record<string, unknown>, o: { signal: AbortSignal; suggestions?: unknown; decisionReason?: string }, own: ReturnType<typeof ready> | null = null) => {
+    const hold = async (tool: string, input: Record<string, unknown>, o: { signal: AbortSignal; suggestions?: unknown; decisionReason?: string }, own: Awaited<ReturnType<typeof ready>> | null = null) => {
       if (over) return { behavior: 'deny' as const, message: 'The reply was stopped.', interrupt: true };
       const action = own?.action ?? (tool === 'Bash' ? outwardAction(String(input.command ?? '')) : null);
       const what = own?.what ?? (String(input.description ?? '').trim() || describe(tool, input, root).replace(/^Run: /, '').slice(0, 120));
@@ -582,12 +582,12 @@ async function answer(c: Chat, reply: Msg, code = false, investigate = false, to
         await new Promise(r => setTimeout(r, 700));   // the rest of this message, where the buttons may be, arrives in pieces
         if (words.askedWhileBuilding()) return no('No card shown: in the same message you offered them a choice, so they have not told you to build yet. Write your reply and wait. (If they did tell you to build it, call start_build again by itself.)');
       }
-      try { ready(mgr!, tool, input.tool_input ?? {}); } catch (e) { return no(`No card shown: ${(e as Error).message}`); }
+      try { await ready(mgr!, tool, input.tool_input ?? {}); } catch (e) { return no(`No card shown: ${(e as Error).message}`); }
       return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'ask' as const, permissionDecisionReason: 'DevOS guard: this waits for their tap.' } };
     };
     const tap = async (tool: string, input: Record<string, unknown>, o: any) => {
-      let own: ReturnType<typeof ready>;
-      try { own = ready(mgr!, tool, input); } catch (e) { return { behavior: 'deny' as const, message: `No card shown: ${(e as Error).message}` }; }
+      let own: Awaited<ReturnType<typeof ready>>;
+      try { own = await ready(mgr!, tool, input); } catch (e) { return { behavior: 'deny' as const, message: `No card shown: ${(e as Error).message}` }; }
       const r = await hold(tool, input, o, own);
       if (r.behavior !== 'allow') return r;
       given.give(tool, input, own.seen);

@@ -204,7 +204,16 @@ export const merge = (id: string) => serial(() => {
     const tree = git(repo, ['merge-tree', '--write-tree', base, branch]).split('\n')[0].trim();
     target = git(repo, ['commit-tree', tree, '-p', oldTip, '-p', target, '-m', `Merge DevOS task ${t.id}: ${subject(t)}`], identityEnv(repo)).trim();
   }
-  // Move the base branch: by fast-forward in the checkout that has it, or directly if no checkout has it.
+  move(repo, base, target, oldTip);
+  cleanup(t);
+  emit(t.id, 'merged', { base, commit: target, kind: c.merge, files: c.files.length });
+  const done = updateTask(t.id, { status: 'merged', merged_commit: target });
+  emit(t.id, 'task', done);
+  return done;
+});
+
+/** Move a branch forward: by fast-forward in the checkout that has it, or directly if no checkout has it. */
+function move(repo: string, base: string, target: string, oldTip: string) {
   const holder = git(repo, ['worktree', 'list', '--porcelain']).split('\n\n')
     .find(b => b.split('\n').includes(`branch refs/heads/${base}`))?.match(/^worktree (.*)$/m)?.[1];
   if (holder) {
@@ -212,11 +221,19 @@ export const merge = (id: string) => serial(() => {
     if (!r.ok) throw new Error(`couldn't update ${base} in ${holder}: ${/overwritten|local changes/i.test(r.err)
       ? 'it has uncommitted changes in files this merge touches. Commit or stash them on the Mac, then merge again.' : r.err.slice(0, 300)}`);
   } else git(repo, ['update-ref', `refs/heads/${base}`, target, oldTip]);
-  cleanup(t);
-  emit(t.id, 'merged', { base, commit: target, kind: c.merge, files: c.files.length });
-  const done = updateTask(t.id, { status: 'merged', merged_commit: target });
-  emit(t.id, 'task', done);
-  return done;
+}
+
+/** Merge one of the developer's own branches, at the commit they saw, into the main branch. The branch stays. */
+export const mergeBranch = (repo: string, branch: string, into: string, seen: string) => serial(() => {
+  if (git(repo, ['rev-parse', `refs/heads/${branch}`]).trim() !== seen) throw new Error(`${branch} changed after the card was shown, so nothing was merged: call merge_build again`);
+  const oldTip = git(repo, ['rev-parse', `refs/heads/${into}`]).trim();
+  let target = seen;
+  if (!run(repo, ['merge-base', '--is-ancestor', oldTip, seen]).ok) {
+    const r = run(repo, ['merge-tree', '--write-tree', oldTip, seen]); if (!r.ok) throw new Error(`${branch} clashes with ${into} now`);
+    target = git(repo, ['commit-tree', r.out.split('\n')[0].trim(), '-p', oldTip, '-p', seen, '-m', `Merge branch '${branch}' into ${into}`], identityEnv(repo)).trim();
+  }
+  move(repo, into, target, oldTip);
+  return target;
 });
 
 export const discard = (id: string) => serial(() => {

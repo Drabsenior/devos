@@ -231,10 +231,11 @@ function place(s: Suggestion): Suggestion {
   return { ...s, task_id: '' };
 }
 
+const ROUTE_MS = Number(process.env.DEVOS_ROUTE_MS ?? 3 * 60_000);
 /** The latest sorting of each thought: words corrected meanwhile start a new one. */
 const sorting = new Map<string, symbol>();
 export async function route(id: string) {
-  let item = get(id); if (!item) return;
+  let item = get(id); if (!item || item.status === 'dismissed') return;
   // "Ask Claude": start answering at once, in parallel with filing; the conversation joins the note when it's filed.
   if (item.ask && !item.chat_id && item.text.trim()) {
     const { say } = await import('./chat.ts');
@@ -242,13 +243,14 @@ export async function route(id: string) {
     item = get(id)!;
   }
   const run = Symbol(); sorting.set(id, run);
+  const stop = new AbortController(), late = setTimeout(() => stop.abort(), ROUTE_MS);   // no answer at all: say so, don't spin
   update(id, { status: 'routing', error: null });
   const clean = item.source === 'voice' && !!item.transcript && item.text === item.transcript;
   const typed = item.source === 'typed' && !item.transcript;   // typed and not yet fixed: fix the typos, keep the original
   try {
     let res: any = null;
     for await (const m of query({ prompt: context(item.text, clean), options: { cwd: PROJECTS_DIR, pathToClaudeCodeExecutable: CLAUDE_BIN, model: 'haiku',
-      systemPrompt: SYSTEM, tools: [], settingSources: [], persistSession: false, maxTurns: 2, env: agentEnv(),
+      abortController: stop, systemPrompt: SYSTEM, tools: [], settingSources: [], persistSession: false, maxTurns: 2, env: agentEnv(),
       outputFormat: { type: 'json_schema', schema } } as any })) if (m.type === 'result') res = m;
     const out = res?.structured_output as Suggestion | undefined;
     if (!out) throw new Error(res?.is_error ? String(res.result ?? 'router error').slice(0, 200) : 'the router gave no answer');
@@ -258,6 +260,7 @@ export async function route(id: string) {
     // As it is now: while this was being sorted its words may have been corrected, or the box it came from closed (2026-12-29).
     if (sorting.get(id) !== run) return;   // corrected and being sorted again: that one counts
     const cur = get(id)!;
+    if (cur.status === 'dismissed') return;   // thrown away meanwhile: it doesn't come back
     const corrected = cur.text !== item.text;
     const text = corrected ? cur.text : clean && clean_text?.trim() ? clean_text.trim() : fixed ?? item.text;
     let s = check(suggestion as Suggestion);
@@ -268,9 +271,10 @@ export async function route(id: string) {
     // both later). A repeat of an open note is filed on its own and linked, so the developer can merge it or keep both.
     if (s.decision === 'idea' && !cur.hold) await fileNote(id);   // held (the + sheet, the Mac's note box): the developer picks from the buttons instead
   } catch (e) {
-    if (sorting.get(id) !== run) return;
-    update(id, { status: 'new', error: `Couldn't sort this automatically: ${(e as Error).message}`.slice(0, 300) });
+    if (sorting.get(id) !== run || get(id)?.status === 'dismissed') return;
+    update(id, { status: 'new', error: `Couldn't sort this automatically: ${stop.signal.aborted ? 'Claude took too long' : (e as Error).message}`.slice(0, 300) });
   } finally {
+    clearTimeout(late);
     if (sorting.get(id) === run) sorting.delete(id);
   }
 }
@@ -340,6 +344,8 @@ function promptOf(item: InboxItem): string {
 /** `after`: added to what a build is told, when an earlier pick of this thought was stopped. */
 export function act(id: string, c: Choice, after = ''): InboxItem {
   const item = get(id); if (!item) throw new Error('no such thought');
+  // Cancel while it's recorded or worked on (until 2026-12-30 it was refused here, and the memo came back as a note).
+  if (c.action === 'dismiss' && ['recording', 'transcribing', 'routing'].includes(item.status)) return update(id, { status: 'dismissed', chosen: JSON.stringify(c) });
   if (!['new', 'note'].includes(item.status)) throw new Error(`this thought is already ${item.status}`);
   if (!item.text.trim() && c.action !== 'dismiss') throw new Error('there is no text yet: transcribe it first');
   const s: (Suggestion & { kind?: string }) | null = item.suggestion ? JSON.parse(item.suggestion) : null;

@@ -42,6 +42,12 @@ export function geminiKey(): string | null {
  * on the Galaxy A16 peaked at -59 dBFS; speech is around -27 dBFS. Without this check Gemini "heard" a project name
  * from the vocabulary hint in 11 s of silence. */
 export function speechSeconds(wav: Buffer): number | null {
+  const s = levels(wav);
+  return s && s.db.filter(d => d > -45).length * 0.02;
+}
+
+/** How loud each 20 ms of a 16-bit PCM WAV is, in dBFS, and where its samples are; null for other formats. */
+function levels(wav: Buffer): { db: number[]; body: number; end: number; frame: number } | null {
   if (wav.toString('ascii', 0, 4) !== 'RIFF' || wav.toString('ascii', 8, 12) !== 'WAVE') return null;
   let off = 12, rate = 16000, bits = 16, chans = 1;
   while (off + 8 <= wav.length) {
@@ -49,16 +55,39 @@ export function speechSeconds(wav: Buffer): number | null {
     if (id === 'fmt ') { chans = wav.readUInt16LE(body + 2); rate = wav.readUInt32LE(body + 4); bits = wav.readUInt16LE(body + 14); }
     if (id === 'data') {
       if (bits !== 16) return null;
-      const end = Math.min(wav.length, body + size), frame = Math.max(1, Math.floor(rate / 50)) * chans * 2; let loud = 0;
+      const end = Math.min(wav.length, body + size), frame = Math.max(1, Math.floor(rate / 50)) * chans * 2, db: number[] = [];
       for (let i = body; i + frame <= end; i += frame) {
         let sum = 0; for (let j = i; j < i + frame; j += 2) { const v = wav.readInt16LE(j); sum += v * v; }
-        if (20 * Math.log10(Math.sqrt(sum / (frame / 2)) / 32768 || 1e-9) > -45) loud++;
+        db.push(20 * Math.log10(Math.sqrt(sum / (frame / 2)) / 32768 || 1e-9));
       }
-      return loud * 0.02;
+      return { db, body, end, frame };
     }
     off = body + size + (size % 2);
   }
   return null;
+}
+
+/** The recording without the silence before the first and after the last sound of 0.1 s or more (half a second of it is
+ *  left): Whisper fills silence with a "Thank you." nobody said (2026-12-30: 9 s of room silence after a real memo did it).
+ *  Quieter than -50 dBFS is silence here, a little below speechSeconds, so a soft first or last word stays. */
+export function withoutSilentEnds(wav: Buffer): Buffer {
+  const s = levels(wav); if (!s) return wav;
+  const sound = (i: number) => i >= 0 && i + 5 <= s.db.length && s.db.slice(i, i + 5).every(d => d > -50);
+  let first = 0; while (first < s.db.length && !sound(first)) first++;
+  if (first === s.db.length) return wav;
+  let last = s.db.length - 5; while (!sound(last)) last--;
+  const from = Math.max(0, first - 25), to = Math.min(s.db.length, last + 5 + 25);
+  if (from === 0 && to === s.db.length) return wav;
+  const pcm = wav.subarray(s.body + from * s.frame, to === s.db.length ? s.end : s.body + to * s.frame);
+  const head = Buffer.from(wav.subarray(0, s.body));
+  head.writeUInt32LE(head.length - 8 + pcm.length, 4); head.writeUInt32LE(pcm.length, s.body - 4);
+  return Buffer.concat([head, pcm]);
+}
+
+/** Only what Whisper writes for silence and noise ("Thank you. Thank you.", "Thanks for watching!"), and nothing else. */
+export function onlyStock(text: string): boolean {
+  const lines = text.toLowerCase().split(/[.!?,\u2026]+/).map(l => l.trim()).filter(Boolean);
+  return lines.length > 0 && lines.every(l => /^(thank you|thanks|thank you (very|so) much|(thank you|thanks) for (watching|listening)|please subscribe|bye|bye bye|you)$/.test(l));
 }
 
 const MIME: Record<string, string> = { wav: 'audio/wav', m4a: 'audio/m4a', aac: 'audio/aac', ogg: 'audio/ogg', mp3: 'audio/mp3' };   // what afconvert takes
@@ -99,7 +128,8 @@ export function addVoiceMemo(audio: Buffer, ext: string, ask = false, clientId: 
   if (audio.length > MAX_AUDIO) throw new Error('the recording is too long (about 20 minutes at most)');
   const id = randomBytes(4).toString('hex'); const at = now(); const file = `${id}.${ext}`;
   keepAudio(file, audio);
-  const words = text?.trim().slice(0, NOTE_MAX) || null;
+  let words = text?.trim().slice(0, NOTE_MAX) || null;
+  if (words && !edited && onlyStock(words)) words = null;   // the phone's model makes the same things up
   const keep = !!words && edited;
   db.prepare('insert into inbox (id, text, source, status, audio, ask, client_id, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(id, words ?? '', 'voice', keep ? 'routing' : 'transcribing', file, ask ? 1 : 0, clientId, at, at);
   if (hold) db.prepare('update inbox set hold = 1 where id = ?').run(id);
@@ -158,8 +188,8 @@ async function whisper(wav: Buffer, hint: string, fresh = false): Promise<string
     try {
       const { stdout } = await execFileP(WHISPER_BIN!, ['-m', WHISPER_MODEL, '-f', tmp, '-l', 'auto', '-nt', '-np', '-t', '4',
         ...(fresh ? ['-mc', '0'] : ['--prompt', hint.slice(-800)])], { timeout: 120_000, maxBuffer: 4 << 20 });
-      // Whisper marks silence and noise in brackets ("[BLANK_AUDIO]", "(music)"); those aren't words.
-      const text = stdout.replace(/\[[^\]]*\]|\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+      // Whisper marks silence and noise ("[BLANK_AUDIO]", "(music)", "*knocking*"); those aren't words.
+      const text = stdout.replace(/\[[^\]]*\]|\([^)]*\)|\*[^*]*\*/g, ' ').replace(/\s+/g, ' ').trim();
       return /[\p{L}\p{N}]/u.test(text) ? text : '';   // "... ..." for noise is no words
     } finally { try { unlinkSync(tmp); } catch {} }
   });
@@ -167,8 +197,9 @@ async function whisper(wav: Buffer, hint: string, fresh = false): Promise<string
   return run;
 }
 
-/** Speech to text with Whisper on the Mac: the words, or why there are none. Shared by voice memos and the chat mic. */
-export async function speechToText(audio: Buffer, ext: string, force = false, part?: { before: string }): Promise<{ text: string; usd: number; engine?: string } | { error: string; silent?: boolean }> {
+/** Speech to text with Whisper on the Mac: the words, or why there are none. Shared by voice memos and the chat mic.
+ *  `memo`: a note of its own, so a lone "Thank you." is never what they meant to write down. */
+export async function speechToText(audio: Buffer, ext: string, force = false, part?: { before: string }, memo = false): Promise<{ text: string; usd: number; engine?: string } | { error: string; silent?: boolean }> {
   if (!MIME[ext]) return { error: `unsupported audio type: ${ext}` };
   if (ext !== 'wav') { audio = toWav(audio, ext); ext = 'wav'; }
   const speech = force ? null : speechSeconds(audio);
@@ -190,6 +221,7 @@ export async function speechToText(audio: Buffer, ext: string, force = false, pa
   const hint = `A software developer's voice memo about their projects. Words they use: ${words}. API, endpoint, repo, commit, `
     + `merge, backend, frontend, deploy, feature. Their projects: ${projects}.${part?.before ? ` ${part.before.slice(-300)}` : ''}`;
   const t = Date.now();
+  audio = withoutSilentEnds(audio);
   let raw: string, noise = false;
   try {
     raw = await whisper(audio, hint);
@@ -200,6 +232,8 @@ export async function speechToText(audio: Buffer, ext: string, force = false, pa
       noise = !force && looped(again);
       raw = noise ? '' : unloop(again || (force && !part ? raw : ''));
     }
+    // Made up for noise. Into a chat it can be a real answer, but not one that takes over 6 s to say. "Try again" keeps it.
+    if (onlyStock(raw) && (part || (!force && (memo || audio.length > 6 * 32000)))) raw = '';
   }
   catch (e) { throw new Error(`Whisper failed: ${(e as Error).message.slice(0, 200)}`); }
   const text = applyFixes(raw);   // what they corrected before, in every mic
@@ -212,8 +246,9 @@ export async function speechToText(audio: Buffer, ext: string, force = false, pa
 }
 
 export async function transcribe(id: string, force = false) {
-  const item = db.prepare('select * from inbox where id = ?').get(id) as { audio: string | null; phone_text: string | null } | undefined;
-  if (!item?.audio) return;
+  const item = db.prepare('select * from inbox where id = ?').get(id) as { status: string; audio: string | null; phone_text: string | null } | undefined;
+  if (!item?.audio || item.status === 'dismissed') return;
+  const gone = () => (db.prepare('select status from inbox where id = ?').get(id) as { status: string } | undefined)?.status === 'dismissed';
   set(id, { status: 'transcribing', error: null });
   // An offline memo's rough words from the phone stand in when the Mac can't make better ones.
   const fallback = async (why: string) => {
@@ -225,11 +260,13 @@ export async function transcribe(id: string, force = false) {
     return true;
   };
   try {
-    const r = await speechToText(readFileSync(`${AUDIO_DIR}${item.audio}`), item.audio.split('.').pop()!, force);
+    const r = await speechToText(readFileSync(`${AUDIO_DIR}${item.audio}`), item.audio.split('.').pop()!, force, undefined, true);
+    if (gone()) return;   // thrown away while it was being turned into words
     if ('error' in r) { if (await fallback(r.error)) return; return set(id, { status: 'new', error: r.silent ? `${r.error} Try again sends it anyway.` : r.error }); }
     set(id, { text: r.text, transcript: r.text, status: 'routing' });
     await route(id);
   } catch (e) {
+    if (gone()) return;
     const msg = `Couldn't transcribe: ${(e as Error).message}`.slice(0, 300);
     if (await fallback(msg).catch(() => false)) return;
     set(id, { status: 'new', error: msg });

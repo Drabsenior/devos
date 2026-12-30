@@ -19,6 +19,7 @@ import 'needs_card.dart';
 import 'next_step.dart' show nextStepLine, nextStepOf;
 import 'choices.dart' show askerTitle;
 import 'look.dart';
+import 'note_screen.dart' show NoteScreen;
 import 'notices.dart' show openAsker;
 import 'prompts_screen.dart' show ago;
 import 'screens.dart' as screens show statusLabel;
@@ -436,6 +437,9 @@ class WorkspaceState extends State<Workspace> {
         final due = (b['due'] == true ? 1 : 0) - (a['due'] == true ? 1 : 0);
         return due != 0 ? due : '${b['created_at']}'.compareTo('${a['created_at']}');
       });
+    // Written, but not a note yet: being sorted, or waiting for your pick (2026-12-30: DevOS closed before the pick, and the
+    // note was nowhere here).
+    final unfiled = store.inboxItems.where((i) => _unfiled.containsKey(i['status']) && (np == null || _guess(i) == np)).toList();
     final doneNotes = store.ideas.values.where((i) => (np == null || i['project'] == np) && inDone(i)).length;
     final due = p == null ? const <Json>[] : ((store.due?['items'] as List?) ?? const []).cast<Json>().where((i) => i['project'] == p).toList();
     final running = store.tasks.values.where((t) => runningStatuses.contains(t['status'])).toList();
@@ -477,10 +481,21 @@ class WorkspaceState extends State<Workspace> {
       ),
       _Fold(
         title: 'Notes',
-        count: notes.length,
+        count: notes.length + unfiled.length,
         children: [
           Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: WaitingLines(store: store, to: 'notes')),
-          if (notes.isEmpty) const _Quiet('No open notes.'),
+          for (final i in unfiled)
+            _Line(
+              i['source'] == 'voice' ? Icons.mic_none : Icons.edit_note,
+              '${i['text'] ?? ''}'.trim().isEmpty ? 'Voice memo' : (i['text'] as String).trim(),
+              [
+                if (_guess(i) case final p? when np == null) projectLabel(p),
+                if (i['status'] == 'new' && i['error'] != null) 'needs a look' else _unfiled[i['status']]!,
+                addedLabel(i['created_at'] as String?),
+              ].where((x) => x.isNotEmpty).join(' · '),
+              () => _push(NoteScreen(store: store, inboxId: i['id'] as String)),
+            ),
+          if (notes.isEmpty && unfiled.isEmpty) const _Quiet('No open notes.'),
           for (final i in notes)
             _Line(
               i['due'] == true ? Icons.notifications_active_outlined : priorityIcons[i['priority']] ?? Icons.notes,
@@ -543,6 +558,11 @@ class WorkspaceState extends State<Workspace> {
       ),
     ]);
   }
+
+  /// Where what you wrote is, before it's a note.
+  static const _unfiled = {'recording': 'recording…', 'transcribing': 'turning speech into text…', 'routing': 'being sorted…', 'new': 'waiting for your pick', 'note': 'waiting for your pick'};
+  /// The project DevOS thinks it's about; null while it doesn't know.
+  static String? _guess(Json item) => item['suggestion'] is String ? Store.decode(item['suggestion'] as String)['project'] as String? : null;
 
   static String _dueWord(int days) => days < 0
       ? '${-days} day${days == -1 ? '' : 's'} late'

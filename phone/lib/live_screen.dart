@@ -69,13 +69,11 @@ class _LiveSessionScreenState extends State<LiveSessionScreen> {
   String? _error;
   Timer? _timer;
   final _scroll = ScrollController();
-  bool _follow = true;   // keep the newest step in view, until you scroll up
   bool _inFront = true;
 
   @override
   void initState() {
     super.initState();
-    _scroll.addListener(() => _follow = _scroll.position.pixels >= _scroll.position.maxScrollExtent - 80);
     _load();
     _timer = Timer.periodic(const Duration(seconds: 3), (_) => _inFront ? _load() : null);
   }
@@ -100,13 +98,7 @@ class _LiveSessionScreenState extends State<LiveSessionScreen> {
     try {
       final s = await widget.store.sessionActivity(widget.id);
       if (!mounted) return;
-      final grew = (s['steps'] as List).length != ((_s?['steps'] as List?)?.length ?? -1) || s['last_at'] != _s?['last_at'];
       setState(() { _s = s; _error = null; });
-      if (grew && _follow) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (_scroll.hasClients) _scroll.jumpTo(_scroll.position.maxScrollExtent);
-        });
-      }
     } catch (e) {
       if (mounted) setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
     }
@@ -211,6 +203,7 @@ class _LiveSessionScreenState extends State<LiveSessionScreen> {
         if (s != null)
           ScrollDownExpanded(
             controller: _scroll,
+            grows: (steps.length, s['last_at']),   // the newest step stays in view, until you scroll up
             child: ListView.builder(
               controller: _scroll,
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),

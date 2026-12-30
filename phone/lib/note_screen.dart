@@ -51,7 +51,6 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
   bool get _code => _idea != null && (_codeChoice ?? (_idea?['can_read'] == true || _idea?['has_code'] == true));
   String? _loadedChat;
   final _scroll = ScrollController();
-  int _lastCount = 0, _lastLen = 0, _lastSteps = 0;
 
   @override
   Store get store => widget.store;
@@ -90,21 +89,6 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
     if ((store.chatMessages[id] ?? const []).isNotEmpty) return;
     store.openChat(id).catchError((Object e) {
       if (mounted) showError(context, e);
-    });
-  }
-
-  /// Keep the newest words in view while Claude writes.
-  void _follow(List<Json> msgs, [int steps = 0]) {
-    final len = msgs.isEmpty ? 0 : (msgs.last['text'] as String).length;
-    if (msgs.length == _lastCount && len == _lastLen && steps == _lastSteps) return;
-    final grew = msgs.length > _lastCount || steps > _lastSteps;
-    _lastCount = msgs.length;
-    _lastLen = len;
-    _lastSteps = steps;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_scroll.hasClients) return;
-      final p = _scroll.position;
-      if (grew || p.maxScrollExtent - p.pixels < 200) followToEnd(context, _scroll);
     });
   }
 
@@ -268,7 +252,9 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
       _loadChat(chatId);
       final msgs = chatId == null ? const <Json>[] : (store.chatMessages[chatId] ?? const <Json>[]);
       final buildId = idea?['task_id'] as String?;
-      _follow(msgs, store.pendingChat(chatId).length + (buildId == null ? 0 : (store.log[buildId]?.length ?? 0) + store.pending(buildId).length + (store.tasks[buildId]?['status'] == 'running' ? 0 : 1)));
+      // Cards and the build's steps are part of the conversation: the newest of it all stays in view.
+      final log = store.log[buildId] ?? const <Json>[];
+      final more = store.pendingChat(chatId).length + (buildId == null ? 0 : store.pending(buildId).length + (store.tasks[buildId]?['status'] == 'running' ? 0 : 1));
       if (idea == null && item == null) {
         return Scaffold(appBar: AppBar(actions: const [HomeButton()]), body: const Center(child: Text('This note is gone (merged or removed).')));
       }
@@ -328,6 +314,8 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
             if (pickedThought(store, ideaId: _ideaId) case final i?) PickedLine(store: store, item: i),
           ScrollDownExpanded(
             controller: _scroll,
+            grows: msgs.isEmpty && log.isEmpty && more == 0 ? null : (grownTo(msgs), grownTo(log), more),   // nobody talked about it yet: its top
+            mine: lastSaid(msgs),
             child: ListView(
               controller: _scroll,
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),

@@ -7,7 +7,7 @@ import 'busy.dart';
 import 'ideas_screen.dart' show inDone, notMerged, projectLabel;
 import 'look.dart';
 import 'mac_attention.dart';
-import 'next_step.dart' show askClaudeToFix;
+import 'next_step.dart' show ClaudeBusyButton, askClaudeToFix, claudeBusy;
 import 'note_screen.dart' show showNote;
 import 'prompts_screen.dart' show ago;
 import 'screens.dart' show ChangesScreen, ConnectionChip, HomeButton, TaskScreen;
@@ -311,6 +311,8 @@ class BuildStepCard extends StatelessWidget {
     final id = step['task_id'] as String, clash = step['merge'] == 'conflict', devos = step['devos'] == true;
     void go(Widget w) => Navigator.push(context, MaterialPageRoute(builder: (_) => w));
     final files = List<String>.from((step['conflicts'] as List?) ?? const []);
+    // Until the run has ended: nothing here to merge, send again or put off.
+    final busy = claudeBusy(store, id, fixing: step['fixing'] == true);
     return Card(
       margin: spaced(context, const EdgeInsets.only(bottom: 8)),
       child: InkWell(
@@ -321,14 +323,18 @@ class BuildStepCard extends StatelessWidget {
             Text('${step['title']}', maxLines: 2, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodyLarge),
             Text('${projectLabel(step['project'])} · finished ${ago(step['at'] as String?)}', style: theme.textTheme.bodySmall),
             const SizedBox(height: 6),
-            Text(clash
+            Text(step['fixing'] == true
+                ? 'You can merge it when Claude has finished.'
+                : clash
                 ? 'It clashes with newer work in ${step['base']}${files.isEmpty ? '' : ': ${files.take(3).map((f) => f.split('/').last).join(', ')}${files.length > 3 ? ' and ${files.length - 3} more' : ''}'}'
                 : devos
                     ? 'Built, but not in DevOS yet.'
                     : 'Built, but not in ${step['base']} yet.'),
             const SizedBox(height: 4),
             Wrap(spacing: 8, runSpacing: 2, children: [
-              if (clash)
+              if (busy != null)
+                ClaudeBusyButton(busy)
+              else if (clash)
                 BusyButton(
                   onPressed: () => askClaudeToFix(context, store, id, step['base']),
                   icon: Icons.build_outlined,
@@ -343,7 +349,7 @@ class BuildStepCard extends StatelessWidget {
                   errorPrefix: "Couldn't keep it",
                 ),
               TextButton(onPressed: () => go(ChangesScreen(store: store, taskId: id)), child: const Text('See the changes')),
-              if (step['later'] != true) BusyButton.text(onPressed: () => store.waitLater(step['key'] as String), label: const Text('Tomorrow')),
+              if (step['later'] != true && busy == null) BusyButton.text(onPressed: () => store.waitLater(step['key'] as String), label: const Text('Tomorrow')),
             ]),
           ]),
         ),

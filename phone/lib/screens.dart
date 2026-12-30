@@ -30,7 +30,7 @@ import 'store.dart';
 import 'up_next.dart';
 import 'windows.dart' show OwnWindowButton;
 import 'needs_card.dart';
-import 'next_step.dart' show askClaudeToFix;
+import 'next_step.dart' show ClaudeBusyButton, askClaudeToFix, claudeBusy;
 import 'choices.dart';
 import 'look.dart';
 
@@ -568,7 +568,6 @@ class TaskScreen extends StatefulWidget {
 
 class _TaskScreenState extends State<TaskScreen> with ShowsTask {
   final _scroll = ScrollController(), _asksScroll = ScrollController();
-  int _shown = -1;
   bool _wholePrompt = false;
   bool _inAsks = false;   // the cursor is in one of the cards Claude is waiting on
 
@@ -596,18 +595,6 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
     final nav = Navigator.of(context);
     final id = await moveTask(context, store, t);
     if (id != null && id != taskId && mounted) nav.pushReplacement(MaterialPageRoute(builder: (_) => TaskScreen(store: store, taskId: id)));
-  }
-
-  /// New lines arrive at the bottom: follow them, unless the user has scrolled up to read.
-  void _follow(int count) {
-    if (count == _shown) return;
-    final first = _shown < 0;
-    _shown = count;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_scroll.hasClients) return;
-      final p = _scroll.position;
-      if (first || p.maxScrollExtent - p.pixels < 400) followToEnd(context, _scroll, duration: const Duration(milliseconds: 250));
-    });
   }
 
   @override
@@ -705,10 +692,12 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
                 builder: (context, room) => Column(children: [
                   ScrollDownExpanded(
                     controller: _scroll,
+                    // New lines arrive at the bottom: it stays there, unless you scrolled up to read.
+                    grows: grownTo(entries, t?['status']),
+                    mine: entries.where((e) => e['kind'] == 'resumed' && (e['data'] as Json)['auto'] != true).lastOrNull?['id'],
                     child: Builder(builder: (context) {
                       final working = t?['status'] != 'running' ? null : store.background[taskId]?.isNotEmpty == true ? BackgroundNote(store: store, taskId: taskId) : workingLine(entries);
                       final count = entries.length + (working == null ? 0 : 1);
-                      _follow(count);
                       return ListView.builder(
                         controller: _scroll,
                         padding: const EdgeInsets.all(12),
@@ -1207,11 +1196,28 @@ class _ChangesScreenState extends State<ChangesScreen> {
   Json? _c;
   String? _error;
   bool _busy = false;
+  bool _working = false;   // Claude is on this build: nothing to merge or discard until it ends
 
   @override
   void initState() {
     super.initState();
+    _working = claudeBusy(widget.store, widget.taskId) != null;
+    widget.store.addListener(_follow);
     _load();
+  }
+
+  @override
+  void dispose() {
+    widget.store.removeListener(_follow);
+    super.dispose();
+  }
+
+  /// It started or finished: what's shown is looked at again once it's done.
+  void _follow() {
+    final now = claudeBusy(widget.store, widget.taskId) != null;
+    if (now == _working || !mounted) return;
+    setState(() => _working = now);
+    if (!now) _load();
   }
 
   Future<void> _load() async {
@@ -1246,12 +1252,12 @@ class _ChangesScreenState extends State<ChangesScreen> {
                       padding: const EdgeInsets.all(12),
                       child: Row(children: [
                         Expanded(
-                          child: BusyButton.outlined(onPressed: _busy ? null : () => _confirm('discard', c), label: const Text('Discard')),
+                          child: BusyButton.outlined(onPressed: _busy || _working ? null : () => _confirm('discard', c), label: const Text('Discard')),
                         ),
                         const SizedBox(width: 12),
                         // Conflicts: Claude merges the newer work into the build's own branch, then it can be merged here.
                         Expanded(
-                          child: c['merge'] == 'conflict' ? BusyButton(onPressed: _busy ? null : () => _fix(c), label: const Text('Have Claude fix it', textAlign: TextAlign.center), busyLabel: const Text('Sending to Claude…', textAlign: TextAlign.center)) : BusyButton(
+                          child: _working ? ClaudeBusyButton(claudeBusy(widget.store, widget.taskId) ?? 'Claude is working on it…') : c['merge'] == 'conflict' ? BusyButton(onPressed: _busy ? null : () => _fix(c), label: const Text('Have Claude fix it', textAlign: TextAlign.center), busyLabel: const Text('Sending to Claude…', textAlign: TextAlign.center)) : BusyButton(
                             onPressed: _busy || !const {'fast-forward', 'clean'}.contains(c['merge']) ? null : () => _confirm('merge', c),
                             label: Text(_busy ? 'Working…' : 'Merge'),
                           ),

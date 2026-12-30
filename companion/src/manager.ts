@@ -14,7 +14,8 @@ import { BUILD_TOOL, type Option } from './options.ts';
 import { GENERAL, allProjects, createIdea, getIdea, hasCode, placeIdea, projectName, updateIdea } from './ideas.ts';
 import { getActivity, markDone } from './ingest.ts';
 import { buildStands, records, sameProject, shortly, type Rec } from './knowledge.ts';
-import { changes, merge } from './review.ts';
+import { changes, merge, mergeBranch, snapshot } from './review.ts';
+import { branchMerge, count, notMerged, plan, unmergedBuilds, type Item } from './unmerged.ts';
 import { linkedFolder, repoDir } from './folders.ts';
 import { obstacle, whereIs } from './git.ts';
 import type { Built } from './takeback.ts';
@@ -24,7 +25,7 @@ db.exec('create table if not exists manager_builds (task_id text primary key, ch
 
 export const MERGE_TOOL = 'mcp__devos__merge_build';
 /** What only runs after a tap, and what runs straight away (it writes things down, all easily changed back). */
-export const TAP_TOOLS = [BUILD_TOOL, MERGE_TOOL], MANAGER_TOOLS = ['mcp__devos__add_note', 'mcp__devos__mark_record', 'mcp__devos__look_back'];
+export const TAP_TOOLS = [BUILD_TOOL, MERGE_TOOL], MANAGER_TOOLS = ['mcp__devos__not_merged', 'mcp__devos__add_note', 'mcp__devos__mark_record', 'mcp__devos__look_back'];
 
 // ---- Its chat ----
 
@@ -105,7 +106,11 @@ export function managerRules(project: string): string {
   const where = whereIs(project), why = where ? obstacle(where)?.why : null;
   return `- You are the manager of ${project === GENERAL ? "what belongs to none of the developer's projects" : `"${project}"`}: one senior developer who keeps track of all the work in it, so they don't have to open
   separate sessions, tasks and notes. This is one ongoing conversation, and everything about the project can come up in it.
-- What is built, not built, unfinished or merged: answer from the list below, which is up to date with every message. Give
+- What isn't merged, or isn't in the main branch: call not_merged and answer from it, not from the list or your own git
+  commands. Say how many first, then three groups by name: finished builds on their own branches (which can merge now, which
+  clash), builds already in the branch they work on but not in the main branch, and what else is left (other branches,
+  uncommitted work). End with the answers as buttons, such as "Merge all that can".
+- What is built, not built or unfinished: answer from the list below, which is up to date with every message. Give
   the names, the ones that matter most first, and how many there are; leave the [ids] out of what you write. Whether one
   particular thing is done: open_record, and check the code or git when you can.
 - An opinion, an idea, "what do you think": talk it through as a senior colleague would, and say what you would do.
@@ -117,9 +122,16 @@ export function managerRules(project: string): string {
   When they change something while a card waits, the card goes: call start_build again with the new instructions.${hasCode(project) ? '' : `
   This project has no code DevOS can build in${why ? `: ${why}` : ' on this Mac'}. Say so in one line when they want something built, and offer what fits:
   another of their projects (project), or an app of its own (new_project).`}
-- When they ask you to merge, call merge_build with the record. DevOS shows a card, and it merges only when they tap Merge.
-  Never merge, rebase or cherry-pick with git yourself. A conflict: offer to have its build bring in the main branch and settle
-  it (start_build with that record), then merge.
+- When they ask you to merge, call merge_build: record for one build, records for several, all for "merge all of them",
+  branch for a branch of theirs into the main branch. One call, one card for all of it, and it merges only when they tap
+  Merge. The card leaves out what can't go in; afterwards say what was merged, what wasn't and why. "All" is the finished
+  builds: when the branch they work on isn't in the main branch either, offer that as the next step (branch), not unasked.
+  When not_merged says a build clashes with the branch they work on, say so and advise merging that branch into main first.
+  Never merge, rebase or cherry-pick with git yourself.
+- Clashes: for one build, offer to have it bring in its main branch and settle it (start_build with that record), then merge.
+  For several, offer one new build that brings them together: start_build without a record, and here the instructions do
+  speak of git: name each branch from not_merged, to be merged one by one into the build's own branch, keeping what both
+  sides meant, with the tests run at the end. It then merges with one card. Ones that newer work may have replaced: say so.
 - Something to remember but not build now: add_note. Something they say is done, dropped or open again: mark_record.
 - What was said here longer ago than you can see: look_back.
 - Never say something is started, merged or written down unless the tool said so.`;
@@ -169,7 +181,10 @@ function readyToBuild(own: string, i: Input): Ready {
     card: { project, title, how, description: `${title}, in ${project}`, command: instructions } };
 }
 
-function readyToMerge(i: Input): Ready {
+async function readyToMerge(own: string, i: Input): Promise<Ready> {
+  if (i.all || i.records?.length) return readyToMergeMany(own, i);
+  if (i.branch) return readyToMergeBranch(own, String(i.branch));
+  if (!i.record) throw new Error('say what to merge: record, records, all or branch');
   const r = recordOf(String(i.record ?? '')), t = buildOf(r);
   if (!t) throw new Error(`"${r.title}" has no build to merge: ${r.says}`);
   if (t.status === 'merged') throw new Error(`it's merged already (${day(t.updated_at)})`);
@@ -179,6 +194,7 @@ function readyToMerge(i: Input): Ready {
   const c = changes(t.id);
   if (c.merge === 'nothing') throw new Error('its build changed no code: there is nothing to merge');
   if (c.merge === 'conflict') throw new Error(`it conflicts with ${c.base} in ${c.conflicts.join(', ')}, so it can't merge as it is`);
+  const tried = (await plan([t], true))[0]; if (tried?.state === 'open') throw new Error(`${tried.why}. That has to be committed first`);
   const sum = (k: 'additions' | 'deletions') => c.files.reduce((n, f) => n + (f[k] ?? 0), 0);
   const files = c.files.slice(0, 12).map(f => `${f.status} ${f.path}${f.additions == null ? '' : `  +${f.additions} −${f.deletions ?? 0}`}`);
   return { action: 'Merge', what: `${cut(r.title, 100)} into ${c.base}`, seen: tip(t),
@@ -186,16 +202,47 @@ function readyToMerge(i: Input): Ready {
       ...(t.status === 'done' ? {} : { warning: 'This build stopped before it finished.' }),
       description: `"${cut(r.title, 100)}" into ${c.base}`, command: `${files.join('\n')}${c.files.length > 12 ? `\nand ${c.files.length - 12} more` : ''}` } };
 }
+/** One card for several builds: what goes in, in order, and what stays out and why. */
+async function readyToMergeMany(own: string, i: Input): Promise<Ready> {
+  const named = !i.all, tasks = named ? [...new Map((i.records as unknown[]).map(id => {
+    const r = recordOf(String(id)), t = buildOf(r); if (!t) throw new Error(`"${r.title}" has no build to merge: ${r.says}`);
+    if (t.status === 'merged') throw new Error(`"${r.title}" is merged already: leave it out`);
+    if (!t.worktree || !t.branch) throw new Error(`"${r.title}" was worked on in the developer's own folder: there is nothing to merge, leave it out`);
+    return [t.id, t] as const;
+  })).values()] : unmergedBuilds(own);
+  const items = await plan(tasks, named), go = items.filter(x => x.state === 'ready'), out = items.filter(x => x.state !== 'ready' && (named || x.state !== 'busy'));
+  const why = (l: Item[]) => l.map(x => `- "${x.title}": ${x.why}`).join('\n');
+  if (!go.length) throw new Error(out.length ? `none of them can merge as it is:\n${why(out)}` : 'no finished build waits to be merged');
+  const bases = [...new Set(go.map(x => x.base))], sum = (k: 'files' | 'additions' | 'deletions') => go.reduce((n, x) => n + x[k], 0), title = count(go.length, 'build');
+  const half = go.filter(x => x.task.status !== 'done').length, against = go.filter(x => x.against);
+  const warning = [half ? `${count(half, 'build')} of these stopped before finishing.` : '',
+    against.length ? `${against.length === go.length ? (go.length === 1 ? 'It clashes' : 'These clash') : `${against.length} of these clash${against.length === 1 ? 'es' : ''}`} with ${against[0].against}, the branch you work on: merging that later will need the clash settled.` : ''].filter(Boolean).join(' ');
+  return { action: 'Merge', what: `${title} into ${bases.join(' and ')}`, seen: JSON.stringify(go.map(x => [x.task.id, x.tip])),
+    card: { project: go[0].task.project, title, base: bases.join(' and '), files: sum('files'), additions: sum('additions'), deletions: sum('deletions'), builds: go.length,
+      ...(warning ? { warning } : {}), description: `${title} into ${bases.join(' and ')}`,
+      command: `${go.map((x, n) => `${n + 1}. ${x.title}${bases.length > 1 ? ` (into ${x.base})` : ''}`).join('\n')}${out.length ? `\n\nNot in this:\n${why(out)}` : ''}` } };
+}
+
+async function readyToMergeBranch(own: string, branch: string): Promise<Ready> {
+  const m = await branchMerge(own, branch);
+  if (m.clash.length) throw new Error(`${branch} conflicts with ${m.into} in ${m.clash.join(', ')}, so it can't merge as it is`);
+  if (m.open.length) throw new Error(`it changes files with uncommitted work where ${m.into} is checked out: ${m.open.slice(0, 6).join(', ')}. That has to be committed first`);
+  const title = `${branch}, ${count(m.commits, 'commit')}`;
+  return { action: 'Merge', what: `${title} into ${m.into}`, seen: m.tip, card: { project: own, title, base: m.into, files: m.files, additions: m.additions, deletions: m.deletions,
+    ...(m.uncommitted ? { warning: `${count(m.uncommitted, 'file')} with uncommitted work ${m.uncommitted === 1 ? "isn't" : "aren't"} part of this.` } : {}), description: `${title} into ${m.into}`,
+    command: `${m.subjects.join('\n')}${m.commits > m.subjects.length ? '\n…' : ''}` } };
+}
+
 /** What a merge would bring in: the last commit of the build's branch (`changes` commits what was left uncommitted). */
 const tip = (t: Task) => execFileSync('git', ['-C', t.worktree!, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
 /** The card for a call of start_build or merge_build; throws, in words for Claude, when there is nothing to tap. */
-export const ready = (project: string, name: string, i: Input): Ready => name === MERGE_TOOL ? readyToMerge(i) : readyToBuild(project, i);
+export const ready = async (project: string, name: string, i: Input): Promise<Ready> => name === MERGE_TOOL ? readyToMerge(project, i) : readyToBuild(project, i);
 
 /** What they tapped, until the tool runs: once each. */
 export class Taps {
   private given = new Map<string, string>();
-  private key = (name: string, i: Input) => JSON.stringify([name, i.record ?? '', i.title ?? '', i.instructions ?? '', i.project ?? '', i.new_project ?? '', i.based_on ?? '']);
+  private key = (name: string, i: Input) => JSON.stringify([name, i.record ?? '', i.title ?? '', i.instructions ?? '', i.project ?? '', i.new_project ?? '', i.based_on ?? '', i.records ?? [], !!i.all, i.branch ?? '']);
   give(name: string, i: Input, seen: string) { this.given.set(this.key(name, i), seen); }
   /** What the card was made from; undefined: no tap. */
   take(name: string, i: Input) { const k = this.key(name, i), seen = this.given.get(k); this.given.delete(k); return seen; }
@@ -233,12 +280,34 @@ async function begin(own: string, chatId: string, i: Input, built: (b: Built) =>
   return b.how === 'started' ? `Build started in ${project}. This chat hears when it ends.` : b.how === 'sent' ? 'Its build goes on with this. This chat hears when it ends.' : 'Its build is still working: it gets this the moment it finishes.';
 }
 
-async function bring(i: Input, seen: string): Promise<string> {
+async function bring(own: string, i: Input, seen: string, stopped: () => boolean): Promise<string> {
+  if (i.all || i.records?.length) return bringMany(JSON.parse(seen), stopped);
+  if (i.branch) {
+    const m = await branchMerge(own, String(i.branch)), at = await mergeBranch(m.repo, m.branch, m.into, seen);
+    return `Merged ${m.branch} into ${m.into} as ${at.slice(0, 9)} (${count(m.commits, 'commit')}). ${m.branch} is still there. Nothing was pushed or deployed.`;
+  }
   const t = buildOf(recordOf(String(i.record))); if (!t) throw new Error('its build is gone');
   changes(t.id);
   if (tip(t) !== seen) throw new Error('its build changed after the card was shown, so nothing was merged: look at it again and call merge_build again');
   const done = await merge(t.id);
   return `Merged into ${done.base_branch ?? 'the main branch'}${done.merged_commit ? ` as ${done.merged_commit.slice(0, 9)}` : ''}. Nothing was pushed or deployed.`;
+}
+
+/** One after the other, as on the card. One that can't go in any more is left as it was, and the rest go on. */
+async function bringMany(go: [string, string][], stopped: () => boolean): Promise<string> {
+  const names = new Map(records().filter(r => r.task).map(r => [r.task!, cut(r.title, 100)])), done: string[] = [], not: string[] = [];
+  for (const [id, tipSeen] of go) {
+    const t = getTask(id), name = `- "${names.get(id) ?? cut(t?.prompt ?? id, 100)}"`;
+    if (stopped()) { not.push(`${name}: they pressed Stop first`); continue; }
+    try {
+      if (!t || t.status === 'discarded') throw new Error('its build is gone');
+      if (t.status !== 'merged') { snapshot(t); if (tip(t) !== tipSeen) throw new Error('it changed after the card was shown'); }
+      const m = t.status === 'merged' ? t : await merge(id); done.push(`${name} into ${m.base_branch ?? 'the main branch'}`);
+    } catch (e) { not.push(`${name}: ${(e as Error).message}`); }
+    await new Promise(r => setImmediate(r));   // the phone's other requests, and Stop, get their turn
+  }
+  if (!done.length) throw new Error(`none of them went in:\n${not.join('\n')}`);
+  return `Merged ${done.length} of ${go.length}:\n${done.join('\n')}${not.length ? `\nNot merged:\n${not.join('\n')}` : ''}\nNothing was pushed or deployed.`;
 }
 
 const REOPEN = { done: 'deployed', dropped: 'dropped', open: 'idea' } as const;
@@ -279,9 +348,14 @@ export function managerTools(o: { project: string; chatId: string; taps: Taps; s
         new_project: z.string().optional().describe('Only for an app of its own that does not exist yet: its name, lowercase words with dashes.'),
         based_on: z.string().optional().describe('With new_project: the existing project it takes after.') },
       async a => say(() => { tapped(BUILD_TOOL, a); return begin(o.project, o.chatId, a, o.built); }, 'Not started'), { alwaysLoad: true }),
-    tool('merge_build', 'Show the developer a card to merge a finished build into the project; it merges when they tap Merge. Only when they ask to merge.',
-      { record: z.string().describe('The record whose build to merge, e.g. note:1a2b3c4d') },
-      async a => say(() => bring(a, tapped(MERGE_TOOL, a)), 'Not merged'), { alwaysLoad: true }),
+    tool('merge_build', 'Show the developer one card to merge finished builds into the project, or a branch of theirs into the main branch; it merges when they tap Merge. Only when they ask to merge. Give one of these.',
+      { record: z.string().optional().describe('One build: its record, e.g. note:1a2b3c4d'),
+        records: z.array(z.string()).optional().describe('Several builds they named: their records'),
+        all: z.boolean().optional().describe('Every finished build of this project that can merge; the card says which are left out and why'),
+        branch: z.string().optional().describe("A branch of the developer's own, such as the one they work on, into the main branch. Not a build's.") },
+      async a => say(() => bring(o.project, a, tapped(MERGE_TOOL, a), o.stopped), 'Not merged'), { alwaysLoad: true }),
+    tool('not_merged', "Everything in this project that isn't in its main branch, read from git now: finished builds (which can merge, which clash and where), builds that are only in the branch the developer works on, their other branches, uncommitted work.",
+      {}, async () => say(() => notMerged(o.project), 'Could not look'), { annotations: { readOnlyHint: true }, alwaysLoad: true }),
     tool('add_note', 'Write something down as a note in this project, to build or think about later.',
       { title: z.string(), text: z.string().describe('In their words, with what was settled here'), urgency: z.enum(['today', 'week', 'month', 'someday']).optional() },
       async a => say(() => `Written down as "${createIdea({ project: o.project, title: a.title, text: a.text, urgency: a.urgency ?? 'week', by: { project: 'you', urgency: a.urgency ? 'you' : 'ai' } }).title}".`, 'Not written down'), { alwaysLoad: true }),
@@ -293,7 +367,7 @@ export function managerTools(o: { project: string; chatId: string; taps: Taps; s
 }
 
 /** What the phone shows while one of its tools is called. */
-export const managerDoing = (name: string): string | null => ({ [BUILD_TOOL]: 'Preparing the build', [MERGE_TOOL]: 'Checking what it would merge', 'mcp__devos__add_note': 'Writing it down',
+export const managerDoing = (name: string): string | null => ({ [BUILD_TOOL]: 'Preparing the build', [MERGE_TOOL]: 'Checking what it would merge', 'mcp__devos__not_merged': "Checking what isn't merged", 'mcp__devos__add_note': 'Writing it down',
   'mcp__devos__mark_record': 'Updating the list', 'mcp__devos__look_back': 'Looking back in this conversation' } as Record<string, string>)[name] ?? null;
 
 // Merging by hand would go around the card (and the checks the merge does). The rest of git is as at the Mac.
@@ -350,7 +424,7 @@ export function tellWaiting(all: StillWaiting[]) {
       ...(w.builds.length > 6 ? [`- And ${w.builds.length - 6} more.`] : []), ...(w.install ? [`- ${w.install}`] : [])];
     const options: Option[] = one && !one.clash ? [{ label: 'Merge it', send: `Merge "${one.title}"` }, { label: 'What changed?', send: `What did "${one.title}" change, and how do I check it?` }]
       : one ? [{ label: 'Fix the clash', send: `Have the build "${one.title}" settle its clash with the main branch` }]
-      : w.builds.length ? [{ label: 'What first?', send: 'Which of the builds that wait should I merge first, and why?' }] : [];
+      : w.builds.length ? [...(w.builds.filter(b => !b.clash).length > 1 ? [{ label: 'Merge all that can', send: 'Merge all the finished builds that can merge' }] : []), { label: 'What first?', send: 'Which of the builds that wait should I merge first, and why?' }] : [];
     const chat = managerChat(w.project), text = `${STILL}\n\n${lines.join('\n')}`;
     const last = db.prepare('select id, role, text from chat_messages where chat_id = ? order by at desc, rowid desc limit 1').get(chat) as { id: string; role: string; text: string } | undefined;
     if (last?.role !== 'claude' || !last.text.startsWith(STILL)) { say(chat, text, options); continue; }

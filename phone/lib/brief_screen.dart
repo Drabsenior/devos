@@ -7,6 +7,7 @@ import 'inbox_screen.dart' show CaptureBar;
 import 'choices.dart';
 import 'note_screen.dart' show ChatBubble;
 import 'kept.dart' show Sent;
+import 'scroll_down.dart';
 import 'store.dart';
 import 'threads_screen.dart' show QuestionCard, ThreadRow, ThreadsScreen;
 
@@ -82,7 +83,10 @@ class _BriefScreenState extends State<BriefScreen> {
               ],
             ),
             body: Column(children: [
-              Expanded(
+              ScrollDownExpanded(
+                controller: _scroll,
+                grows: msgs.length < 2 ? null : grownTo(msgs),   // the brief itself is read from its top
+                mine: lastSaid(msgs),
                 child: ListView(controller: _scroll, padding: const EdgeInsets.fromLTRB(12, 8, 12, 16), children: [
                   if (_error != null) Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
                   if (msgs.isEmpty && _error == null) const Center(child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator())),

@@ -432,7 +432,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   /// The current state of everything, after connecting (a cold start gets no replay; a reconnect's replay may be stale).
   Future<void> _hydrate() async {
     await Future.wait([
-      refreshNotices(), refreshUsage(), refreshIdeas(), refreshInbox(), refreshAutorun(), refreshPrompts(), refreshChats(),
+      refreshNotices(), refreshUsage(), _surely(refreshIdeas), _surely(refreshInbox), refreshAutorun(), refreshPrompts(), refreshChats(),
       refreshThreads(), refreshPlans(), refreshDue(), refreshLive(), refreshTasks(), refreshActivities(), refreshMac(), refreshClaude(), refreshFlutterProjects(), refreshBatch(),
       _reportBuild().then((_) => refreshWaits()),
     ].map((f) => f.catchError((_) {})));
@@ -440,6 +440,20 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     _managerRead.clear();
     recordsChanged++;
     notifyListeners();
+  }
+
+  /// Your notes: a try that fails is made again after 3, 10 and 30 s, not left at an old or empty list until the next
+  /// reconnect (2026-12-30).
+  Future<void> _surely(Future<void> Function() refresh, [int tries = 0]) async {
+    final ch = _ch;
+    try {
+      await refresh();
+    } catch (_) {
+      if (tries == 3) return;
+      Timer(Duration(seconds: const [3, 10, 30][tries]), () {
+        if (_ch == ch && live) _surely(refresh, tries + 1);   // reconnected meanwhile: that asked for everything again
+      });
+    }
   }
 
   Future<void> refreshMac() async {

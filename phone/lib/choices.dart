@@ -106,7 +106,7 @@ class _GoAheadCardState extends State<GoAheadCard> {
                   child: Text(_all ? 'Show less' : build || merge ? 'Show all' : 'Show the whole command'),
                 ),
               ),
-            if (merge)
+            if (merge && input['task_id'] != null)   // several builds, or a branch: no one page has its changes
               Align(
                 alignment: Alignment.centerLeft,
                 child: TextButton.icon(

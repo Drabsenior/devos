@@ -10,7 +10,15 @@ import type { Option } from './options.ts';
 
 /** Can its branch be merged? 'nothing': it changed no files (an answer, or a decision not to build). */
 export type MergeState = { merge: 'ready' | 'conflict' | 'nothing'; base: string; conflicts: string[] };
-export type NextStep = { stage: 'review' | 'merged' | 'stopped'; at: string; did: string; todo: string; ask: string; options: Option[] } & Partial<MergeState>;
+export type NextStep = { stage: 'review' | 'merged' | 'stopped'; at: string; did: string; todo: string; ask: string; options: Option[]; fixing?: boolean } & Partial<MergeState>;
+
+/** Is its build working on a clash it was sent to fix ("Have Claude fix it", fixClash in next_step.dart)? Its cards stay,
+ *  saying so, until the run ends (asked 2026-12-30). A 'continue' after a pause is the same job. */
+export function fixingClash(t: { id: string; status: string }): boolean {
+  if (!['running', 'waiting_approval', 'queued', 'paused_offline'].includes(t.status)) return false;
+  const e = db.prepare("select json_extract(data, '$.message') m from events where task_id = ? and kind = 'resumed' and json_extract(data, '$.message') != 'continue' order by id desc limit 1").get(t.id) as { m: string } | undefined;
+  return !!e?.m.startsWith('Your branch no longer merges cleanly into ');
+}
 
 // ---- What the report says is left ----
 
@@ -82,6 +90,7 @@ export function nextStep(i: { status: string; task_id: string | null }): NextSte
     const open = t.status === 'done';   // merging it answered what it asked at its end
     return { stage: 'merged', at: t.updated_at, did, todo, ask: open ? ask : '', options: open && ask ? offered(t.id) : [] };
   }
+  if (fixingClash(t)) return { stage: 'review', at: t.updated_at, did: '', todo: '', ask: '', options: [], merge: 'conflict', base: t.base_branch ?? 'main', conflicts: [], fixing: true };
   if (t.status !== 'done') return null;
   return { stage: 'review', at: t.updated_at, did, todo, ask, options: ask ? offered(t.id) : [], ...merges.get(t.id) };
 }
@@ -135,6 +144,7 @@ export function startNextSteps(changed: (taskId: string) => void) {
   subscribe(e => {
     const t = e.data as Task | null;
     if (e.kind !== 'task' || !t?.id || was.get(t.id) === t.status) return;
+    if (t.status !== 'done') merges.delete(t.id);   // working again: what git said before no longer holds when it ends
     was.set(t.id, t.status); changed(t.id);
     if (!['done', 'merged', 'discarded'].includes(t.status)) return;
     clearTimeout(soon); soon = setTimeout(look, 3_000); soon.unref();   // after its last changes are committed

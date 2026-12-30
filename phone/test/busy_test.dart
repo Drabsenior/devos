@@ -73,4 +73,33 @@ void main() {
     expect(find.text('Sent to Claude to fix the clash. Merge when it has finished.'), findsOneWidget);
     expect(find.text('Watch'), findsOneWidget);
   });
+
+  testWidgets('while Claude fixes the clash the card stays, with the button off', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(400, 900);
+    addTearDown(t.view.reset);
+    Json step({bool fixing = false, String merge = 'conflict'}) => {
+          'steps': [{'key': 'task:a1', 'task_id': 'a1', 'project': 'shop', 'title': 'Bigger buttons', 'merge': merge, 'base': 'main', 'conflicts': ['lib/a.dart'], 'fixing': fixing}],
+          'install': null, 'count': 1,
+        };
+    final s = _Mac()..waits = step();
+    await t.pumpWidget(MaterialApp(home: WaitingScreen(store: s)));
+    s.tasks['a1'] = {'id': 'a1', 'status': 'running'};   // the Mac has it, before its new list is here
+    s.notifyListeners();
+    await t.pump();
+    expect(find.text('Have Claude fix it'), findsNothing);
+    expect(find.text('Claude is working on it…'), findsOneWidget);
+    s.waits = step(fixing: true);
+    s.notifyListeners();
+    await t.pump();
+    expect(find.text('Claude is fixing the clash…'), findsOneWidget);
+    expect(t.widget<ButtonStyleButton>(find.ancestor(of: find.text('Claude is fixing the clash…'), matching: find.bySubtype<ButtonStyleButton>())).enabled, isFalse);
+    expect(find.text('Tomorrow'), findsNothing);
+    s.tasks['a1'] = {'id': 'a1', 'status': 'done'};
+    s.waits = step(merge: 'ready');
+    s.notifyListeners();
+    await t.pump();
+    expect(find.text('Keep'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+  });
 }

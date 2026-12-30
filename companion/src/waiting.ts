@@ -8,6 +8,7 @@ import { emit, subscribe } from './events.ts';
 import { notify } from './push.ts';
 import { repoDir } from './folders.ts';
 import { merge } from './review.ts';
+import { fixingClash } from './nextstep.ts';
 import { tellWaiting, type StillWaiting } from './manager.ts';
 import { outOfQuiet } from './ideas.ts';
 import { APPS, appView, devosProject, install, installing, isDevos, look, lookAtMacApp, merged, onInstalled, serviceChanged, settled, startApps, type AppView } from './apps.ts';
@@ -44,19 +45,21 @@ async function mergeState(t: Task): Promise<MergeState | null> {
   return state;
 }
 
-export type Step = { key: string; task_id: string; project: string; title: string; at: string; devos: boolean; later: boolean } & MergeState;
+export type Step = { key: string; task_id: string; project: string; title: string; at: string; devos: boolean; later: boolean; fixing?: boolean } & MergeState;
 let steps: Omit<Step, 'later'>[] = [];
 const title = (prompt: string) => { const l = (prompt.split('\n').map(x => x.replace(/^[\s\-*•#]+/, '').trim()).find(Boolean) ?? 'A build').replace(/\s+/g, ' '); return l.length > 110 ? `${l.slice(0, 109).trimEnd()}…` : l; };
 
 async function lookAtBuilds() {
   const out: typeof steps = [];
-  for (const t of db.prepare("select * from tasks where status = 'done' and worktree is not null and branch is not null order by updated_at desc").all() as Task[]) {
+  for (const t of db.prepare("select * from tasks where status in ('done', 'running', 'waiting_approval', 'queued', 'paused_offline') and worktree is not null and branch is not null order by updated_at desc").all() as Task[]) {
+    const fixing = fixingClash(t);
+    if (t.status !== 'done' && !fixing) continue;
     if (batchGoing(t.id)) continue;   // its batch reports once, when it ends; until then nothing in it is merged
     const s = await mergeState(t).catch(() => null);
-    if (!s || s.merge === 'nothing') continue;
-    out.push({ key: `task:${t.id}`, task_id: t.id, project: t.project, title: title(t.prompt), at: t.updated_at, devos: isDevos(t.project), ...s });
+    if (!s || (s.merge === 'nothing' && !fixing)) continue;
+    out.push({ key: `task:${t.id}`, task_id: t.id, project: t.project, title: title(t.prompt), at: t.updated_at, devos: isDevos(t.project), ...s, ...(fixing ? { fixing } : {}) });
   }
-  steps = out.filter(s => getTask(s.task_id)?.status === 'done');   // merged or continued while git was being asked
+  steps = out.filter(s => { const t = getTask(s.task_id)!; return s.fixing ? fixingClash(t) : t.status === 'done'; });   // merged, continued or finished while git was being asked
   for (const id of [...known.keys()]) if (!out.some(s => s.task_id === id)) known.delete(id);
 }
 
@@ -72,7 +75,7 @@ export function waitingView() {
   const list: Step[] = steps.map(s => ({ ...s, later: later(by.get(s.key)) }));
   const inst = project && (apps.length || serviceChanged()) ? { key: INSTALL, project, apps, building: installing(), service: serviceChanged(),
     since: by.get(INSTALL)?.since ?? null, later: later(by.get(INSTALL)) } : null;
-  return { steps: list, install: inst, count: list.filter(s => !s.later).length + (inst && apps.length && !inst.later ? 1 : 0) };
+  return { steps: list, install: inst, count: list.filter(s => !s.later && !s.fixing).length + (inst && apps.length && !inst.later ? 1 : 0) };
 }
 
 // ---- Reminders ----
@@ -104,7 +107,7 @@ function buildsLine(l: { title: string; project: string }[]): string {
 export async function remind(nowMs = Date.now()): Promise<string | null> {
   const apps = devosProject() ? waitingApps().filter(a => a.state !== 'building') : [];
   const have = new Map(rows().map(r => [r.key, r]));
-  const wait = new Map<string, string>(steps.map(s => [s.key, s.at]));
+  const wait = new Map<string, string>(steps.filter(s => !s.fixing).map(s => [s.key, s.at]));
   if (apps.length) wait.set(INSTALL, at(nowMs)); else if (installing()) wait.set(INSTALL, have.get(INSTALL)?.since ?? at(nowMs));
   for (const k of have.keys()) if (!wait.has(k)) { db.prepare('delete from waiting where key = ?').run(k); have.delete(k); }
   // A finished build already sent "a task finished": reminded an hour on. Nothing has said yet that an app is behind.

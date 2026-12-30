@@ -429,7 +429,6 @@ class ActivityScreen extends StatefulWidget {
 class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
   bool _busy = false;
   final _scroll = ScrollController();
-  int _seen = -1;
   @override
   Store get store => widget.store;
   @override
@@ -449,22 +448,6 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
   void dispose() {
     _scroll.dispose();
     super.dispose();
-  }
-
-  /// Keep the newest in view as messages and build steps arrive (unless scrolled up to read).
-  void _follow(int size) {
-    if (size == _seen) return;
-    final first = _seen < 0;
-    _seen = size;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_scroll.hasClients) return;
-      final p = _scroll.position;
-      if (first) {
-        _scroll.jumpTo(p.maxScrollExtent);
-      } else if (p.maxScrollExtent - p.pixels < 600) {
-        followToEnd(context, _scroll);
-      }
-    });
   }
 
   void _toBottom() => WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -544,8 +527,7 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
           final writing = msgs.isNotEmpty && msgs.last['status'] == 'writing';
           final ts = a['task_status'] as String?;
           final working = const ['running', 'waiting_approval', 'queued', 'paused_offline'].contains(ts);
-          final steps = taskId == null ? 0 : (store.log[taskId]?.length ?? 0);
-          _follow(msgs.length * 100000 + (msgs.isEmpty ? 0 : (msgs.last['text'] as String).length) + steps * 7 + store.pendingChat(cid).length);
+          final log = store.log[taskId] ?? const <Json>[];
           final talked = msgs.isNotEmpty || taskId != null;
           Widget section(String title, String? text) => text == null || text.trim().isEmpty
               ? const SizedBox.shrink()
@@ -605,6 +587,9 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
               if (_busy) const LinearProgressIndicator(),
               ScrollDownExpanded(
                 controller: _scroll,
+                // The newest message or build step stays in view, unless you scrolled up to read.
+                grows: msgs.isEmpty && log.isEmpty ? null : (grownTo(msgs), grownTo(log), store.pendingChat(cid).length),
+                mine: lastSaid(msgs),
                 child: ListView(controller: _scroll, padding: const EdgeInsets.fromLTRB(16, 8, 16, 16), children: [
                   // What it is: one compact header; the request and the assessment fold away once you're working on it.
                   Wrap(spacing: 6, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [

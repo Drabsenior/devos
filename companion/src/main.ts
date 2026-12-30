@@ -12,6 +12,7 @@ import { startPowerMonitor, publish, setOnline } from './power.ts';
 import { canReachApi } from './net.ts';
 import { startPush } from './push.ts';
 import { startAudioCleanup } from './voice.ts';
+import { recoverUnfinished, saveLives } from './voicelive.ts';
 import { startHeard } from './heard.ts';
 import { startUsage } from './usage.ts';
 import { startTerminals } from './terminal.ts';
@@ -35,6 +36,7 @@ startPowerMonitor();
 startWatchdog();
 startPush();
 startAudioCleanup();
+void recoverUnfinished().catch(e => console.error('[voice] unfinished memos:', e));   // what a restart cut off
 startHeard();   // how their project names sound, and mishearings they corrected
 startUsage();
 startTerminals();
@@ -77,5 +79,5 @@ function listen() {
   });
 }
 listen();
-const stop = () => { console.log('stopping'); stopAllDev(); killRun(); server.close(); process.exit(0); };
+const stop = () => { console.log('stopping'); try { saveLives(); } catch (e) { console.error('[voice] saving a memo:', e); } stopAllDev(); killRun(); server.close(); process.exit(0); };
 process.on('SIGINT', stop); process.on('SIGTERM', stop);

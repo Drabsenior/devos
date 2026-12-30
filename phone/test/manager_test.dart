@@ -83,6 +83,29 @@ Json _card(String tool, String action, Json input) => {
       'id': 'a1', 'task_id': '', 'chat_id': 'c1', 'project': 'demo', 'manager': true, 'status': 'pending', 'tool': 'mcp__devos__$tool', 'title': action, 'action': action, 'input': jsonEncode(input)};
 
 void main() {
+  testWidgets('merging all is one question; its card lists what goes in and what stays out, and one tap answers it', (tester) async {
+    _messages = [_said('m1', 'you', 'Hello')];
+    final s = _store();
+    s.approvals['a1'] = _card('merge_build', 'Merge', {'project': 'demo', 'title': '2 builds', 'base': 'main', 'files': 3, 'additions': 4, 'deletions': 1, 'builds': 2,
+      'description': '2 builds into main', 'command': '1. Add a cart\n2. Add search\n\nNot in this:\n- "New title": clashes with main in title.txt'});
+    await _open(tester, ManagerScreen(store: s));
+    expect(find.text('2 builds'), findsOneWidget);
+    expect(find.textContaining('into main'), findsOneWidget);
+    expect(find.textContaining('"New title": clashes'), findsOneWidget);
+    expect(find.text('See the changes'), findsNothing);
+    await tester.tap(find.widgetWithText(FilledButton, 'Merge'));
+    await tester.pump();
+    expect(s.sent, ['a1 allow']);
+    s.sent.clear();
+    await tester.ensureVisible(find.text('Merge all that can'));
+    await tester.pump();
+    await tester.tap(find.text('Merge all that can'));
+    await tester.pump();
+    expect(s.sent, ['demo: Merge all that can']);
+    expect(tester.takeException(), isNull);
+    await tester.pump(const Duration(seconds: 1));
+  });
+
   setUp(() => _messages = [_said('m1', 'you', 'Hello'), _said('m2', 'claude', 'Two things wait to be merged.')]);
 
   testWidgets('opens on the chat of the project you worked in last, with its questions as buttons', (tester) async {

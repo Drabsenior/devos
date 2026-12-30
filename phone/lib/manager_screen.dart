@@ -24,7 +24,7 @@ import 'store.dart';
 import 'threads_screen.dart' show showThread;
 
 /// Asked with a tap; the answer comes in the chat.
-const managerQuestions = ["What isn't merged?", "What isn't finished?", "What's built?", 'What did we finish lately?', 'What should I do next?'];
+const managerQuestions = ["What isn't merged?", 'Merge all that can', "What isn't finished?", "What's built?", 'What did we finish lately?', 'What should I do next?'];
 
 const _statuses = [('not_started', 'Not started'), ('in_progress', 'In progress'), ('to_merge', 'To merge'), ('done', 'Done')];
 

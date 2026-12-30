@@ -11,6 +11,7 @@ import 'busy.dart';
 import 'inbox_screen.dart' show showError;
 import 'look.dart';
 import 'phone_notes.dart' show tellSent;
+import 'scroll_down.dart';
 import 'store.dart';
 
 class RunOnPhoneScreen extends StatefulWidget {
@@ -103,12 +104,10 @@ class _RunOnPhoneScreenState extends State<RunOnPhoneScreen> {
         _next = (l['next'] as num).toInt();
       }
       if (!mounted) return;
-      final follow = !_scroll.hasClients || _scroll.position.pixels >= _scroll.position.maxScrollExtent - 40;
       setState(() {
         _data = j;
         if (j['projects'] != null) _projects = List<Json>.from(j['projects'] as List);
       });
-      if (follow) WidgetsBinding.instance.addPostFrameCallback((_) { if (_scroll.hasClients) _scroll.jumpTo(_scroll.position.maxScrollExtent); });
       _notify(run);
     } catch (_) {}
   }
@@ -277,14 +276,18 @@ class _RunOnPhoneScreenState extends State<RunOnPhoneScreen> {
             height: 300,
             decoration: BoxDecoration(color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.5), borderRadius: rounded(context, 8)),
             padding: const EdgeInsets.all(8),
-            child: ListView.builder(
+            child: ScrollDown(
               controller: _scroll,
-              itemCount: _log.length,
-              itemBuilder: (_, i) {
-                final l = _log[i];
-                final color = l['kind'] == 'error' ? theme.colorScheme.error : l['kind'] == 'tool' ? theme.colorScheme.onSurfaceVariant : null;
-                return SelectableText(l['text'] as String, style: TextStyle(fontFamily: 'monospace', fontSize: 11.5, color: color));
-              },
+              grows: (_runId, _next),
+              child: ListView.builder(
+                controller: _scroll,
+                itemCount: _log.length,
+                itemBuilder: (_, i) {
+                  final l = _log[i];
+                  final color = l['kind'] == 'error' ? theme.colorScheme.error : l['kind'] == 'tool' ? theme.colorScheme.onSurfaceVariant : null;
+                  return SelectableText(l['text'] as String, style: TextStyle(fontFamily: 'monospace', fontSize: 11.5, color: color));
+                },
+              ),
             ),
           ),
         ]),

@@ -13,7 +13,7 @@ const token = '0123456789abcdef0123456789abcdef';
 String link(int port) => 'devos://pair?host=100.64.0.1&port=$port&token=$token';
 
 /// A companion on 127.0.0.1 only, as the real one: its status names the Tailscale address.
-Future<HttpServer> companion(int port, {String takes = token}) async {
+Future<HttpServer> companion(int port, {String takes = token, int ideasFail = 0}) async {
   final s = await HttpServer.bind('127.0.0.1', port);
   s.listen((q) async {
     final given = q.uri.queryParameters['t'] ?? q.headers.value('authorization')?.replaceFirst('Bearer ', '');
@@ -22,6 +22,7 @@ Future<HttpServer> companion(int port, {String takes = token}) async {
       (await WebSocketTransformer.upgrade(q)).add(jsonEncode({'type': 'caught_up', 'last_event_id': 7}));
       return;
     }
+    if (q.uri.path == '/api/ideas' && ideasFail-- > 0) return (q.response..write('half an ans')).close().ignore();
     final Object body = switch (q.uri.path) {
       '/api/status' => {'tailnet': {'state': 'Running', 'host': '100.64.0.1'}},
       '/api/ideas' => {'ideas': [{'id': 'n1', 'title': 'A note', 'project': 'demo', 'status': 'idea', 'created_at': '2026-12-01T10:00:00Z'}]},
@@ -80,6 +81,18 @@ void main() {
       // The Mac said where its Tailscale machine is: that's for the phone.
       expect(s.pairing!.base, 'http://127.0.0.1:${mac.port}');
       expect((await SharedPreferences.getInstance()).getString('pairing'), link(mac.port));
+      await s.unpair();
+      await mac.close(force: true);
+    });
+
+    test('notes that failed to load are asked for again, without a reconnect', () async {
+      final mac = await companion(0, ideasFail: 1);
+      SharedPreferences.setMockInitialValues({'pairing': link(mac.port)});
+      final s = Store();
+      await s.load();
+      await until(() => s.synced);
+      expect(s.ideas, isEmpty);
+      await until(() => s.ideas.isNotEmpty);
       await s.unpair();
       await mac.close(force: true);
     });

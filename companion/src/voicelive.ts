@@ -3,11 +3,12 @@
 // into text while the recording goes on, and the words appear on the phone as they come. With Whisper, the whole memo
 // is transcribed once more at the end for the final words (see finish); with only Gemini, the parts are joined. If anything breaks (a lost piece, a part Gemini can't do), the whole recording is transcribed at
 // once the old way: the phone also keeps the full recording and sends it if the stream didn't get through.
+import { existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { db, now } from './db.ts';
 import { emit } from './events.ts';
 import { route } from './inbox.ts';
-import { keepAudio, set, speechSeconds, speechToText, transcribe, whisperReady } from './voice.ts';
+import { AUDIO_DIR, keepAudio, onlyStock, set, speechSeconds, speechToText, transcribe, whisperReady } from './voice.ts';
 
 const RATE = 16000, BPS = 2 * RATE;   // bytes per second
 const MIN_CUT = 8 * BPS, AIM = 10 * BPS, MAX_CUT = 12 * BPS;
@@ -85,11 +86,18 @@ export function startLive(cid: string, hold: boolean, ask: boolean) {
   return item;
 }
 
+/** Cancelled while it was recorded: its stream is forgotten. */
+function dismissed(id: string): boolean {
+  const it = db.prepare('select status from inbox where id = ?').get(id) as { status: string } | undefined;
+  if (it?.status !== 'dismissed') return false;
+  dropLive(id); return true;
+}
+
 /** One piece of audio, in order. A repeat of a piece already here is fine; a gap is refused (the phone then sends the
  *  whole recording instead). */
 export function addPcm(id: string, seq: number, pcm: Buffer): { ok: true } | { error: string; status: number } {
   const l = lives.get(id);
-  if (!l || l.ended) return { error: 'this recording is no longer streaming', status: 404 };
+  if (!l || l.ended || dismissed(id)) return { error: 'this recording is no longer streaming', status: 404 };
   if (seq < l.seq) return { ok: true };
   if (seq > l.seq) return { error: `missing piece ${l.seq}`, status: 409 };
   if (pcm.length % 2 || l.total + pcm.length > MAX_BYTES) return { error: 'bad or too long audio', status: 422 };
@@ -101,7 +109,7 @@ export function addPcm(id: string, seq: number, pcm: Buffer): { ok: true } | { e
 /** The recording ended after `pieces` pieces: keep the audio, transcribe what's left, put it together, route it. */
 export function endLive(id: string, pieces: number): { item: unknown } | { error: string; status: number } {
   const l = lives.get(id);
-  if (!l) return { error: 'this recording is no longer streaming', status: 404 };
+  if (!l || dismissed(id)) return { error: 'this recording is no longer streaming', status: 404 };
   if (pieces !== l.seq) return { error: `the Mac has ${l.seq} of ${pieces} pieces`, status: 409 };
   if (l.ended) return { item: db.prepare('select * from inbox where id = ?').get(id) };
   l.ended = true;
@@ -155,3 +163,27 @@ export function expireStale(nowMs = Date.now()) {
   }
 }
 setInterval(() => expireStale(), 30_000).unref();
+
+/** The companion stops: what arrived of a memo being streamed goes to the disk, for [recoverUnfinished] to go on with. */
+export function saveLives() {
+  for (const l of lives.values()) {
+    if (l.ended || l.total < BPS || dismissed(l.id)) continue;
+    keepAudio(`${l.id}.wav`, wavOf(pcmOf(l)));
+    set(l.id, { audio: `${l.id}.wav`, partial: 1 });
+  }
+}
+
+/** At the start: what the last companion was still recording, transcribing or sorting goes on from there. Nobody else works
+ *  on it any more, and until 2026-12-30 it showed a spinner for good (a restart in the middle of a memo, one day old). */
+export async function recoverUnfinished() {
+  const left = db.prepare("select id, status, text, audio from inbox where status in ('recording', 'transcribing', 'routing') order by created_at").all() as { id: string; status: string; text: string; audio: string | null }[];
+  for (const m of left) {
+    if (lives.has(m.id)) continue;   // one that has started since
+    const words = m.text.trim() && !onlyStock(m.text);
+    console.log(`[voice] ${m.id}: was ${m.status} when DevOS stopped, ${m.status !== 'routing' && m.audio ? 'transcribing its recording' : words ? 'sorting its words' : 'nothing of it is here'}`);
+    if (m.status !== 'routing' && m.audio && existsSync(`${AUDIO_DIR}${m.audio}`)) await transcribe(m.id);
+    // Only the words heard so far are here. The whole recording still takes over, if the phone has it (addVoiceMemo).
+    else if (words) { if (m.status !== 'routing') set(m.id, { partial: 1 }); await route(m.id); }
+    else set(m.id, { status: 'new', text: '', error: "This memo didn't arrive: DevOS restarted while it was being recorded. If your phone still has it, it's sent when the Mac answers; otherwise dismiss it." });
+  }
+}

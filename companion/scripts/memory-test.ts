@@ -40,5 +40,61 @@ check('reads of other projects are not carried over', !allow.some(a => a.startsW
 check('last answer no: shown as "you said no", not proposed', denied.includes('Bash(rm notes.txt)') && !allow.includes('Bash(rm notes.txt)'));
 check('labels are readable', p.allow.find(a => a.rule === 'Bash(npm test *)')?.label === 'Run: npm test …', p.allow.map(a => a.label).join(' | '));
 
+// As at the Mac (2026-12-22): attended sessions ask the phone before a push or deploy and leave server commands to the
+// developer's own rules; unattended runs refuse all of it. A heredoc's text and a commit message are not commands.
+{
+  const { guardFor } = await import('../src/memory.ts');
+  const decide = async (cmd: string, strict: boolean) => ((await guardFor(strict)({ tool_name: 'Bash', tool_input: { command: cmd } })) as any)?.hookSpecificOutput?.permissionDecision ?? 'rules';
+  const cases: [string, string, string][] = [   // command, attended, unattended
+    ["ssh prod-box 'docker logs --since 1h app-1 | tail -200'", 'rules', 'deny'],
+    ["ssh prod-box 'cd ~/apps/app && git pull && ./deploy.sh'", 'ask', 'deny'],
+    ["ssh prod-box 'sudo nginx -s reload'", 'ask', 'deny'],
+    ['./deploy.sh', 'ask', 'deny'],
+    ['npm run deploy', 'ask', 'deny'],
+    ['git push origin main', 'ask', 'deny'],
+    ['scp dist.zip prod-box:/tmp/', 'rules', 'deny'],
+    ["git commit -m 'deploy the ssh fix'", 'rules', 'rules'],
+    ["cat > notes.md <<'EOF'\nTo deploy: ssh prod-box ./deploy.sh\nEOF", 'rules', 'rules'],
+    ["echo 'ssh into the box later'", 'rules', 'rules'],
+    ['cat deploy.sh; ls -la', 'rules', 'rules'],
+    ['git add deploy.sh', 'rules', 'rules'],
+    ['bash scripts/deploy.sh', 'ask', 'deny'],
+    ['echo Blue > color.txt && ./deploy.sh', 'ask', 'deny'],
+    // Another risk in the same command must not hide the push or deploy (2026-12-23: these ran without asking).
+    ['git commit --amend --no-edit && git push origin main', 'ask', 'deny'],
+    ['git reset --hard origin/main && ./deploy.sh', 'ask', 'deny'],
+    ['git branch -D x; vercel --prod', 'ask', 'deny'],
+  ];
+  const wrong: string[] = [];
+  for (const [cmd, att, un] of cases) {
+    const a = await decide(cmd, false), u = await decide(cmd, true);
+    if (a !== att || u !== un) wrong.push(`${cmd.split('\n')[0]} → ${a}/${u}`);
+  }
+  check('attended: deploys and pushes ask, server commands follow your rules; unattended: refused', !wrong.length, wrong.join(' | '));
+}
+
+// With "Don't ask" on, the same: nothing that leaves this Mac passes because something else came first in the command.
+{
+  const { hardGuard } = await import('../src/agent.ts');
+  const decide = async (cmd: string, strict: boolean) => ((await hardGuard(strict)({ tool_name: 'Bash', tool_input: { command: cmd } })) as any)?.hookSpecificOutput?.permissionDecision ?? 'mac';
+  const cases: [string, string, string][] = [
+    ['git commit --amend --no-edit && git push origin main', 'ask', 'deny'], ['git reset --hard origin/main && ./deploy.sh', 'ask', 'deny'], ['git branch -D x; vercel --prod', 'ask', 'deny'],
+    ["rm -rf old && ssh prod-box 'rm -rf /srv/old'", 'mac', 'deny'], ['rm -rf build', 'mac', 'mac'], ["ssh prod-box 'docker logs app'", 'mac', 'deny']];
+  const wrong: string[] = []; for (const [cmd, att, un] of cases) { const a = await decide(cmd, false), u = await decide(cmd, true); if (a !== att || u !== un) wrong.push(`${cmd} → ${a}/${u}`); }
+  check('"Don\'t ask" on: a push or deploy still asks whatever else the command does', !wrong.length, wrong.join(' | '));
+}
+// The card's button says what the tap does (ADR 0019).
+{
+  const { outwardAction } = await import('../src/memory.ts');
+  const cases: [string, string | null][] = [
+    ['git push origin main', 'Push'], ['git add . && git commit -m "x" && git push -u origin main 2>&1 | tail -3', 'Push'], ['git push --force-with-lease', 'Force push'], ['git push -f origin main', 'Force push'],
+    ['git push origin :old', 'Force push'], ['git push --follow-tags', 'Push'], ['npm publish', 'Publish'], ['./deploy.sh', 'Deploy'], ['git push && vercel --prod', 'Push and deploy'],
+    ["ssh seeb-prod 'cd /var/www/x && git checkout -- dist && git pull --ff-only origin main && npm run build'", 'Deploy'], ['gh pr create --fill', 'Go ahead'], ['docker push x/y', 'Push'],
+    ["ssh prod 'docker logs app'", null], ['rm -rf x', null], ['git commit -m "push it"', null], ["cat > n.md <<'EOF'\ngit push\nEOF", null]];
+  const wrong = cases.filter(([c, a]) => outwardAction(c) !== a).map(([c]) => `${c} → ${outwardAction(c)}`);
+  check('each push, deploy or publish gets its own button', !wrong.length, wrong.join(' | '));
+}
+
 console.log(results.join('\n'));
 console.log(`${results.filter(x => x.startsWith('PASS')).length}/${results.length} passed`);
+process.exit(results.every(x => x.startsWith('PASS')) ? 0 : 1);

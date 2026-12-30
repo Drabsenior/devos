@@ -54,9 +54,25 @@ export function bindHost(): string | null {
 }
 
 /** Environment for agents: none of the companion's own CLAUDE* variables (one can be a session token). */
+let shellPath: string | null | undefined;
+/** The PATH a terminal on this Mac has (the login shell's). The LaunchAgent starts with a short one, so sessions from the
+ *  phone couldn't find flutter or tools installed under nvm's Node (2026-12-22: measured against `claude` in a terminal). */
+export function loginPath(): string | null {
+  if (shellPath !== undefined) return shellPath;
+  try {
+    const out = execFileSync(process.env.SHELL || '/bin/zsh', ['-ilc', 'printf "__P__%s__P__" "$PATH"'],
+      { encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'ignore'] });
+    shellPath = out.match(/__P__(.*)__P__/s)?.[1]?.trim() || null;
+  } catch { shellPath = null; }
+  return shellPath;
+}
+
 export function agentEnv(): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !/^CLAUDE/i.test(k)) env[k] = v;
+  // The terminal's PATH first, then anything only the companion has; Claude Code adds its own guard folder per session.
+  const dirs = [...(loginPath() ?? '').split(':'), ...(env.PATH ?? '').split(':')].filter(d => d && !d.includes('/.claude/rm-guard/'));
+  if (dirs.length) env.PATH = [...new Set(dirs)].join(':');
   // Tests only: fewer API retries, so a simulated outage ends in minutes, not ~3.5 (spike 07).
   if (process.env.DEVOS_AGENT_MAX_RETRIES) env.CLAUDE_CODE_MAX_RETRIES = process.env.DEVOS_AGENT_MAX_RETRIES;
   return env;

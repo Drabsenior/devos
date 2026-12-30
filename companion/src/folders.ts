@@ -2,13 +2,13 @@
 // work in one too). Linking makes a folder readable by the code chat, inside its fence (no secret files, git's read
 // commands only). Only when the developer also turns on "Tasks can work here" do tasks run for it, each in its own git
 // worktree on its own branch: the developer's checkout is touched only by a merge they tap, and nothing is ever pushed.
-import { existsSync, readFileSync, realpathSync, statSync, type Dirent } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync, type Dirent } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join, sep } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { db, now } from './db.ts';
 import { emit } from './events.ts';
-import { PROJECTS_DIR } from './config.ts';
+import { DATA, PROJECTS_DIR } from './config.ts';
 
 const HOME = realpathSync(homedir());
 db.exec('create table if not exists projects (name text primary key, description text not null, updated_at text not null)');   // also made in ideas.ts; this may load first
@@ -18,7 +18,7 @@ if (!pcols.has('works')) db.exec('alter table projects add column works integer 
 
 /** Never offered or linked: system and secret places. */
 const OFF = /^(Library|Applications|Pictures|Music|Movies|Public|\.Trash)$|^\./;
-const short = (p: string) => p.startsWith(HOME) ? `~${p.slice(HOME.length)}` : p;
+const short = (p: string) => p === HOME || p.startsWith(HOME + sep) ? `~${p.slice(HOME.length)}` : p;
 
 /** Git repositories in the home folder and the usual code folders (two levels), newest first. Names and paths only. */
 // macOS asks the user before any program reads these (a privacy prompt), and the reading program waits until someone
@@ -54,6 +54,15 @@ export async function findRepos(fresh = false): Promise<{ path: string; name: st
 }
 
 /** Link (or with null, unlink) a project to a folder on the Mac: a git repository inside the home folder. */
+/** A folder under ~/Desktop, ~/Documents or ~/Downloads: macOS asks on the Mac's screen before anyone reads there,
+ *  so DevOS doesn't (no git, no shell). Returns the guarded folder's name, or null. */
+export function guardedTop(dir: string): string | null {
+  const home = homedir();
+  if (!dir.startsWith(home + sep)) return null;
+  const top = dir.slice(home.length + 1).split(sep)[0];
+  return PROTECTED.test(top) ? top : null;
+}
+
 export function linkFolder(project: string, path: string | null, work = false) {
   if (!db.prepare('select 1 from projects where name = ?').get(project)) {
     db.prepare("insert into projects (name, description, updated_at, kind) values (?, '', ?, 'ideas')").run(project, now());
@@ -67,7 +76,9 @@ export function linkFolder(project: string, path: string | null, work = false) {
   const parts = real.slice(HOME.length + 1).split(sep);
   if (parts.some(part => OFF.test(part))) throw new Error('that folder can\'t be linked');
   if (PROTECTED.test(parts[0])) throw new Error(`macOS guards ~/${parts[0]}: DevOS doesn't read there. Move the project out of it to link it.`);
-  if (!statSync(real).isDirectory() || !existsSync(join(real, '.git'))) throw new Error('pick a project folder (a git repository)');
+  if (!statSync(real).isDirectory()) throw new Error('pick a project folder');
+  // Without git a folder can still be read (2026-12-23: two of the developer's apps have none); a task needs its own branch.
+  if (work && !existsSync(join(real, '.git'))) throw new Error(`${short(real)} isn't a git repository: Claude can read it, but tasks need git, for a branch of their own`);
   if (work && existsSync(join(PROJECTS_DIR, project, '.git'))) throw new Error(`${project} already has a sandbox copy that tasks work in`);
   db.prepare('update projects set folder = ?, works = ?, updated_at = ? where name = ?').run(real, work ? 1 : 0, now(), project);
   emit(null, 'projects', {});
@@ -79,6 +90,12 @@ export function linkedFolder(project: string): string | null {
   const r = db.prepare('select folder from projects where name = ?').get(project) as { folder: string | null } | undefined;
   if (!r?.folder) return null;
   try { return realpathSync(r.folder); } catch { return null; }
+}
+/** Every other project's linked folder: what a code chat may read besides its own project. */
+export function otherFolders(except: string | null): { name: string; folder: string }[] {
+  return (db.prepare('select name from projects where folder is not null order by name').all() as { name: string }[])
+    .filter(p => p.name !== except).map(p => ({ name: p.name, folder: linkedFolder(p.name) }))
+    .filter((p): p is { name: string; folder: string } => !!p.folder);
 }
 export const linkedShort = (project: string) => { const f = linkedFolder(project); return f ? short(f) : null; };
 
@@ -123,6 +140,14 @@ export function setEnvAll(on: boolean) {
 
 export const worksHere = (project: string) => !!(db.prepare('select works from projects where name = ?').get(project) as { works: number } | undefined)?.works;
 
+/** Why tasks can't work in a project's linked folder, and what fixes it. The switch alone can't without git. */
+export function whyNoTasks(project: string): string {
+  const folder = linkedFolder(project);
+  return folder && !existsSync(join(folder, '.git'))
+    ? `Tasks can't work in ${project}: its folder isn't a git repository, and each task needs a branch of its own. Ask Claude in this project's chat to set up git, then turn on "Tasks can work here" on its page.`
+    : `Tasks can't work in ${project} yet: turn on "Tasks can work here" on its page.`;
+}
+
 /** Projects whose real folder tasks may work in (linked, "Tasks can work here" on, folder still there). */
 export function workingProjects(): string[] {
   return (db.prepare('select name from projects where works = 1 and folder is not null').all() as { name: string }[])
@@ -136,11 +161,44 @@ export function repoDir(project: string): string | null {
   return worksHere(project) ? linkedFolder(project) : null;
 }
 
+/** Where every project's code is, a line each ("- shop-api: ~/shop-api"): what Claude needs to look in another project
+ *  without searching the home folder for it (43 s in a test on 2026-12-23, and such a search can walk into ~/Desktop). */
+export function projectFolders(): string {
+  const linked = (db.prepare('select name from projects where folder is not null').all() as { name: string }[]).map(r => r.name);
+  const sandbox = existsSync(PROJECTS_DIR) ? readdirSync(PROJECTS_DIR).filter(n => !n.startsWith('.') && existsSync(join(PROJECTS_DIR, n, '.git'))) : [];
+  return [...new Set([...sandbox, ...linked])].sort()
+    .flatMap(n => { const dir = repoDir(n) ?? linkedFolder(n); return dir ? [`- ${n}: ${short(dir)}`] : []; }).join('\n');
+}
+
 /** A real project of the developer's (not a sandbox copy): tasks there are held to stricter rules. */
 export const isReal = (project: string) => !existsSync(join(PROJECTS_DIR, project, '.git')) && worksHere(project) && !!linkedFolder(project);
 
-/** Secret files: never read or changed by the code chat or by tasks. */
-export const SECRET = /(^|\/)(\.env[^/]*|[^/]*\.env(\.[^/]*)?|.*\.(pem|key|p12|keystore|jks)|id_(rsa|ed25519)[^/]*|\.npmrc|\.netrc|credentials[^/]*|secrets?[^/]*|service-account[^/]*\.json|google-services\.json)$/i;
+/** Secret files: the assessments (which run by themselves) never read them; with "Don't ask" off, a task asks first. */
+export const SECRET = /(^|\/)(\.env[^/]*|[^/]*\.env(\.[^/]*)?|.*\.(pem|key|p12|keystore|jks)|id_(rsa|ed25519)[^/]*|\.npmrc|\.netrc|credentials[^/]*|secrets?[^/]*|[^/]*(service-account|firebase-adminsdk)[^/]*\.json|google-services\.json)$/i;
+
+const DEVOS_DATA = realpathSync(DATA);
+/** A path as Claude writes it ("src/a.ts", "~/Code/app", "../api"), from a folder. */
+export const absPath = (from: string, path: string) => resolve(from, path.replace(/^~(?=\/|$)/, HOME));
+const any = (re: RegExp, s: string) => new RegExp(re.source, 'i').test(s);   // the Mac's disk ignores case: ~/library is ~/Library
+/** Why an assessment (read-only, run by itself on text from the CRM) can't look at a path, or null when it can. It may
+ *  look anywhere on the Mac, in every project, except secrets, the places in the home folder
+ *  that hold logins and settings, and folders where macOS asks on the Mac's screen first. `search`: a search from there
+ *  down, so not the whole home folder either (it would walk into those). */
+export function closedToAssess(from: string, path: string, search = false): string | null {
+  const why = (p: string): string | null => {
+    if (SECRET.test(p)) return 'secrets (.env, keys) stay unread';
+    if (p === DEVOS_DATA || p.startsWith(DEVOS_DATA + sep)) return "DevOS's own data (its token and keys) stays unread";
+    if (/^\/(Volumes|System\/Volumes)(\/|$)/i.test(p)) return 'other disks are not read here';
+    if (search && (p === '/' || (HOME + sep).startsWith(p + sep))) return "that's too wide to search: name a project's folder";
+    if (!p.startsWith(HOME + sep)) return null;
+    const top = p.slice(HOME.length + 1).split(sep)[0];
+    if (any(PROTECTED, top)) return `macOS asks on the Mac's screen before any program reads ~/${top}`;
+    return any(OFF, top) ? `~/${top} is where the Mac keeps settings and logins` : null;
+  };
+  const abs = absPath(from, path);
+  const no = why(abs); if (no) return no;   // before touching it: even resolving a path in ~/Desktop can wait on the Mac's screen
+  try { return why(realpathSync.native(abs)); } catch { return null; }   // where links lead, in the disk's own spelling
+}
 
 /** Which repository a folder belongs to: a git worktree belongs to its main checkout; a clone to its origin
  *  (owner/name). Read from the .git files, without running git. */

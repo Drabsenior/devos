@@ -9,12 +9,14 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import { CLAUDE_BIN, MODEL, agentEnv } from './config.ts';
 import { db, now, getTask } from './db.ts';
 import { emit, subscribe } from './events.ts';
-import { linkedFolder, repoDir } from './folders.ts';
-import { codeGuard, say } from './chat.ts';
+import { linkedFolder, projectFolders, repoDir } from './folders.ts';
+import { codeGuard, say, INVESTIGATE_MINUTES, STOPPED } from './chat.ts';
+import { execFileSync } from 'node:child_process';
 import { startTask, resume } from './agent.ts';
 import { setAutoRun } from './autorun.ts';
 import { notify } from './push.ts';
 import { cutcrm } from './sources/cutcrm.ts';
+import { standing } from './checks.ts';
 
 /** One piece of work as the other system has it. */
 export type Item = { externalId: string; title: string; description: string; type: string | null; contact: string | null;
@@ -35,7 +37,9 @@ db.exec(`
     priority integer, priority_why text, task_id text, background integer not null default 0,
     crm_done_at text, done_at text, created_at text not null, updated_at text not null, hash text);
 `);
-if (!new Set((db.prepare('pragma table_info(activities)').all() as { name: string }[]).map(c => c.name)).has('chat_id')) db.exec('alter table activities add column chat_id text');
+{ const have = new Set((db.prepare('pragma table_info(activities)').all() as { name: string }[]).map(c => c.name));
+  // investigate: queued, running, done or failed (below); its note: the finding's first line, or why it failed.
+  for (const c of ['chat_id', 'investigate', 'investigate_at', 'investigated_at', 'investigate_note']) if (!have.has(c)) db.exec(`alter table activities add column ${c} text`); }
 
 export type Source = { id: string; kind: string; name: string; project: string; config: string; every_hours: number; enabled: number;
   last_run: string | null; last_ok: string | null; last_error: string | null; next_run: string | null; last_new: number | null };
@@ -43,7 +47,8 @@ export type Activity = { id: string; source: string; external_id: string; projec
   type: string | null; contact: string | null; assigned_by: string | null; deadline: string | null; notes: string | null; why: string | null;
   crm_open: number; status: string; assessment: string | null; assess_error: string | null; assessed_at: string | null; assess_usd: number | null;
   priority: number | null; priority_why: string | null; task_id: string | null; background: number; crm_done_at: string | null;
-  done_at: string | null; created_at: string; updated_at: string; hash: string | null; chat_id: string | null };
+  done_at: string | null; created_at: string; updated_at: string; hash: string | null; chat_id: string | null;
+  investigate: string | null; investigate_at: string | null; investigated_at: string | null; investigate_note: string | null };
 
 const ADAPTERS: Record<string, (cfg: any) => Adapter> = { cutcrm };
 /** For tests: a stand-in for a real system. */
@@ -59,7 +64,7 @@ const getRow = (id: string) => db.prepare('select * from activities where id = ?
 /** For the phone: the assessment parsed, the task's status alongside. */
 export function view(a: Activity) {
   const t = a.task_id ? getTask(a.task_id) : undefined;
-  return { ...a, assessment: a.assessment ? JSON.parse(a.assessment) : null, task_status: t?.status ?? null, source_name: getSource(a.source)?.name ?? a.source };
+  return { ...a, assessment: a.assessment ? JSON.parse(a.assessment) : null, task_status: t?.status ?? null, source_name: getSource(a.source)?.name ?? a.source, check: standing('activity', a) };
 }
 export const getActivity = (id: string) => { const a = getRow(id); return a ? view(a) : undefined; };
 export const listActivities = (project?: string) => (db.prepare(`select * from activities ${project ? 'where project = ?' : ''}
@@ -154,6 +159,7 @@ export async function assessQueue() {
 
 const ASSESS_SYSTEM = `You assess one piece of work from the developer's CRM against their codebase, for them to read on their phone.
 Read the code to find out (read-only: search, read files, read-only git and shell commands; never change anything).
+When part of it lives in another of their projects (the backend this frontend calls), look there too: the folders are listed below.
 Work out: what is being asked; whether it is already built ("yes"), partly built ("partly"), not built ("no") or you can't tell ("unclear");
 for a problem report, what is most likely wrong and where; how to do or fix it (the files, the approach, the size of the job).
 Be concrete and short. Name files. Don't pad. If the request isn't about this codebase (a call to make, an account to set up), say so.
@@ -177,7 +183,7 @@ export async function assess(id: string) {
   const prompt = activityText(a) + (talk ? `\n\nThe developer talked it through (their word wins on what they want; the latest word wins):\n\n${talk}` : '') + '\n\nAssess it against the code in this folder.';
   let text = '', usd = 0;
   try {
-    for await (const m of query({ prompt, options: { pathToClaudeCodeExecutable: CLAUDE_BIN, model: MODEL, systemPrompt: ASSESS_SYSTEM, cwd: root,
+    for await (const m of query({ prompt, options: { pathToClaudeCodeExecutable: CLAUDE_BIN, model: MODEL, systemPrompt: `${ASSESS_SYSTEM}\n\nTheir projects on this Mac:\n${projectFolders()}`, cwd: root,
       tools: ['Read', 'Grep', 'Glob', 'Bash'], canUseTool: guard, hooks: { PreToolUse: [{ hooks: [hook] }] }, permissionMode: 'default',
       maxTurns: 24, settingSources: [], persistSession: false, env: agentEnv() } as any })) {
       if (m.type === 'result') { text = String((m as any).result ?? ''); usd = (m as any).total_cost_usd ?? 0; }
@@ -212,9 +218,9 @@ function conversation(a: Activity): string {
 }
 
 /** Talk about it: add detail, or push back on the assessment. Claude can look in the project's code (read-only). */
-export function activitySay(id: string, text: string) {
+export function activitySay(id: string, text: string, late = false) {
   const a = getRow(id); if (!a) throw new Error('no such activity');
-  const r = say(a.chat_id, text, a.project, null, true, id);
+  const r = say(a.chat_id, text, a.project, null, true, id, { late });
   if (!a.chat_id) save(id, { chat_id: r.chat.id });
   return r;
 }
@@ -222,14 +228,14 @@ export function activitySay(id: string, text: string) {
 // ---- Doing it ----
 /** Build it: a task in the project with the activity and its assessment. In the background it waits for an
  *  automatic run (when your usage has room) and asks on the phone when it needs you. */
-export function startBuild(id: string, background = false) {
+export function startBuild(id: string, background = false, extra = '') {
   const a = getRow(id); if (!a) throw new Error('no such activity');
   if (a.task_id) { const t = getTask(a.task_id); if (t && !['discarded', 'failed', 'interrupted'].includes(t.status)) throw new Error('it already has a task'); }
   const r = a.assessment ? JSON.parse(a.assessment) : null;
   const prompt = `${activityText(a)}${r ? `\n\nAn assessment of the code (read-only) found:\n- Built: ${r.built}\n- Today: ${r.state}${r.wrong ? `\n- Likely wrong: ${r.wrong}` : ''}\n- How: ${r.fix}` : ''}
 
 ${conversation(a) ? `The developer talked it through on their phone. The conversation, whose decisions win over the request and the
-assessment above, including anything they added beyond the original request (they decide the scope; the latest word wins):\n\n${conversation(a)}\n\n` : ''}Do this work in the codebase. Check the assessment against the code yourself before relying on it. Keep the change focused on this
+assessment above, including anything they added beyond the original request (they decide the scope; the latest word wins):\n\n${conversation(a)}\n\n` : ''}${extra ? `The developer's instruction for this build: ${extra}\n\n` : ''}Do this work in the codebase. Check the assessment against the code yourself before relying on it. Keep the change focused on this
 request. If something is unclear or a decision is the developer's (behaviour a client will see, data changes, anything risky), ask
 before doing it. Run the relevant checks or tests before you finish, and end with what you changed and how to verify it.`;
   let t = startTask(a.project, prompt, background);
@@ -269,8 +275,95 @@ export async function markDoneThere(id: string) {
   return save(id, { crm_open: 0, crm_done_at: now(), ...(a.status === 'done' ? {} : { status: 'done', done_at: now() }) });
 }
 
-/** Several at once from the phone: assess, build, background on/off, done. */
+// ---- Investigate (asked 2026-12-24: "an ingest button for the activities I select, in a queue, or all of them; it gives me
+// what's going on with the code behind it … the issue was this, this and this, and a build fix, or a question it wants
+// cleared up … so I give the word on all of them; queue these so there's no stress on my Mac and it doesn't crash").
+// Claude Code reads the code for one activity at a time, read-only (chat.ts), and answers in that activity's conversation
+// with buttons for the next step. One at a time, never beside more than one other Claude run, never when memory is low.
+const INVESTIGATE_SAYS = "Investigate this in the code: what's going on, the cause, and how to fix it. Ask me what you need to know.";
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+
+/** Queue them in the order given, after those already waiting (on = false: take them off the queue). */
+export function investigate(ids: string[], on = true) {
+  const t0 = Date.now();
+  const out = ids.map((id, i) => {
+    const a = getRow(id); if (!a) return { id, error: 'no such activity' };
+    if (!on) return a.investigate === 'queued' ? save(id, { investigate: a.investigated_at ? 'done' : null, investigate_at: null, investigate_note: null }) : view(a);
+    if (a.investigate === 'queued' || a.investigate === 'running') return view(a);
+    if (!(repoDir(a.project) ?? linkedFolder(a.project))) return { id, error: `${a.project} has no code folder on this Mac` };
+    return save(id, { investigate: 'queued', investigate_at: new Date(t0 + i).toISOString(), investigate_note: null });
+  });
+  if (on) void investigateQueue();
+  return out;
+}
+
+/** Why the next one waits, or null: at most one other Claude run on the Mac (a build, a chat), and memory not low. */
+export function macBusy(): string | null {
+  const builds = (db.prepare("select count(*) n from tasks where status = 'running'").get() as { n: number }).n;
+  const chats = (db.prepare("select count(*) n from chat_messages where status = 'writing'").get() as { n: number }).n;
+  if (builds + chats >= 2) return `waiting for room: ${[builds && `${builds} build${builds > 1 ? 's' : ''}`, chats && `${chats} ${chats > 1 ? 'chats' : 'chat'}`].filter(Boolean).join(' and ')} running`;
+  let free = 100;   // macOS's own measure: the "memory free percentage" memory_pressure prints
+  try { free = Number(execFileSync('sysctl', ['-n', 'kern.memorystatus_level'], { encoding: 'utf8', timeout: 5_000 }).trim()) || 100; } catch { /* not on macOS */ }
+  return free < 20 ? `waiting for room: the Mac's memory is low (${free}% free)` : null;
+}
+
+let investigating = false;
+export async function investigateQueue() {
+  if (investigating) return; investigating = true;
+  const batch: string[] = [];
+  try {
+    for (;;) {
+      const next = () => db.prepare("select * from activities where investigate = 'queued' order by investigate_at limit 1").get() as Activity | undefined;
+      let a = next(); if (!a) break;
+      for (let why = macBusy(); why; why = macBusy()) {   // wait, and say so on the one that's next
+        if (a.investigate_note !== why) a = save(a.id, { investigate_note: why }) as unknown as Activity;
+        await sleep(30_000);
+        a = next(); if (!a) break;
+      }
+      if (!a) break;
+      batch.push(a.id);
+      await investigateOne(a.id).catch(e => save(a!.id, { investigate: 'failed', investigated_at: now(), investigate_note: (e as Error).message.slice(0, 300) }));
+      await sleep(5_000);   // a breather between two
+    }
+  } finally { investigating = false; }
+  if (!batch.length || db.prepare("select 1 from activities where investigate in ('queued', 'running') limit 1").get()) return;
+  const rows = batch.map(id => getRow(id)).filter((a): a is Activity => !!a && a.investigate === 'done');
+  const asks = rows.filter(a => (db.prepare("select options from chat_messages where chat_id = ? and role = 'claude' order by at desc limit 1").get(a.chat_id) as { options: string | null } | undefined)?.options).length;
+  if (rows.length) void notify('DevOS', `Investigated ${rows.length} ${rows.length === 1 ? 'activity' : 'activities'}: read ${rows.length === 1 ? 'it' : 'them'} and give your word${asks ? ` (${asks} with a question or a choice for you)` : ''}.`,
+    { screen: 'activities', show: 'word', ...(new Set(rows.map(a => a.project)).size === 1 ? { project: rows[0].project } : {}) }, 'investigations').catch(() => 0);
+}
+
+/** One investigation: the tap goes into the activity's conversation, Claude answers there (read-only), and the first
+ *  line of its answer becomes the activity's note. */
+async function investigateOne(id: string) {
+  const a = getRow(id); if (!a) return;
+  if (a.chat_id && db.prepare("select 1 from chat_messages where chat_id = ? and status = 'writing'").get(a.chat_id))
+    throw new Error('Its conversation was busy answering something else: investigate it again.');
+  const r = say(a.chat_id, INVESTIGATE_SAYS, a.project, null, true, id, { investigate: true });
+  const reply = r.messages.at(-1)!;
+  save(id, { investigate: 'running', investigate_note: null, ...(a.chat_id ? {} : { chat_id: r.chat.id }) });
+  const until = Date.now() + (INVESTIGATE_MINUTES + 2) * 60_000;
+  for (;;) {
+    await sleep(2_000);
+    const m = db.prepare('select status, text, error from chat_messages where id = ?').get(reply.id) as { status: string; text: string; error: string | null } | undefined;
+    if (!m) throw new Error('Its answer is gone (the conversation was deleted?)');
+    if (m.status === 'writing') { if (Date.now() > until) throw new Error('No answer in time'); continue; }
+    if (getRow(id)?.investigate !== 'running') return;   // taken off meanwhile
+    const first = m.text.split('\n').map(l => l.replace(/[*_`#>]/g, '').trim()).find(Boolean) ?? '';
+    if (m.text.split('\n').some(l => l.startsWith(STOPPED))) {   // their Stop on its reply: what it got to is no finding
+      save(id, { investigate: 'failed', investigated_at: now(), investigate_note: 'You stopped it.' });
+      return;
+    }
+    save(id, m.status === 'done' && first
+      ? { investigate: 'done', investigated_at: now(), investigate_note: first.slice(0, 240) }
+      : { investigate: 'failed', investigated_at: now(), investigate_note: (m.error ?? 'It came back empty').slice(0, 300) });
+    return;
+  }
+}
+
+/** Several at once from the phone: investigate, assess, build, background on/off, done. */
 export async function bulk(ids: string[], action: string, on = true) {
+  if (action === 'investigate') return investigate(ids, on);
   const out = [];
   for (const id of ids) {
     try {
@@ -302,6 +395,8 @@ function followTasks() {
 /** Every 5 minutes: pull the sources that are due. Assessments left half-done by a restart start again. */
 export function startIngest() {
   db.prepare("update activities set status = 'new' where status = 'assessing'").run();
+  // An investigation cut off by a restart (its answer was marked as cut off, db.ts) goes again, first in line.
+  db.prepare("update activities set investigate = 'queued', investigate_at = '0' || coalesce(investigate_at, '') where investigate = 'running'").run();
   followTasks();
   const tick = () => {
     for (const s of listSources()) {
@@ -309,6 +404,7 @@ export function startIngest() {
       void pull(s.id).catch(e => console.error(`[ingest] ${s.name}: ${(e as Error).message}`));
     }
     void assessQueue();
+    void investigateQueue();
   };
   setTimeout(tick, 15_000).unref();
   setInterval(tick, 5 * 60_000).unref();

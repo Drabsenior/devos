@@ -5,6 +5,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"net"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +28,8 @@ type event struct {
 	DNS     string `json:"dns,omitempty"`
 	AuthURL string `json:"auth_url,omitempty"`
 	Msg     string `json:"msg,omitempty"`
+	ID      string `json:"id,omitempty"`    // dial: the request it answers
+	Local   string `json:"local,omitempty"` // dial: where on 127.0.0.1 the link listens
 }
 
 var outMu sync.Mutex
@@ -76,9 +80,31 @@ func main() {
 		},
 	}
 
-	// The companion owns this process: when it goes away, so do we.
+	// The companion owns this process: commands come on stdin, one JSON line each, and when it goes away (EOF), so
+	// do we. {"cmd":"dial","id":"..","remote":"100.x.y.z:port"}: a link out to a device on the tailnet (2026-12-18,
+	// spike 12: adb to the phone for flutter run), listening on 127.0.0.1 only. {"cmd":"undial","id":".."} closes it.
 	go func() {
-		io.Copy(io.Discard, os.Stdin)
+		sc := bufio.NewScanner(os.Stdin)
+		for sc.Scan() {
+			var c struct {
+				Cmd, ID, Remote string
+				Port            int // dial: the local port to listen on (0: any); the same port keeps adb's serial
+			}
+			if json.Unmarshal(sc.Bytes(), &c) != nil {
+				continue
+			}
+			switch c.Cmd {
+			case "dial":
+				go dialOut(s, c.ID, c.Remote, c.Port)
+			case "undial":
+				dialMu.Lock()
+				if l := dials[c.ID]; l != nil {
+					l.Close()
+					delete(dials, c.ID)
+				}
+				dialMu.Unlock()
+			}
+		}
 		s.Close()
 		os.Exit(0)
 	}()
@@ -101,6 +127,7 @@ func main() {
 			return
 		}
 		var last event
+		lastPeers := ""
 		for {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			st, err := lc.Status(ctx)
@@ -127,10 +154,52 @@ func main() {
 					emit(e)
 					last = e
 				}
+				// The other devices it sees, logged when that changes (2026-12-23: the phone was stuck on
+				// "Connecting" and there was no way to tell from the Mac whether the tailnet saw it at all).
+				var ps []string
+				for _, p := range st.Peer {
+					how := "offline"
+					if p.Online {
+						how = "online"
+					}
+					if p.CurAddr != "" {
+						how += ", direct"
+					} else if p.Active && p.Relay != "" {
+						how += ", through relay " + p.Relay
+					}
+					ps = append(ps, fmt.Sprintf("%s (%s): %s", p.HostName, p.OS, how))
+				}
+				sort.Strings(ps)
+				if j := strings.Join(ps, "; "); j != lastPeers {
+					emit(event{Kind: "log", Msg: "devices: " + j})
+					lastPeers = j
+				}
 			}
 			time.Sleep(2 * time.Second)
 		}
 	}()
+
+	// More ports, each to the same port on 127.0.0.1 (the companion's previews, 2026-12-18).
+	for _, p := range strings.Split(os.Getenv("DEVOS_NET_EXTRA_PORTS"), ",") {
+		p = strings.TrimSpace(p)
+		if p == "" || p == port {
+			continue
+		}
+		xl, err := s.Listen("tcp", ":"+p)
+		if err != nil {
+			emit(event{Kind: "error", Msg: "listen " + p + ": " + err.Error()})
+			continue
+		}
+		go func(l net.Listener, t string) {
+			for {
+				c, err := l.Accept()
+				if err != nil {
+					return
+				}
+				go forward(c, t)
+			}
+		}(xl, "127.0.0.1:"+p)
+	}
 
 	for {
 		c, err := ln.Accept()
@@ -142,18 +211,75 @@ func main() {
 	}
 }
 
-// forward pipes one tailnet connection to the companion, both ways, until either side closes.
-func forward(c net.Conn, target string) {
-	defer c.Close()
-	t, err := net.DialTimeout("tcp", target, 5*time.Second)
-	if err != nil {
+var (
+	dialMu sync.Mutex
+	dials  = map[string]net.Listener{}
+	// Only devices on the tailnet: Tailscale's IPv4 range and IPv6 prefix.
+	tailnet4 = mustCIDR("100.64.0.0/10")
+	tailnet6 = mustCIDR("fd7a:115c:a1e0::/48")
+)
+
+func mustCIDR(s string) *net.IPNet { _, n, _ := net.ParseCIDR(s); return n }
+
+// dialOut listens on a free port on 127.0.0.1 and pipes each connection to remote, a device on the tailnet.
+func dialOut(s *tsnet.Server, id, remote string, port int) {
+	host, _, err := net.SplitHostPort(remote)
+	ip := net.ParseIP(host)
+	if err != nil || ip == nil || !(tailnet4.Contains(ip) || tailnet6.Contains(ip)) {
+		emit(event{Kind: "dial", ID: id, Msg: "only tailnet addresses (100.64.0.0/10, fd7a:115c:a1e0::/48)"})
 		return
 	}
+	dialMu.Lock()
+	if old := dials[id]; old != nil { // a new dial replaces the old link (and frees its port first)
+		old.Close()
+		delete(dials, id)
+	}
+	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err == nil {
+		dials[id] = l
+	}
+	dialMu.Unlock()
+	if err != nil {
+		emit(event{Kind: "dial", ID: id, Msg: err.Error()})
+		return
+	}
+	emit(event{Kind: "dial", ID: id, Local: l.Addr().String()})
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			t, err := s.Dial(ctx, "tcp", remote)
+			cancel()
+			if err != nil {
+				emit(event{Kind: "log", Msg: "dial " + remote + ": " + err.Error()})
+				c.Close()
+				return
+			}
+			pipe(c, t)
+		}()
+	}
+}
+
+// forward pipes one tailnet connection to the companion, both ways, until either side closes.
+func forward(c net.Conn, target string) {
+	t, err := net.DialTimeout("tcp", target, 5*time.Second)
+	if err != nil {
+		c.Close()
+		return
+	}
+	pipe(c, t)
+}
+
+func pipe(c, t net.Conn) {
+	defer c.Close()
 	defer t.Close()
 	done := make(chan struct{}, 2)
 	go func() {
 		io.Copy(t, c)
-		if tc, ok := t.(*net.TCPConn); ok {
+		if tc, ok := t.(interface{ CloseWrite() error }); ok {
 			tc.CloseWrite()
 		}
 		done <- struct{}{}

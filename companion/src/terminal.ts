@@ -14,7 +14,8 @@ import serializePkg from '@xterm/addon-serialize';
 import { agentEnv, PROJECTS_DIR } from './config.ts';
 import { getTask } from './db.ts';
 import { listProjects } from './agent.ts';
-import { repoDir } from './folders.ts';
+import { repoDir, guardedTop } from './folders.ts';
+import { projectFolder } from './context.ts';
 const { Terminal } = headlessPkg as any;
 const { SerializeAddon } = serializePkg as any;
 
@@ -67,8 +68,12 @@ export function openTerminal(o: { project?: string; task_id?: string }): ReturnT
     if (!t.worktree || !existsSync(t.worktree)) throw new Error("the task's copy of the project is gone");
     cwd = t.worktree; label = `${t.project} · task ${t.id}`;
   } else if (o.project) {
-    if (!listProjects().includes(o.project)) throw new Error('no such project');
-    cwd = repoDir(o.project)!; label = o.project;
+    // A project with code here (linked, or one you run Claude Code in on the Mac): its own folder, as in your terminal.
+    const dir = listProjects().includes(o.project) ? repoDir(o.project) : projectFolder(o.project);
+    if (!dir || !existsSync(dir)) throw new Error(`${o.project} has no folder on this Mac`);
+    const top = guardedTop(dir);
+    if (top) throw new Error(`${o.project} is in ~/${top}, which macOS guards: DevOS doesn't open a shell there. Move it out of ~/${top} to use it here.`);
+    cwd = dir; label = o.project;
   }
   const id = randomBytes(4).toString('hex');
   const cols = 80, rows = 24;

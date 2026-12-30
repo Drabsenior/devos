@@ -15,6 +15,8 @@ git('init', '-q', '-b', 'main'); writeFileSync(`${scratch}/projects/demo/README.
 git('-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-q', '-m', 'init');
 
 const { db, now, getTask } = await import('../src/db.ts');
+// Builds run on the Mac's model and effort by default (claude.ts): tests pin the small one.
+await (await import('../src/claude.ts')).setClaudeChoice('haiku', 'low');
 const agent = await import('../src/agent.ts');
 const auto = await import('../src/autorun.ts');
 import('../src/usage.ts');

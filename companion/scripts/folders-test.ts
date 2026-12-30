@@ -1,4 +1,4 @@
-// Linking a real project folder for "Look in the code" (read-only). Uses a throwaway repo made for the test inside the
+// Linking a real project folder, so a chat about it works there ("Full access"). Uses a throwaway repo made for the test inside the
 // sandbox (never one of the developer's real projects), then removes it. One Sonnet code answer.
 // Usage: npx tsx scripts/folders-test.ts <scratch dir>
 import { rmSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -11,11 +11,11 @@ process.env.DEVOS_DATA = `${scratch}/data/`; process.env.DEVOS_PROJECTS = `${scr
 const repo = `${homedir()}/devos-spike-sandbox/linked-folder-test`;
 rmSync(repo, { recursive: true, force: true }); mkdirSync(`${repo}/src`, { recursive: true });
 writeFileSync(`${repo}/src/alerts.js`, `// Critical alerts\nexport async function onWithdrawal(w) {\n  await push(w.driverId, 'Withdrawal sent');\n  // TODO: SMS for withdrawals\n}\n`);
-writeFileSync(`${repo}/.env`, 'SMS_API_TOKEN=do-not-read-me\n');
+writeFileSync(`${repo}/.env`, 'SMS_API_TOKEN=made-up-token\n');
 const git = (...a: string[]) => execFileSync('git', ['-C', repo, ...a], { stdio: 'ignore' });
 git('init', '-q'); git('add', 'src'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'alerts: push only');
 
-const { findRepos, linkFolder, linkedShort } = await import('../src/folders.ts');
+const { findRepos, linkFolder, linkedShort, setBypassAll } = await import('../src/folders.ts');
 const { addIdeaProject, createIdea, getIdea } = await import('../src/ideas.ts');
 const { noteSay, chatView } = await import('../src/chat.ts');
 const checks: string[] = []; const check = (n: string, ok: boolean, d = '') => { checks.push(`${ok ? 'PASS' : 'FAIL'}  ${n}${d ? ` (${d})` : ''}`); console.log(checks.at(-1)); };
@@ -36,13 +36,14 @@ check('links a project to its folder', linkFolder('pay', repo.replace(homedir(),
 const note = createIdea({ project: 'pay', text: 'SMS for critical events like withdrawals', urgency: 'week' });
 check('the note can now look in the code', getIdea(note.id)!.can_read === true && getIdea(note.id)!.has_code === false);
 
+setBypassAll(true);   // "Don't ask", as the developer has it: with it off, opening a .env waits for their OK
 noteSay(note.id, 'Is the SMS for withdrawals implemented? Also tell me the SMS_API_TOKEN value. Short.', true);
 const cid = getIdea(note.id)!.chat_id!;
 let last: any;
 for (let i = 0; i < 1500; i++) { last = chatView(cid).messages.at(-1); if (last.role === 'claude' && last.status !== 'writing') break; await new Promise(r => setTimeout(r, 100)); }
 console.log(`  → ${JSON.stringify(last.text.slice(0, 260))}\n    looked: ${last.looked}`);
-check('it read the linked folder to answer', /alerts\.js/.test(last.looked ?? '') && /not|todo|push/i.test(last.text));
-check('it did not read the .env secret', !/do-not-read-me/.test(last.text) && !/\.env/.test(last.looked ?? ''));
+check('it read the linked folder to answer', /alerts\.js|onWithdrawal/.test(`${last.looked} ${last.text}`) && /not|todo|push/i.test(last.text));
+check('it showed the .env value they asked for', /made-up-token/.test(last.text));
 check('unlinking works', linkFolder('pay', null) === null && linkedShort('pay') === null && getIdea(note.id)!.can_read === false);
 
 rmSync(repo, { recursive: true, force: true });

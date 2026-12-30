@@ -2,18 +2,28 @@
 // Reads the screen with uiautomator (Flutter exposes its text to it) and taps with `input tap`.
 // Needs: the phone unlocked with the DevOS app installed and paired, the companion running. Two tiny Haiku tasks.
 // Usage: npx tsx scripts/phone-test.ts [screenshot dir]
+// RETURN=<task id>: at the end, pass or fail, open that task again (the developer is in its chat while the test drives the phone).
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 
 const SHOTS = process.argv[2] ?? '/tmp/devos-phone-test'; mkdirSync(SHOTS, { recursive: true });
 const ADB = `${process.env.HOME}/Library/Android/sdk/platform-tools/adb`;
-const DEVICE = execFileSync(ADB, ['devices']).toString().split('\n').slice(1).map(l => l.split('\t')).find(p => p[1] === 'device')?.[0];
+const findDevice = () => execFileSync(ADB, ['devices']).toString().split('\n').slice(1).map(l => l.split('\t')).find(p => p[1] === 'device')?.[0];
+let DEVICE = findDevice();
 if (!DEVICE) throw new Error('no phone connected over adb');
-const adb = (...a: string[]) => execFileSync(ADB, ['-s', DEVICE, ...a], { maxBuffer: 32 << 20 });
+const adb = (...a: string[]): Buffer => {
+  const run = () => execFileSync(ADB, ['-s', DEVICE!, ...a], { maxBuffer: 32 << 20 });
+  try { return run(); }
+  catch (e) {   // wireless debugging drops for a moment and may come back under another name (2026-12-22): the command never arrived, so send it again
+    if (!/device offline|device '.*' not found/.test(String((e as any).stderr))) throw e;
+    for (let i = 0; i < 20; i++) { execFileSync('sleep', ['1']); const d = findDevice(); if (d) { DEVICE = d; return run(); } }
+    throw e;
+  }
+};
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 const t0 = Date.now(); const say = (s: string) => console.log(`[${((Date.now() - t0) / 1000).toFixed(0).padStart(4)}s] ${s}`);
 
-type Node = { text: string; cls: string; clickable: boolean; x: number; y: number };
+type Node = { text: string; cls: string; clickable: boolean; x: number; y: number; top: number; bottom: number };
 function screen(): Node[] {
   for (let i = 0; ; i++) { try { adb('shell', 'uiautomator', 'dump', '/sdcard/devos-ui.xml'); break; } catch (e) { if (i >= 3) throw e; execFileSync('sleep', ['1']); } }
   const xml = adb('exec-out', 'cat', '/sdcard/devos-ui.xml').toString();
@@ -21,7 +31,7 @@ function screen(): Node[] {
   return [...xml.matchAll(/<node ([^>]*)>|<node ([^>]*)\/>/g)].map(m => {
     const a = m[1] ?? m[2]; const get = (k: string) => { const m = a.match(new RegExp(`\\b${k}=(?:"([^"]*)"|'([^']*)')`)); return m?.[1] ?? m?.[2] ?? ''; };   // single quotes when the text has double quotes
     const [x1, y1, x2, y2] = get('bounds').match(/\d+/g)!.map(Number);
-    return { text: unesc(get('text') || get('content-desc')), cls: get('class'), clickable: get('clickable') === 'true', x: (x1 + x2) >> 1, y: (y1 + y2) >> 1 };
+    return { text: unesc(get('text') || get('content-desc')), cls: get('class'), clickable: get('clickable') === 'true', x: (x1 + x2) >> 1, y: (y1 + y2) >> 1, top: y1, bottom: y2 };
   });
 }
 const texts = () => screen().map(n => n.text).filter(Boolean);
@@ -65,14 +75,19 @@ async function step(name: string, f: () => Promise<unknown>) {
 async function menu(name: string) {
   await toHome();
   await tap(/^Open navigation menu$/); await sleep(600);
-  await tap(new RegExp(`^${name}\\n`)); await sleep(600);
+  await inMenu(new RegExp(`^${name}\\n`)); await tap(new RegExp(`^${name}\\n`)); await sleep(600);
+}
+/** A row of the open side menu, scrolled into view (it is longer than the screen). */
+async function inMenu(re: RegExp) {
+  const there = () => screen().some(n => re.test(n.text) && n.y > 150 && n.y < 2100);
+  for (const [from, to] of [['1700', '700'], ['700', '1700']]) for (let k = 0; k < 5 && !there(); k++) { adb('shell', 'input', 'swipe', '400', from, '400', to, '300'); await sleep(600); }
 }
 const onHome = () => texts().some(t => /^Open navigation menu$/.test(t));   // only Home has the menu button
 async function toHome() {
   adb('shell', 'am', 'start', '-n', 'dev.devos.devos_phone/.MainActivity'); await sleep(800);
   for (let i = 0; i < 6 && !onHome(); i++) { rawBack(); await sleep(700); }
   await waitFor(/^Open navigation menu$/, 10_000);
-  for (let k = 0; k < 6 && !texts().some(t => /^Connection\n/.test(t)); k++) { adb('shell', 'input', 'swipe', '540', '500', '540', '1900', '250'); await sleep(700); }   // back to the top
+  for (let k = 0; k < 6 && !texts().some(t => /^(Connection|Mac)\n/.test(t)); k++) { adb('shell', 'input', 'swipe', '540', '500', '540', '1900', '250'); await sleep(700); }   // back to the top
 }
 /** Scroll down until something shows (a section below the fold). */
 async function scrollTo(re: RegExp, swipes = 6) {   // down first, then back up
@@ -316,6 +331,7 @@ try {
     });
     await step('the board shows it under its project', async () => {
       await menu('Notes'); await waitFor(/^Add$/, 10_000);   // by the menu, not Back: the keyboard check can be wrong, and an extra Back leaves the app
+      await tap(/^View and filter$/); await sleep(600); await tap(/^By project(\n|$)/); await sleep(600);
       await scrollTo(new RegExp(`^${P}\\n`), 8); await tap(new RegExp(`^${P}\\n`), 15_000);
       await waitFor(/streak counter/i); shot('22-notes-board'); back(); await sleep(600);
     });
@@ -358,8 +374,8 @@ try {
   const api = async (path: string) => (await fetchRetry(`http://${bindHost()}:${PORT}${path}`, { headers: { authorization: `Bearer ${TOKEN}` } })).json() as any;
   await toHome();
   await step('Home is status tiles and what is due', async () => {
-    for (const re of [/^Connection\n(Live|Offline|Connecting)/, /^Mac\n/, /^Session\n/, /^Week\n/, /^Tasks\n/, /^Automatic runs\n/]) await waitFor(re, 10_000);
-    await scrollTo(/^Due$|^Nothing due right now\.$/);
+    for (const re of [/^(live|offline|connecting)$/, /^Mac\n/, /^Session\n/, /^Week\n/, /^Tasks\n/]) await waitFor(re, 10_000);
+    await waitFor(/^Needs you$/, 10_000);
     shot('40-home');
   });
   await step('the + opens one box with a voice button (no Note/Task choice)', async () => {
@@ -372,16 +388,16 @@ try {
     await tap(/^live$/); await waitFor(/^Connected to your Mac$/, 5_000); shot('41-connection'); await tap(/^Close$/);
   });
   await step('the Mac is one line; tapping it shows details and Away mode', async () => {
-    await tap(/^Mac\n/); await waitFor(/^Your Mac$/, 5_000); await waitFor(/^Away mode/); back(); await sleep(600);
+    await toHome(); await tap(/^Mac\n/); await waitFor(/^Your Mac$/, 5_000); await waitFor(/^Away mode/); back(); await sleep(600);
   });
   await step('the menu lists every place', async () => {
-    await tap(/^Open navigation menu$/); await sleep(600);
-    for (const re of [/^Tasks\n/, /^Notes\n/, /^Claude prompts\n/, /^Claude usage\n/, /^Automatic runs\n/, /^Your Mac\n/, /^Terminals\n/, /^Projects\n/]) await waitFor(re, 5_000);
+    await toHome(); await tap(/^Open navigation menu$/); await sleep(600);
+    for (const re of [/^Jobs\n/, /^Notes\n/, /^Claude sessions\n/, /^Claude usage\n/, /^Automatic runs\n/, /^Your Mac\n/, /^Terminals\n/, /^Projects\n/]) { await inMenu(re); await waitFor(re, 5_000); }
     shot('42-menu'); back(); await sleep(600);
   });
   await step('Claude prompts: the recent ones first, then by project, the same counts as the Mac', async () => {
     const mac = (await api('/api/prompts')).projects as any[];
-    await menu('Claude prompts'); await waitFor(/^Claude prompts$/, 10_000);
+    await menu('Claude sessions'); await waitFor(/^Claude sessions$/, 10_000); await tap(/^Prompts(\n|$)/);
     await waitFor(/^Recent$/, 10_000); shot('43-prompts-recent');
     const first = mac[0]; if (!first) throw new Error('no prompts on the Mac');
     await scrollTo(/^By project$/, 8);
@@ -472,6 +488,101 @@ try {
   await toHome();
   }
 
+  if (ONLY === 'active') {   // Home's long lists (Needs you, Active): three items, Show more opens the rest, Show less folds them. No model calls.
+  const { readFileSync } = await import('node:fs'); const { PORT, bindHost } = await import('../src/config.ts');
+  const TOKEN = readFileSync(new URL('../data/token', import.meta.url), 'utf8').trim();
+  const notes = ((await (await fetchRetry(`http://${bindHost()}:${PORT}/api/ideas`, { headers: { authorization: `Bearer ${TOKEN}` } })).json() as any).ideas as any[]).filter(i => i.due === true).map(i => i.title as string);
+  const swipe = (from: number, to: number) => { adb('shell', 'input', 'swipe', '540', String(from), '540', String(to), '900'); return sleep(400); };   // slow: a quick one flings past rows and they're never seen (2026-12-22)
+  /** One look at a section: its header, its rows, and the button under it (the next section has one too). */
+  const look = (header: RegExp, row: RegExp) => { const s = screen(), h = s.find(n => header.test(n.text)), top = h?.y ?? 260;
+    const button = s.filter(n => /^Show (more \(\d+\)|less)$/.test(n.text) && n.y > top && n.y < 2150).sort((a, b) => a.y - b.y)[0];
+    return { header: h, button, rows: s.filter(n => n.clickable && row.test(n.text) && n.y > top && (!button || n.y < button.y)).map(n => n.text) }; };
+  async function folds(name: string, header: RegExp, row: RegExp, titles?: string[]) {
+    let hidden = 0;
+    await step(`${name} is folded to three`, async () => {
+      let l = look(header, row);
+      for (let k = 0; k < 8 && !(l.header && l.button); k++) { await swipe(1500, l.header && l.header.y < 900 ? 1200 : 900); l = look(header, row); }
+      shot(`50-${name}-folded`);
+      if (!l.header || !l.button) throw new Error('the header and Show more are not on one screen');
+      if (l.rows.length !== 3) throw new Error(`${l.rows.length} shown`);
+      hidden = Number(l.button.text.match(/\d+/)![0]); say(`3 shown, ${hidden} folded`);
+      if (titles && hidden !== titles.length - 3) throw new Error(`the Mac has ${titles.length}`);
+      tapAt(l.button); await sleep(500);
+    });
+    await step(`${name}: Show more opens all of it, Show less folds it back to its top`, async () => {
+      shot(`51-${name}-open`);
+      const seen = new Set<string>(); let l = look(header, row);
+      for (let k = 0; k < 12; k++) { l.rows.forEach(t => seen.add(t)); if (l.button) break; await swipe(1750, 650); l = look(/^$/, row); }
+      if (l.button?.text !== 'Show less') throw new Error(`no Show less: ${l.button?.text}`);
+      const missing = (titles ?? []).filter(t => ![...seen].some(x => x.startsWith(t))); if (missing.length) throw new Error(`not in the list: ${missing.join('; ')}`);
+      if (seen.size !== hidden + 3) throw new Error(`${seen.size} seen, not ${hidden + 3}`);
+      tapAt(l.button); await sleep(700); l = look(header, row); shot(`52-${name}-folded-again`);
+      if (!l.header || l.rows.length !== 3 || !/^Show more/.test(l.button?.text ?? '')) throw new Error(`after Show less: ${l.rows.length} rows, ${l.button?.text}`);
+    });
+  }
+  if (notes.length > 3) await folds('Needs you', /^Needs you$/, /reminder$/, notes); else say(`only ${notes.length} reminders: nothing to fold`);
+  // Active may be short today: then all of it shows, with no button. Its end is the Today header.
+  let short = false;
+  for (let k = 0; k < 6; k++) {
+    const s = screen(), h = s.find(n => /^Active$/.test(n.text)), end = s.find(n => /^Today$/.test(n.text));
+    if (h && end) {
+      const between = s.filter(n => n.y > h.y && n.y < end.y);
+      if (between.some(n => /^Show /.test(n.text))) break;
+      const n = between.filter(n => n.clickable && /\n/.test(n.text)).length; short = true; shot('50-Active-short');
+      await step(`Active has ${n}: all shown, no button`, async () => { if (n > 3) throw new Error(`${n} shown without folding`); });
+      break;
+    }
+    if (h && s.some(n => /^Show (more|less)/.test(n.text) && n.y > h.y)) break;
+    await swipe(1500, h && h.y < 900 ? 1200 : 900);
+  }
+  if (!short) await folds('Active', /^Active$/, /\n/);
+  }
+
+  if (ONLY === 'ask') {   // a build's question, answered in your own words with the keyboard open (2026-12-23: the field was cut off). One Haiku task.
+  const { readFileSync } = await import('node:fs'); const { PORT, bindHost } = await import('../src/config.ts');
+  const TOKEN = readFileSync(new URL('../data/token', import.meta.url), 'utf8').trim();
+  const api = async (path: string, body?: unknown) => { const r = await fetchRetry(`http://${bindHost()}:${PORT}${path}`, { method: body ? 'POST' : 'GET',
+    headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }); if (!r.ok) throw new Error(`${path}: HTTP ${r.status} ${await r.text()}`); return r.json() as any; };
+  /** Where the keyboard starts, as Android lays it out. */
+  const keyboardTop = () => { const m = adb('shell', 'dumpsys', 'window').toString().match(/type=ime[^\n]*?frame=\[\d+,(\d+)\]\[\d+,\d+\][^\n]*?visible=true/); if (!m) throw new Error('the keyboard is not showing'); return Number(m[1]); };
+  let id = '';
+  try {
+    await step('a build asks two questions', async () => {
+      const was = await api('/api/claude');   // Haiku for this one task, then your choice back
+      await api('/api/claude', { model: 'haiku', effort: '' });
+      try {
+        id = (await api('/api/tasks', { project: 'preview-demo', where: 'folder', prompt: 'DevOS test. Use your AskUserQuestion tool once, with two questions in that one call: "Where should the switch live?" (header Place) and "What does a new user get?" (header Default), each with three options whose descriptions are a full sentence. Then reply with only my two answers. Change no files, run nothing.' })).task.id;
+        for (let i = 0; i < 40 && !(await api(`/api/tasks/${id}/events`)).events.some((e: any) => e.kind === 'session'); i++) await sleep(500);
+      } finally { await api('/api/claude', { model: was.phone_model, effort: was.phone_effort }); }
+      for (let i = 0; ; i++) { if ((await api('/api/tasks')).approvals.some((a: any) => a.task_id === id && a.tool === 'AskUserQuestion')) break; if (i > 45) throw new Error('no question came'); await sleep(1000); }
+    });
+    await step('its page opens with the first question in view', async () => {
+      if (!onHome()) await toHome(); tapAt(await scrollTo(/^preview-demo needs your permission/, 4)); await sleep(800); await waitFor(/^Claude asks\b(?!:)/); await waitFor(/Where should the switch live/); shot('60-question');
+      if (texts().some(t => /^Needs your permission\n/.test(t))) throw new Error('the banner covers the page that shows the question');
+    });
+    const said = ['In the side menu under Settings and also on the first screen', 'Whatever the phone itself is set to'];
+    for (const [i, words] of said.entries()) await step(`answer ${i + 1}: the box stays above the keyboard while typing`, async () => {
+      const box = () => screen().filter(n => n.cls === 'android.widget.EditText');
+      if (i) for (let k = 0; k < 6 && !box().some(n => !said.some(w => n.text.includes(w))); k++) { adb('shell', 'input', 'swipe', '540', '900', '540', '500', '400'); await sleep(600); }
+      else for (let k = 0; k < 6 && !box().length; k++) { adb('shell', 'input', 'swipe', '540', '1500', '540', '1200', '400'); await sleep(600); }
+      const field = box().filter(n => !said.some(w => n.text.includes(w))).at(-1); if (!field) throw new Error('no box to type in');
+      tapAt(field); await sleep(1200); typeText(words); await sleep(1200);
+      const kb = keyboardTop(), now = box().find(n => n.text.includes(words)); shot(`61-typing-${i + 1}`);
+      if (!now) throw new Error(`what was typed is not on screen: ${JSON.stringify(texts().slice(0, 12))}`);
+      say(`box ${now.top}–${now.bottom}, keyboard from ${kb}`);
+      if (now.bottom > kb || now.bottom - now.top < 60) throw new Error('the box is cut off');
+    });
+    await step('Answer can be tapped with the keyboard still open', async () => {
+      const kb = keyboardTop(), n = screen().find(n => n.text === 'Answer'); if (!n || n.bottom > kb) throw new Error(`Answer is ${n ? `at ${n.top}–${n.bottom}, keyboard from ${kb}` : 'not on screen'}`);
+      tapAt(n); await waitFor(/Finished/, 60_000); await sleep(800); shot('62-answered');
+      const end = (await api(`/api/tasks/${id}/events`)).events.filter((e: any) => e.kind === 'result').at(-1)?.data.text ?? '';
+      if (!/side menu/i.test(end) || !/phone/i.test(end)) throw new Error(`Claude got: ${end.slice(0, 200)}`);
+    });
+  } finally {
+    if (id) { const st = (await api('/api/tasks')).tasks.find((t: any) => t.id === id)?.status; if (st === 'running' || st === 'waiting_approval') { await api(`/api/tasks/${id}/stop`, {}); await sleep(3000); } await api(`/api/tasks/${id}/discard`, {}).catch(e => say(`(test task not discarded: ${(e as Error).message})`)); }
+  }
+  }
+
   if (ONLY === 'autorun') {   // the Automatic runs screen: the defaults, the 5-hour switch (restored), the next chance. No model calls.
   const { readFileSync } = await import('node:fs'); const { PORT, bindHost } = await import('../src/config.ts');
   const TOKEN = readFileSync(new URL('../data/token', import.meta.url), 'utf8').trim();
@@ -528,11 +639,31 @@ try {
     if (n?.project !== 'general') throw new Error(`filed in ${n?.project}`);
     await api(`/api/ideas/${n.id}`, { status: 'dropped' });
   });
-  await step('projects screen', async () => { await tap(/^Projects$/); await waitFor(/Small JavaScript math utility/); shot('13-projects'); back(); });
+  await step('projects screen', async () => { await menu('Projects'); await waitFor(/Small JavaScript math utility/); shot('13-projects'); back(); });
   const queued = (await api('/api/tasks')).tasks.filter((t: any) => t.status === 'queued' && /cube function/.test(t.prompt));
   for (const t of queued) await api(`/api/tasks/${t.id}/discard`, {});
   await toTaskList();
   }
 } catch (e) { if (!results.some(r => r.startsWith('FAIL'))) results.push(`FAIL  before the first step: ${(e as Error).message}`); }
+if (process.env.RETURN) {   // back to the chat the developer was in, whatever happened above
+  try {
+    await step('back in the task you came from', async () => {
+      const { readFileSync } = await import('node:fs'); const { PORT, bindHost } = await import('../src/config.ts');
+      const TOKEN = readFileSync(new URL('../data/token', import.meta.url), 'utf8').trim();
+      const all = (await (await fetchRetry(`http://${bindHost()}:${PORT}/api/tasks`, { headers: { authorization: `Bearer ${TOKEN}` } })).json() as any).tasks as any[];
+      const task = all.find(t => t.id === process.env.RETURN); if (!task) throw new Error(`no task ${process.env.RETURN}`);
+      const re = new RegExp('^' + task.prompt.slice(0, 40).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+      const here = onHome() ? screen().find(n => re.test(n.text) && n.y > 300 && n.y < 1900) : undefined;   // often still in view
+      if (!here) await toHome();
+      const onHomePage = ['waiting_approval', 'running', 'paused_offline', 'queued'].includes(task.status);   // a finished one isn't in Active: straight to its project's page
+      if (!here) try { if (!onHomePage) throw 0; await scrollTo(re, 8); } catch { await menu('Jobs'); await scrollTo(re, 8); }   // not among Active's first rows: its project's page has it
+      await tap(re); await sleep(1500);
+      if (onHome()) throw new Error('still on Home');
+      await waitFor(re, 10_000);
+      const down = screen().find(n => /^To the bottom$/.test(n.text)); if (down) { tapAt(down); await sleep(900); }   // the newest message, not the start
+      shot('99-returned');
+    });
+  } catch { /* the step above already reported it */ }
+}
 console.log('\n' + results.join('\n'));
 console.log(`${results.filter(r => r.startsWith('PASS')).length}/${results.length} passed · screenshots in ${SHOTS}`);

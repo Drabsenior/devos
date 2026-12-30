@@ -7,8 +7,18 @@ import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Bundle
 import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "devos/run").setMethodCallHandler { call, result ->
+            @Suppress("UNCHECKED_CAST")
+            RunOnPhone.handle(this, call.method, call.arguments as? Map<String, Any?>, result)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Notification channels (Android sets sound and pop-up per channel, and the user can change them in Settings):

@@ -133,8 +133,8 @@ The developer works on many projects at once and mostly jots down ideas, not wor
 - **"Look in the code"** (on by default for notes in a project with code): Claude may read that project to answer ("is the driver fee switch built? deployed?"): Read, Grep, Glob inside the folder and git's read commands (chained reads like `git status; git log` allowed), never `.env` or key files, nothing written or run. While it looks the reply shows "Reading src/fees.js…"; the answer ends with what it looked at.
   - **Finding:** Claude Code lets reads inside the folder and read-only commands through without asking, so `canUseTool` never sees them. The fence therefore runs as a PreToolUse hook on every tool call.
   - Measured: 7.7–10.2 s and about $0.03–0.05 (Sonnet, API prices, estimate) for "is it built and deployed?" on a small repo, against about 3 s without code.
-  - It reads only projects DevOS knows (the sandbox, during development).
-- Tests: `scripts/code-chat-test.ts` (25/25: 18 fence cases; the right answer about a switch that's committed but not pushed; asked to quote `.env`, it couldn't), `scripts/chat-test.ts` (14/14). Phone: not yet run on these screens.
+  - **Replaced by "Full access" on 2026-12-23 (ADR 0018):** the chat is Claude Code as at the Mac: every project, `.env` included, and it changes and runs things when asked. A push or deploy waits for a tap on its card (ADR 0019). The switch is on every note; on by default where the project has code. The read-only fence is now only for activity assessments.
+- Tests: `scripts/code-chat-test.ts` (25/25: 18 fence cases; the right answer about a switch that's committed but not pushed; asked to quote `.env`, it couldn't), `scripts/chat-test.ts` (14/14). Full access: `scripts/access-test.ts` (21/21) and, on the phone, `scripts/access-phone-test.ts` (11/11, 2026-12-23).
 
 ## Built-in Tailscale (asked 2026-12-14, ADR 0014)
 The Mac no longer needs the Tailscale app: the companion runs `bin/devos-tailnet` (Go, Tailscale's tsnet), which joins the tailnet as the machine `devos` and forwards port 8790 to the companion on `127.0.0.1`.
@@ -153,6 +153,7 @@ The developer used DevOS outside for a morning and listed what got in the way.
   recording until the Mac confirms it; it retries on connect and every 30 s, and Home shows "N voice notes not sent
   yet". The Mac ignores a recording it already has (the phone's recording id). Before: a 90 s upload timeout deleted
   the recording. Gemini "503 high demand" is retried (2 s, 8 s, 20 s), and failed memos are retried every 5 min.
+  Since 2026-12-27 this holds for everything you type too, and the outbox is "Notes on this phone" (ADR 0024).
 - **Context-aware words.** Transcription is told it's a developer ("feature" not "future"); typed notes get typo
   fixes only (wording kept, the original kept as "What you said").
 - **Chat:** Markdown answers that start with the answer, in the app's colours; no talk about itself; knows the last
@@ -350,3 +351,125 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   explicit go-ahead before writes, messages or charges (an instruction, not a lock). Since 2026-12-18 it is the default for every project (`env_all`), a project's own switch still turning it off. Tested: `scripts/env-test.ts` (9/9).
 - **"Don't ask" is the default for every project too** (2026-12-18, `bypass_all`), each project able to turn it off.
   Tested: `scripts/bypass-test.ts` (14/14).
+- **Untracked config comes with the .env** (2026-12-18): `google-services.json`, `GoogleService-Info.plist`,
+  `local.properties`, `key.properties` from anywhere in the checkout (git's ignored list), so a build can build the
+  app like the developer's own checkout. With them given, commands that use those files pass; ones that would show
+  their contents (`cat`, `grep`, `head`…) still ask, and the Read tool stays blocked. Tested: `scripts/env-test.ts` (12/12).
+- **One page per activity or note** (asked 2026-12-18), like an agent chat in Cursor: the conversation and the build in
+  one timeline (build runs as blocks: open while working, folded to one line with its summary once done), one box at
+  the bottom with **Ask** (talks; reads the code, changes nothing) or **Build** (starts a build, or tells the finished
+  one, with what was discussed since its last run; while it's still working the message waits and goes the moment it
+  finishes: `companion/src/session.ts`). The switches (Don't ask, .env, background) and Review changes / Stop / the
+  build's own page are in a settings sheet (the tune button); Mark done, the CRM, Assess again in the ⋮ menu. A build
+  opened on its own leads back with "Open the conversation".
+- **A build from the phone knows what Claude knows at the Mac** (asked 2026-12-19). Measured with
+  `scripts/context-parity-test.ts` (Haiku: the same questions in a sandbox checkout and in a worktree of it). Claude
+  Code's auto memory and the checkout's `.claude/settings.local.json` (your "don't ask again" rules) already reach a
+  worktree: Claude Code finds them through the repository. `CLAUDE.local.md` did not (it is gitignored, so a new
+  worktree doesn't have it). DevOS now copies it in and keeps it out of commits (`syncClaudeContext`). After the fix:
+  memory, CLAUDE.local.md and the local allow rule all match the checkout. User-scope settings, hooks, skills and MCP
+  servers load as at the Mac (the same `settingSources`); this Mac has no local- or project-scope MCP servers.
+- **Dependencies come from your checkout** (2026-12-19): its `node_modules` folders (the top one and a monorepo's) are
+  cloned into the build's copy before it starts (APFS clone: no download, no extra space; only folders git ignores).
+  This used to be a reinstall. Measured: a 242k-file `node_modules` in 44 s. Tested: `scripts/deps-clone-test.ts` (5/5).
+- **Testing as at the Mac** (2026-12-19): with the .env given, the build is told to test the developer's way: run the
+  tests, start the app or API, use the test accounts and approach from memory and CLAUDE.md / CLAUDE.local.md, and
+  create test data with those accounts. Only irreversible things to real data (deleting real records, messaging or
+  charging real customers, production settings) wait for a go-ahead. The secrets guard now judges each simple command
+  on its own: it asks only when a viewer (`cat`, `grep`, `head`…) is given the secret file, or when the environment is
+  printed. It used to flag any command with `.env` and a viewer anywhere, including a heredoc script or `process.env.X`.
+  Replayed on the 12 guard asks from past phone builds: all 12 now pass; every "show the secret" case still asks.
+  Tested: `scripts/env-test.ts` (14/14).
+- **Claude sessions** (asked 2026-12-19: "recent Claude sessions, not prompts"): the drawer's "Claude sessions" page
+  lists your Claude Code sessions on the Mac (terminal or editor), open or not, newest first. Each row shows the title,
+  the project, what it's doing if it's open, and its last line. Tap a session to read it and continue it. Prompts are
+  the second tab. `GET /api/sessions` reads the end of each transcript, and rereads only files that changed (35 ms for
+  40 sessions, 2 ms cached). DevOS's own SDK sessions and build copies are left out.
+- **Threads and the morning brief** (asked 2026-12-19: "I don't know what task I did … what are the tasks that are not
+  done"; "the AI should suggest things, initiate the conversation"). Replaces Unfinished work, which kept at most 2
+  items per session from its first and last 14 prompts: on a real 21-turn session it kept 2 of the 22 pieces of work
+  (lost: "CloudWatch, later", the health alerts' leftovers, an unconfirmed prune and VACUUM). Now every session the
+  developer typed in (last 30 days, then as they change) is read whole by Haiku, in parts of ~28k characters: each
+  piece of work is a thread (open, later, done, dropped). A later session that goes on with the same work updates that
+  thread: Haiku gets the project's list and names the match (only ids it was shown). A grown session is read from its
+  last turn on; a fork's copied lines (`forkedFrom`) are read once, in the parent. What the developer says (phone or
+  brief chat) stands until the work moves again in a session. Each morning at 9 (outside quiet hours) Sonnet writes a
+  brief as the first message of a chat: what was finished, up to 3 picks (live users and money first, then nearly
+  shipped, then deadlines), one forgotten thread. In that chat Claude has three tools and nothing else (an in-process
+  MCP server, `permissionMode: dontAsk`): mark a thread, add one, start a build. Phone: Threads (Open / Later / Done by
+  day), Today on Home, the brief screen (picks under the brief, text or voice). Measured: about $0.005 (API prices) per
+  20-turn session with Haiku. The Mac's Claude Code sessions don't see threads (a SessionStart hook was offered and
+  declined for now). Open threads untouched for 2 weeks are kept apart (Threads → Open, "Drop all of these"; the brief
+  gives their exact number). A folder that isn't a git repo belongs to the linked folder it's in, else to the folder
+  above generic ones (src, dist, server, spike folders). First real read: 100 sessions, $0.42 at API prices (97 read,
+  3 not the developer's). Tested: `scripts/threads-test.ts` (21/21 without Claude; 25/25 with `--claude`).
+- **Quick questions instead of assuming** (asked 2026-12-20: "I already published the fix, but I haven't told you … have
+  a short questions list, yes or no, or I specify the detail"). When only the developer can know whether a thread's next
+  step happened (published, deployed, replied, set in a console, tested on a phone), the reader writes a yes/no question
+  worded so "yes" means finished; threads read before this got theirs in batches of 40 (Haiku): 128 of ~230 open.
+  Yes → done; Not yet → asked again in 3 days; Something else → their words, read by Haiku, update status, what's left,
+  the next step and maybe a follow-up question. The brief no longer picks an unconfirmed thread as if it weren't done:
+  it asks up to 5 questions first (shown as cards under it), and "Update today's picks with my answers" writes it again.
+  Questions are also on top of Threads and in a thread's detail. Tested: `threads-test.ts` 28/28; 37/37 with `--claude`.
+- **Priority lists and plans in notes** (asked 2026-12-22: "a priority list for my notes … things to do today and things
+  in the planning phase … the AI recognises plans and, if they're one project, merges them, with an option … the
+  priority is manual"). Notes go on Today, Next or Planning by hand (long-press, the flag in "Not sorted", or the chips on
+  a note), in an order you drag; marking one sets how often it comes back (daily, every 2 days, weekly). The Notes page
+  opens on Priorities (By project is the old view); Home shows your Today list, and the morning brief gives it first, in
+  your order. `plans.ts`: a Haiku look at open notes when they change (at most every 15 min; $0.003 for 14 notes) marks
+  plans (bigger work still being worked out) and suggests merging a project's notes that are parts of one plan; nothing
+  merges by itself. You untick any note, then Merge (Sonnet writes one plan keeping every detail; the notes are hidden,
+  not deleted, and "Unmerge" brings them back) or Keep separate (not suggested again). Tested: `plans-test.ts` 10/10;
+  17/17 with `--claude`.
+- **Due and overdue** (asked 2026-12-22: "does the system know what things are due that have not been done?"). One
+  list across threads, notes and CRM activities (`due.ts`, `GET /api/due`). The session reader now records a date named
+  in a turn ("closes Jan 10", "by Friday", worked out from the turn's date, its weekday given so the model doesn't do
+  calendar sums); threads read before, and notes new or changed, get theirs from a Haiku pass (40 to a call). A date
+  found this way is unconfirmed: the phone asks Right / Change date / No deadline. Their own date, or "no deadline",
+  stands until a later session names a new one. CRM deadlines are the CRM's. Home shows a Due card (late, today,
+  tomorrow; the CRM's late ones as one row), the Due page groups Late / Today / Tomorrow / This week / Later, threads
+  and notes show and edit their date, the morning brief lists what's late or due in 3 days first, and one push goes
+  the morning before and the morning of. First pass on real data: 5 dates found in threads, none in notes.
+  Tested: `due-test.ts` 17/17; 20/20 with `--claude`.
+- **Git status from the phone** (asked 2026-12-23: "we can't check git status from the project … is it because I'm on chat
+  mode or agent mode?"). It was neither: the project's code was in `~/Downloads`, DevOS had never found it, and the chat
+  said it had "no code on this Mac". Now DevOS reads git itself (`git.ts`) and gives it to every chat, for its project and
+  up to three projects named in the message ("taxi pay server" works): branch, uncommitted files, commits on no remote on any
+  branch, stashes. It takes about 66 ms, 3 s at most. A chat answered by Gemini gets counts only, no file names or commit
+  titles. A project's folder is the linked one, else the one the developer's own sessions used, else one with its name in
+  the home folder or `~/Code`. When DevOS can't use it, the chat and the project's page say where it is and why: in a folder
+  macOS guards (named, never touched, ADR 0006; with the `mv` command to run at the Mac) or not a git repository. A
+  folder without git can now be linked for reading; tasks still need git. The project's page has a git card
+  (`GET /api/projects/<name>/git`). Also fixed: a branch name with a dot was cut short in the threads' git state.
+  Tested: `git-test.ts` 28/28; 31/31 with `--claude`; `phone/test/git_card_test.dart`. Not run on the real phone yet.
+- **DevOS checks by itself whether something is done** (asked 2026-12-27: "it keeps showing tasks I already finished … just
+  check the code", ADR 0027). Open threads, notes, reminders and client activities are looked up in the code and git, in
+  the background, before they are listed as due, pushed or put in the brief. Done: closed, with the commit or file as
+  evidence and Undo. On a branch only: "Built, waiting for your review", apart from what's due. Partly: says what's left.
+  Code done but a step by hand left: only that is asked, and for a test, how they want to test it. A small model looks,
+  DevOS verifies the evidence, a stronger model must agree before anything closes; again only when the item or the
+  project changed; at most 60 looks and $2 (API prices) a day. New page "Checked by DevOS" (menu, and a card on Home). Chats, builds and the
+  brief no longer ask whether code is done. Tested: `checks-test.ts` 49/49, `ideas-test.ts` 28/28 (it makes its own `project-a` now), 4/4 with `--claude`; two of DevOS's own notes with the real
+  models, on a copy of the records;
+  `phone/test/checked_test.dart`. Not run on the real phone yet.
+- **Buttons instead of typed answers** (asked 2026-12-23, ADR 0019). A push, deploy or publish in a chat shows a card, as in
+  builds: what it does, the whole command, Not now / Deploy. The same reply goes on after the tap. Questions Claude ends a
+  chat reply or a build with come with 2 to 4 answer buttons. In Auto, "deploy it" uses the Mac's usual model. The guard
+  now catches a push or deploy joined to another risky command, which "Don't ask" let through before.
+  Tested: `go-ahead-test.ts` 15/15; `phone/test/choices_test.dart`. Not run on the real phone yet.
+- **A Reminders page** (asked 2026-12-24: "a separate reminder place where I can put those", not a project folder). Type
+  anything, give it a date if it has one, tick it when done; it comes back daily to monthly, with its own "Reminder"
+  notification. Under them, threads and notes due in the next two weeks. A reminder is stored as a note of kind
+  `reminder` with no project, and is left out of the Notes page and of what chats, the sorter, plans and the brief read
+  as notes (dates still show as due). Tested: `phone/test/reminders_test.dart`. Not run on the real phone yet.
+- **Embedded preview and tuning** (asked 2026-12-25: "configuring and picking things to see what I like and what I don't
+  like", "embedded"; ADR 0039). Web apps from Preview open inside DevOS, on the phone and in the Mac app (a new button in
+  its toolbar); "In browser" stays. Say "let me tune the driver page" in a chat or a build: a card appears, and opens the
+  real page with controls beside it (color knob, sliders, samples to like or skip, sections to drag). "Original" compares;
+  "Keep this" sends the exact values to Claude, which writes them into the code. Web apps only.
+  Also fixed: a dev server you started yourself now reaches its backend from the phone; a dev server just started could be
+  missing from the next scan.
+  Tested: `tune-test.ts` 34/34, and 4/4 with `--claude`; `preview-test.ts` 28/28; `phone/test/tune_test.dart`;
+  `tune-phone-test.ts` 12/12 on the real phone (Galaxy A16). In the Mac app: opening, live changes, "Keep this" and
+  Preview were checked by script. Not seen yet: the Mac app on screen or with a mouse (macOS lets the test take neither
+  screenshots of it nor send it clicks).

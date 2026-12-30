@@ -1,0 +1,452 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<title>Tune</title>
+<!-- The tuning page (tune.ts, ADR 0039): the developer's page in a frame, and the controls Claude chose for it.
+     A control is a kind (color, size, pick, order) plus the CSS it changes; the page in the frame is only restyled, never
+     edited: its own files change when the picks reach Claude. -->
+<style>
+  :root { --bg:#f4fbf8; --panel:#ffffff; --soft:#e4efeb; --line:#d3dfdb; --ink:#161d1b; --dim:#56635f; --accent:#00796b; --on:#ffffff; --tint:#cfeee7; --like:#c2185b; color-scheme:light; }
+  :root.dark { --bg:#0e1513; --panel:#171f1d; --soft:#232d2a; --line:#33403c; --ink:#dfe7e4; --dim:#9fb0aa; --accent:#5fd6c4; --on:#00382f; --tint:#12473f; --like:#ff7ba9; color-scheme:dark; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { height:100%; margin:0; }
+  body { font:15px/1.4 system-ui, -apple-system, Roboto, sans-serif; background:var(--bg); color:var(--ink); overflow:hidden; }
+  button, input { font:inherit; color:inherit; }
+  button { border:0; background:none; cursor:pointer; min-height:40px; border-radius:20px; padding:0 14px; }
+  button:focus-visible, input:focus-visible, [tabindex]:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+  button:disabled { opacity:.45; cursor:default; }
+  #app { height:100vh; height:100dvh; display:flex; flex-direction:column; }
+
+  #stage { flex:1; min-height:0; position:relative; display:flex; flex-direction:column; align-items:center; background:var(--soft); }
+  #page { flex:1; width:100%; border:0; background:#fff; min-height:0; }
+  #sizes { display:none; }
+  #note { position:absolute; left:12px; right:12px; bottom:12px; padding:10px 14px; border-radius:14px; background:var(--ink); color:var(--bg); font-size:13px; }
+  #note:empty { display:none; }
+
+  #panel { background:var(--panel); border-radius:22px 22px 0 0; box-shadow:0 -2px 14px #0003; display:flex; flex-direction:column; max-height:62%; z-index:1; padding-bottom:env(safe-area-inset-bottom); }
+  .in-app #panel { padding-bottom:0; }   /* the app keeps the view above the system bars itself (web_page.dart) */
+  #fold { height:22px; min-height:22px; padding:0; width:100%; display:grid; place-items:center; }
+  #fold::before { content:""; width:38px; height:4px; border-radius:2px; background:var(--line); }
+  #title { display:none; }
+  #controls { overflow:auto; min-height:0; padding:0 16px; }
+  .control { display:none; padding-bottom:10px; }
+  .control.on { display:block; }
+  .folded .control.on { display:none; }
+  .head { display:flex; align-items:center; gap:10px; min-height:40px; }
+  .head b { font-weight:600; } .head .now { color:var(--dim); flex:1; font-variant-numeric:tabular-nums; }
+  .head button { min-height:34px; color:var(--accent); font-weight:600; font-size:13px; padding:0 10px; }
+  .miss { color:var(--dim); font-size:13px; margin:0 0 8px; } .miss:empty { display:none; }
+  #tabs { display:flex; gap:8px; overflow-x:auto; padding:8px 16px; scrollbar-width:none; flex:none; } #tabs::-webkit-scrollbar { display:none; }
+  #tabs button, .chips button { flex:none; background:var(--soft); font-size:14px; min-height:38px; white-space:nowrap; }
+  #tabs button.on, .chips button.on { background:var(--accent); color:var(--on); }
+  #tabs button.changed::after { content:""; display:inline-block; width:7px; height:7px; border-radius:50%; background:currentColor; margin-left:7px; vertical-align:middle; }
+  #say { margin:0; padding:4px 16px 0; color:var(--like); font-size:13px; } #say:empty { display:none; }
+  #foot { display:flex; gap:10px; align-items:center; padding:6px 16px 12px; flex:none; }
+  .seg { display:flex; background:var(--soft); border-radius:22px; padding:3px; } .seg button { min-height:38px; font-size:14px; color:var(--dim); }
+  .seg button.on { background:var(--panel); color:var(--ink); font-weight:600; box-shadow:0 1px 3px #0003; }
+  #keep { flex:1; background:var(--accent); color:var(--on); font-weight:600; min-height:46px; border-radius:23px; }
+
+  .color { display:flex; gap:18px; align-items:center; }
+  .wheel { position:relative; width:176px; height:176px; flex:none; touch-action:none; cursor:grab; }
+  .ring { position:absolute; inset:0; border-radius:50%; background:conic-gradient(#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00); -webkit-mask:radial-gradient(closest-side,#0000 calc(100% - 25px),#000 calc(100% - 24px)); mask:radial-gradient(closest-side,#0000 calc(100% - 25px),#000 calc(100% - 24px)); }
+  .square { position:absolute; inset:46px; border-radius:6px; background:linear-gradient(#0000,#000),linear-gradient(90deg,#fff,var(--hue)); }
+  .knob { position:absolute; width:28px; height:28px; margin:-14px; border-radius:50%; border:3px solid #fff; box-shadow:0 0 0 1px #0006,0 1px 5px #0007; pointer-events:none; }
+  .knob.dot { width:20px; height:20px; margin:-10px; }
+  .side { flex:1; min-width:0; display:grid; gap:10px; }
+  .pair { display:flex; height:42px; border-radius:12px; overflow:hidden; border:1px solid var(--line); } .pair i { flex:1; }
+  .hex { width:100%; min-height:42px; border-radius:12px; border:1px solid var(--line); background:var(--bg); padding:0 12px; font-family:ui-monospace,Menlo,monospace; }
+  .swatches { display:flex; flex-wrap:wrap; gap:8px; } .swatches button { width:34px; min-height:34px; padding:0; border:1px solid var(--line); border-radius:50%; }
+
+  .size { display:flex; align-items:center; gap:10px; padding:8px 0 12px; }
+  .size button { width:44px; min-height:44px; padding:0; background:var(--soft); border-radius:50%; font-size:22px; line-height:1; }
+  input[type=range] { flex:1; min-width:0; height:44px; appearance:none; -webkit-appearance:none; background:none; margin:0; touch-action:none; }
+  input[type=range]::-webkit-slider-runnable-track { height:8px; border-radius:4px; background:linear-gradient(90deg,var(--accent) var(--at),var(--line) var(--at)); }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance:none; width:28px; height:28px; margin-top:-10px; border-radius:50%; background:var(--accent); border:3px solid var(--panel); box-shadow:0 1px 5px #0006; }
+  input[type=range]::-moz-range-track { height:8px; border-radius:4px; background:var(--line); } input[type=range]::-moz-range-progress { height:8px; border-radius:4px; background:var(--accent); }
+  input[type=range]::-moz-range-thumb { width:24px; height:24px; border-radius:50%; background:var(--accent); border:3px solid var(--panel); }
+
+  .flip { display:flex; align-items:center; gap:8px; }
+  .flip > button { width:44px; min-height:44px; padding:0; font-size:22px; background:var(--soft); border-radius:50%; flex:none; }
+  .card { flex:1; min-width:0; min-height:104px; border-radius:16px; background:var(--soft); display:grid; place-items:center; align-content:center; gap:6px; padding:10px; text-align:center; overflow:hidden; }
+  .card img { height:64px; max-width:100%; object-fit:contain; background:#fff; border-radius:10px; padding:8px; }
+  .card .play { width:60px; min-height:60px; border-radius:50%; background:var(--accent); color:var(--on); font-size:20px; padding:0; }
+  .card .words { font-size:22px; line-height:1.25; overflow-wrap:anywhere; }
+  .card small { color:var(--dim); font-size:14px; }
+  .judge { display:flex; gap:10px; justify-content:center; padding:10px 0; } .judge button { background:var(--soft); min-width:110px; font-weight:600; }
+  .judge .like.on { background:var(--like); color:var(--panel); }
+  .chips { display:flex; gap:8px; overflow-x:auto; padding-bottom:4px; scrollbar-width:none; } .chips .no { text-decoration:line-through; opacity:.6; }
+
+  .list { list-style:none; margin:0; padding:0 0 6px; user-select:none; -webkit-user-select:none; }
+  .list li { display:flex; align-items:center; gap:8px; min-height:48px; margin-bottom:6px; padding-left:14px; border-radius:14px; background:var(--soft); position:relative; }
+  .list li span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .list li button { width:54px; min-height:48px; padding:0; color:var(--dim); font-size:20px; touch-action:none; cursor:grab; flex:none; }
+  .list li.drag { z-index:2; background:var(--tint); box-shadow:0 4px 14px #0005; } .list li:not(.drag) { transition:transform .15s; } .list.still li { transition:none; }
+
+  #done { position:fixed; inset:0; background:var(--bg); display:none; place-content:center; text-align:center; gap:10px; padding:28px; z-index:9; } #done.on { display:grid; }
+  #done b { font-size:22px; } #done p { margin:0; color:var(--dim); max-width:34em; }
+
+  /* Only samples to pick from, no page */
+  .alone #stage { display:none; } .alone #panel { flex:1; max-height:none; border-radius:0; box-shadow:none; } .alone #fold { display:none; }
+  .alone #controls { flex:1; padding-top:16px; } .alone .card { min-height:210px; } .alone .card img { height:130px; } .alone .chips { flex-wrap:wrap; }
+
+  @media (min-width:760px) {
+    #app:not(.alone *) { flex-direction:row; }
+    #sizes { display:flex; margin:10px; flex:none; } #page { max-width:var(--wide,none); }
+    #panel { width:350px; max-height:none; border-radius:0; box-shadow:none; border-left:1px solid var(--line); }
+    #fold, #tabs { display:none; } #title { display:block; font-size:17px; font-weight:600; padding:16px 16px 4px; }
+    #controls { flex:1; } .control, .folded .control.on { display:block; border-bottom:1px solid var(--line); padding:8px 0 14px; } .control:last-child { border:0; }
+    .alone #panel { width:100%; border:0; align-items:center; } .alone #controls, .alone #foot, .alone #title { width:100%; max-width:560px; }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <main id="stage">
+    <div id="sizes" class="seg" role="group" aria-label="Page width"></div>
+    <iframe id="page" title="Your page"></iframe>
+    <div id="note" role="status"></div>
+  </main>
+  <section id="panel" aria-label="Controls">
+    <button id="fold" aria-label="Fold the controls" aria-expanded="true"></button>
+    <div id="title"></div>
+    <div id="controls"></div>
+    <div id="tabs" role="tablist"></div>
+    <p id="say" role="alert"></p>
+    <div id="foot">
+      <div class="seg" id="compare" role="group" aria-label="Compare"><button data-of="0">Original</button><button data-of="1" class="on">Yours</button></div>
+      <button id="keep">Keep this</button>
+    </div>
+  </section>
+</div>
+<div id="done" role="status"><b></b><p></p></div>
+<script id="tuning" type="application/json">"__TUNING__"</script>
+<script>
+if (window.DevOS) document.documentElement.classList.add('in-app');
+'use strict';
+const T = JSON.parse(document.getElementById('tuning').textContent), $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(props)) k in e && k !== 'style' ? e[k] = v : e.setAttribute(k, v); e.append(...kids); return e; };
+const q = new URLSearchParams(location.search);
+document.documentElement.classList.toggle('dark', q.has('dark') || (!window.DevOS && matchMedia('(prefers-color-scheme: dark)').matches));
+document.title = T.title; $('title').textContent = T.title;
+const base = `/__devos/tune/${T.id}`, alone = !T.page; document.body.classList.toggle('alone', alone);
+
+/** What they set: only the controls they touched. The page stays exactly as it is for the others. */
+const state = T.state ?? {};
+let original = false, active = null;
+const parts = {};          // control id → { c, box, draw() }
+const seen = new Set();    // controls whose CSS matched something on the page at least once
+const frame = $('page');
+
+// ---- Colors ----
+const pen = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true });
+const hex2 = n => Math.round(n).toString(16).padStart(2, '0');
+function toHex(value, format) {   // any CSS color the browser knows, as the hex the knob works in
+  const v = format === 'hsl-channels' ? `hsl(${value})` : format === 'rgb-channels' ? `rgb(${value})` : value;
+  if (!CSS.supports('color', v)) return '#808080';
+  pen.clearRect(0, 0, 1, 1); pen.fillStyle = v; pen.fillRect(0, 0, 1, 1);
+  const [r, g, b] = pen.getImageData(0, 0, 1, 1).data; return `#${hex2(r)}${hex2(g)}${hex2(b)}`;
+}
+const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255);
+function hue([x, y, z]) { const max = Math.max(x, y, z), d = max - Math.min(x, y, z); return !d ? 0 : 60 * (max === x ? ((y - z) / d + 6) % 6 : max === y ? (z - x) / d + 2 : (x - y) / d + 4); }
+function toHsv(h) { const c = rgb(h), max = Math.max(...c), d = max - Math.min(...c); return { h: hue(c), s: max ? d / max : 0, v: max }; }
+function fromHsv({ h, s, v }) { const f = n => { const k = (n + h / 60) % 6; return v - v * s * Math.max(0, Math.min(k, 4 - k, 1)); }; return `#${[5, 3, 1].map(n => hex2(f(n) * 255)).join('')}`; }
+function colorAs(hex, format) {   // the same as tune.ts
+  if (format === 'hex') return hex;
+  const c = rgb(hex); if (format === 'rgb-channels') return c.map(x => Math.round(x * 255)).join(' ');
+  const max = Math.max(...c), d = max - Math.min(...c), l = max - d / 2, n = v => Number(v.toFixed(1));
+  return `${n(hue(c))} ${n(d ? d / (1 - Math.abs(2 * l - 1)) * 100 : 0)}% ${n(l * 100)}%`;
+}
+
+// ---- Restyling the page in the frame ----
+const doc = () => { try { return frame.contentDocument?.body ? frame.contentDocument : null; } catch { return null; } };
+const family = o => o.media === 'font' ? `DevOS ${o.label}` : o.font;
+const fontCss = o => `"${family(o)}"`;
+function optionCss(o) { return (o?.css ?? '').replaceAll('{file}', o?.file ? location.origin + o.file : '').replaceAll('{font}', o?.font ? fontCss(o) : ''); }
+function css(c, v) {
+  if (c.kind === 'color') return c.css.replaceAll('{value}', colorAs(v, c.format));
+  if (c.kind === 'size') return c.css.replaceAll('{value}', `${v}${c.unit}`);
+  if (c.kind === 'pick') return optionCss(c.options.find(o => o.id === v.pick));
+  return orderCss(c, v.order);
+}
+function loadFont(d, o) {
+  if (!o?.font) return;
+  if (o.media === 'font') { const f = new d.defaultView.FontFace(family(o), `url(${location.origin}${o.file})`); d.fonts.add(f); f.load().catch(() => {}); }
+  else if (!d.querySelector(`link[data-devos="${CSS.escape(o.font)}"]`)) {
+    const l = d.createElement('link'); l.rel = 'stylesheet'; l.dataset.devos = o.font; l.href = `https://fonts.googleapis.com/css2?family=${encodeURIComponent(o.font)}:wght@400;600;700&display=swap`; d.head.append(l);
+  }
+}
+/** Every declaration wins over the page's own, whatever it is written with. */
+function insist(rules) { for (const r of rules) { if (r.style && r.type !== 5) for (const p of [...r.style]) { const v = r.style.getPropertyValue(p); if (v) r.style.setProperty(p, v, 'important'); } if (r.cssRules) insist(r.cssRules); } }
+const sheets = new Map();   // control id → its style sheet in the current page
+let sheetsOf = null;
+function apply(c) {
+  const d = doc(); if (!d) return;
+  if (sheetsOf !== d) { sheets.clear(); flows.clear(); sheetsOf = d; }
+  let s = sheets.get(c.id);
+  if (!s) { s = new d.defaultView.CSSStyleSheet(); sheets.set(c.id, s); }
+  const v = state[c.id];
+  try { s.replaceSync(v === undefined ? '' : css(c, v) ?? ''); insist(s.cssRules); } catch (e) { console.warn(e); }
+  s.disabled = original;
+  if (![...d.adoptedStyleSheets].includes(s)) d.adoptedStyleSheets = [...d.adoptedStyleSheets, s];
+  if (c.kind === 'pick' && v) loadFont(d, c.options.find(o => o.id === v.pick));
+}
+const applyAll = () => T.controls.forEach(apply);
+
+/** The parts of the page a control changes, for finding and showing them. */
+const selectorsOf = {};
+function selectors(c) {
+  if (c.kind === 'order') return [c.container];
+  return selectorsOf[c.id] ??= (() => {
+    const text = c.kind === 'pick' ? c.options.map(optionCss).join('\n') : css(c, c.kind === 'color' ? '#808080' : c.value);
+    const s = new CSSStyleSheet(); try { s.replaceSync(text); } catch {}
+    const out = []; (function walk(rules) { for (const r of rules) { if (r.selectorText) out.push(r.selectorText.replace(/::?(before|after|hover|focus(-visible|-within)?|active|visited|placeholder|selection|marker|backdrop)\b/g, '')); else if (r.cssRules && r.type !== 7) walk(r.cssRules); } })(s.cssRules);
+    return out;
+  })();
+}
+function found(c) {
+  const d = doc(); if (!d) return [];
+  return selectors(c).flatMap(s => { try { return [...d.querySelectorAll(s)]; } catch { return []; } });
+}
+const isPart = e => !/^(HTML|BODY)$/.test(e.tagName);
+let flashing;
+function show(c) {   // where on the page it is
+  const d = doc(); if (!d || original) return;
+  const all = found(c).filter(isPart); if (!all.length) return;
+  const inView = e => { const r = e.getBoundingClientRect(); return r.bottom > 0 && r.top < d.defaultView.innerHeight && r.width; };
+  if (!all.some(inView)) all[0].scrollIntoView({ block: 'center', behavior: 'smooth' });
+  clearTimeout(flashing?.t); flashing?.end();
+  const s = new d.defaultView.CSSStyleSheet(); try { s.replaceSync(selectors(c).filter(x => !/^(:root|html|body)$/.test(x.trim())).map(x => `:is(${x}):not(html,body) { outline: 3px solid #00a896 !important; outline-offset: 2px !important; }`).join('\n')); } catch { return; }
+  d.adoptedStyleSheets = [...d.adoptedStyleSheets, s];
+  const end = () => { d.adoptedStyleSheets = [...d.adoptedStyleSheets].filter(x => x !== s); }; flashing = { end, t: setTimeout(end, 900) };
+}
+
+// ---- Order: the direct children of one element, moved with CSS so the app's own code never notices ----
+function items(c) {
+  const d = doc(), box = d?.querySelector(c.container); if (!box) return null;
+  const list = [...box.children].map((e, i) => ({ e, n: i + 1 })).filter(({ e }) => {
+    if (/^(SCRIPT|STYLE|TEMPLATE|LINK|META|NOSCRIPT)$/.test(e.tagName)) return false;
+    const s = d.defaultView.getComputedStyle(e); return s.display !== 'none' && !/absolute|fixed/.test(s.position);
+  });
+  return { box, list, kids: box.children.length };
+}
+function nameOf(e, i) {
+  const t = e.getAttribute('aria-label') || e.querySelector('h1,h2,h3,h4,h5,h6,legend,summary,strong,b')?.textContent || e.innerText || e.querySelector('img[alt]')?.alt || '';
+  return t.replace(/\s+/g, ' ').trim().slice(0, 40) || `Item ${i + 1}`;
+}
+const flows = new Map();
+const isTable = b => /^table/.test(b.ownerDocument.defaultView.getComputedStyle(b).display);
+function orderCss(c, order) {
+  const it = items(c); if (!it || it.list.length !== order.length || isTable(it.box) || order.every((n, i) => n === i)) return '';
+  const at = {}; for (let k = 1; k <= it.kids; k++) at[k] = k;
+  order.forEach((from, slot) => { at[it.list[from].n] = it.list[slot].n; });
+  const on = `:is(${c.container})`; let out = Object.entries(at).map(([k, o]) => `${on} > :nth-child(${k}) { order: ${o}; }`).join('\n');
+  if (!flows.has(c.id)) {   // how it flows without us: read once a page, before our own CSS changes it
+    const s = it.box.ownerDocument.defaultView.getComputedStyle(it.box), [a, b] = it.list.slice(0, 2).map(x => x.e.getBoundingClientRect());
+    flows.set(c.id, /flex|grid/.test(s.display) ? 'own' : b && b.left >= a.right - 1 ? 'row' : 'column');
+  }
+  const flow = flows.get(c.id);
+  if (flow !== 'own') out += `\n${on} { display: flex; flex-direction: ${flow};${flow === 'row' ? ' flex-wrap: wrap;' : ''} }`;
+  return out;
+}
+
+// ---- The controls ----
+let sending;
+function touched(c, v) {
+  if (v === undefined) delete state[c.id]; else state[c.id] = v;
+  if (original) compare(false);
+  apply(c); parts[c.id].draw(); foot();
+  clearTimeout(sending); sending = setTimeout(save, 500);
+}
+const post = (what, body) => fetch(`${base}/${what}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), keepalive: true });
+const save = () => { sending = 0; post('state', { state }).catch(() => {}); };
+addEventListener('pagehide', () => { if (sending) { clearTimeout(sending); save(); } });
+
+/** A drag that calls back at most once a frame. */
+function dragging(on, start, move, end) {
+  on.addEventListener('pointerdown', e => {
+    if (e.button || start(e) === false) return;
+    e.preventDefault(); on.setPointerCapture(e.pointerId); let last = e, due = 0;
+    const step = () => { due = 0; move(last); };
+    const m = x => { last = x; due ||= requestAnimationFrame(step); };
+    const up = () => { cancelAnimationFrame(due); if (due) step(); on.removeEventListener('pointermove', m); on.removeEventListener('pointerup', up); on.removeEventListener('pointercancel', up); end?.(last); };
+    on.addEventListener('pointermove', m); on.addEventListener('pointerup', up); on.addEventListener('pointercancel', up); move(e);
+  });
+}
+
+const KINDS = {
+  color(c, body) {
+    const was = toHex(c.value, c.format); let hsv = toHsv(state[c.id] ?? was), mine = '';
+    const wheel = el('div', { className: 'wheel' }), square = el('div', { className: 'square', tabIndex: 0 }), ring = el('div', { className: 'ring' });
+    const k1 = el('div', { className: 'knob', tabIndex: 0 }), k2 = el('div', { className: 'knob dot' });
+    k1.setAttribute('role', 'slider'); k1.setAttribute('aria-label', `${c.label}: hue`); k1.setAttribute('aria-valuemin', 0); k1.setAttribute('aria-valuemax', 359);
+    square.setAttribute('role', 'slider'); square.setAttribute('aria-label', `${c.label}: saturation and brightness`);
+    wheel.append(ring, square, k1, k2);
+    const pair = el('div', { className: 'pair', title: 'Before and now' }, el('i'), el('i')), hex = el('input', { className: 'hex', maxLength: 7, spellcheck: false, autocomplete: 'off' }); hex.setAttribute('aria-label', `${c.label} as hex`);
+    pair.children[0].style.background = was;
+    const swatches = el('div', { className: 'swatches' }, ...c.swatches.map(s => { const b = el('button', { title: s, onclick: () => set(s) }); b.setAttribute('aria-label', s); b.style.background = s; return b; }));
+    body.append(el('div', { className: 'color' }, wheel, el('div', { className: 'side' }, pair, hex, swatches)));
+    const set = h => { hsv = toHsv(h); mine = h; touched(c, h); };
+    const turn = () => { mine = fromHsv(hsv); touched(c, mine); };
+    let part = '';
+    dragging(wheel, e => {
+      const r = wheel.getBoundingClientRect(), x = e.clientX - r.left - r.width / 2, y = e.clientY - r.top - r.height / 2, far = Math.hypot(x, y) / (r.width / 2);
+      const s = square.getBoundingClientRect(); part = far > .7 && far < 1.12 ? 'ring' : e.clientX >= s.left - 6 && e.clientX <= s.right + 6 && e.clientY >= s.top - 6 && e.clientY <= s.bottom + 6 ? 'square' : '';
+      return !!part;
+    }, e => {
+      if (part === 'ring') { const r = wheel.getBoundingClientRect(); hsv.h = (Math.atan2(e.clientX - r.left - r.width / 2, -(e.clientY - r.top - r.height / 2)) * 180 / Math.PI + 360) % 360; if (hsv.s < .02) hsv.s = .6; if (hsv.v < .05) hsv.v = .6; }
+      else { const s = square.getBoundingClientRect(), f = x => Math.max(0, Math.min(1, x)); hsv.s = f((e.clientX - s.left) / s.width); hsv.v = 1 - f((e.clientY - s.top) / s.height); }
+      turn();
+    });
+    const arrows = (on, f) => on.addEventListener('keydown', e => { const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key]; if (!d) return; e.preventDefault(); f(d[0], d[1], e.shiftKey ? 10 : 1); turn(); });
+    arrows(k1, (x, y, n) => { hsv.h = (hsv.h + (x + y) * n + 360) % 360; }); arrows(square, (x, y, n) => { hsv.s = Math.max(0, Math.min(1, hsv.s + x * n / 100)); hsv.v = Math.max(0, Math.min(1, hsv.v + y * n / 100)); });
+    hex.addEventListener('input', () => { const h = `#${hex.value.replace(/[^0-9a-f]/gi, '')}`; if (h.length === 7) set(h.toLowerCase()); });
+    hex.addEventListener('blur', () => draw());
+    function draw() {
+      const now = state[c.id] ?? was; if (now !== mine) { hsv = toHsv(now); mine = now; }
+      const a = hsv.h * Math.PI / 180; k1.style.left = `${50 + 43.2 * Math.sin(a)}%`; k1.style.top = `${50 - 43.2 * Math.cos(a)}%`; k1.style.background = `hsl(${hsv.h} 100% 50%)`; k1.setAttribute('aria-valuenow', Math.round(hsv.h));
+      k2.style.left = `calc(46px + (100% - 92px) * ${hsv.s})`; k2.style.top = `calc(46px + (100% - 92px) * ${1 - hsv.v})`; k2.style.background = now;
+      square.style.setProperty('--hue', `hsl(${hsv.h} 100% 50%)`); square.setAttribute('aria-valuetext', now); pair.children[1].style.background = now;
+      if (document.activeElement !== hex) hex.value = now;
+      return now;
+    }
+    return draw;
+  },
+
+  size(c, body) {
+    const digits = Math.min(3, (String(c.step).split('.')[1] ?? '').length), fit = v => Number(Math.max(c.min, Math.min(c.max, v)).toFixed(digits));
+    const r = el('input', { type: 'range', min: c.min, max: c.max, step: 'any' }); r.setAttribute('aria-label', c.label);
+    const snap = v => fit(c.min + Math.round((v - c.min) / c.step) * c.step), by = d => touched(c, fit((state[c.id] ?? c.value) + d * c.step));
+    r.addEventListener('input', () => touched(c, snap(Number(r.value))));
+    r.addEventListener('keydown', e => { const d = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[e.key]; if (d) { e.preventDefault(); by(d); } });
+    const less = el('button', { textContent: '−', onclick: () => by(-1) }), more = el('button', { textContent: '+', onclick: () => by(1) }); less.setAttribute('aria-label', `${c.label}: less`); more.setAttribute('aria-label', `${c.label}: more`);
+    body.append(el('div', { className: 'size' }, less, r, more));
+    return () => { const v = state[c.id] ?? c.value; r.value = v; r.style.setProperty('--at', `${(v - c.min) / (c.max - c.min) * 100}%`); return `${v}${c.unit}`; };
+  },
+
+  /** What is showing (or playing) is what gets kept; like and skip only narrow the samples down. */
+  pick(c, body) {
+    const liked = new Set(state[c.id]?.liked ?? []), skipped = new Set(state[c.id]?.skipped ?? []);
+    const asIs = !c.value && c.options.some(o => o.css);   // the page has something else now: start from that
+    let at = c.options.findIndex(o => o.id === (state[c.id]?.pick ?? c.value)); if (at < 0 && !asIs) at = 0;
+    const card = el('div', { className: 'card' }), chips = el('div', { className: 'chips' }), sound = new Audio(); let shown = null, play = null;
+    const flip = d => { const n = c.options.length, from = asIs ? -1 : 0, span = n - from; go((at - from + d + span) % span + from, d); };
+    function go(i, d = 0) {
+      if (d && i >= 0 && skipped.has(c.options[i].id) && c.options.some(o => !skipped.has(o.id))) { for (let k = 0; k < c.options.length && i >= 0 && skipped.has(c.options[i].id); k++) i = (i + d + c.options.length) % c.options.length; }
+      at = i; tell(); if (c.options[at]?.media === 'sound') start();
+    }
+    const tell = () => touched(c, at < 0 ? undefined : { pick: c.options[at].id, liked: [...liked], skipped: [...skipped] });
+    function start() { sound.src = c.options[at].file; sound.currentTime = 0; sound.play().catch(() => { if (play) play.textContent = '▶'; }); }
+    for (const e of ['play', 'pause', 'ended']) sound.addEventListener(e, () => { if (play) { play.textContent = e === 'play' ? '❚❚' : '▶'; play.setAttribute('aria-label', e === 'play' ? 'Stop' : 'Play'); } });
+    const like = el('button', { className: 'like', textContent: '♥ Like', onclick: () => { const o = c.options[at]; liked.has(o.id) ? liked.delete(o.id) : liked.add(o.id); skipped.delete(o.id); tell(); } });
+    const skip = el('button', { textContent: 'Skip', onclick: () => { const o = c.options[at]; skipped.add(o.id); liked.delete(o.id); flip(1); } });
+    const prev = el('button', { textContent: '‹', onclick: () => flip(-1) }), next = el('button', { textContent: '›', onclick: () => flip(1) }); prev.setAttribute('aria-label', 'Previous'); next.setAttribute('aria-label', 'Next');
+    for (const [i, o] of c.options.entries()) chips.append(el('button', { textContent: o.label, onclick: () => go(i) }));
+    body.append(el('div', { className: 'flip' }, prev, card, next), el('div', { className: 'judge' }, skip, like), chips);
+    c.options.forEach(o => loadFont(document, o));
+    return () => {
+      const o = c.options[at];
+      if (shown !== at) {
+        shown = at; play = null; if (o?.media !== 'sound') sound.pause(); card.replaceChildren();
+        if (o?.media === 'sound') { play = el('button', { className: 'play', textContent: '▶', onclick: () => { if (sound.paused) { start(); if (!state[c.id]) tell(); } else sound.pause(); } }); play.setAttribute('aria-label', 'Play'); card.append(play); }
+        else if (o?.media === 'image') card.append(el('img', { src: o.file, alt: '' }));
+        if (o?.font) { const w = el('div', { className: 'words', textContent: c.sample || 'The quick brown fox 0123' }); w.style.fontFamily = fontCss(o); card.append(w); }
+        card.append(el('small', { textContent: o ? `${o.label}${o.id === c.value ? ' (in use now)' : ''}` : 'As it is now' }));
+        const chip = chips.children[at];   // only the row of chips moves: scrollIntoView took the whole side panel down with it
+        if (chip) chips.scrollLeft += chip.getBoundingClientRect().left - chips.getBoundingClientRect().left - (chips.clientWidth - chip.offsetWidth) / 2;
+      }
+      like.classList.toggle('on', !!o && liked.has(o.id)); like.disabled = skip.disabled = !o;
+      c.options.forEach((x, i) => { const b = chips.children[i]; b.className = `${i === at ? 'on' : ''} ${skipped.has(x.id) ? 'no' : ''}`; b.textContent = `${liked.has(x.id) ? '♥ ' : ''}${x.label}`; });
+      return o ? o.label : 'As it is now';
+    };
+  },
+
+  order(c, body) {
+    const ul = el('ul', { className: 'list' }), hint = el('p', { className: 'miss' }); body.append(hint, ul); let key = '';
+    const names = () => items(c)?.list.map(({ e }, i) => nameOf(e, i)) ?? [];
+    const set = order => touched(c, { order, labels: labels() });
+    const labels = () => state[c.id]?.labels?.length === names().length ? state[c.id].labels : names();
+    const orderNow = () => state[c.id]?.order.length === names().length ? state[c.id].order : names().map((_, i) => i);
+    const moved = (o, a, b) => { const n = [...o]; n.splice(b, 0, n.splice(a, 1)[0]); return n; };
+    function row(name, i) {
+      const grip = el('button', { textContent: '☰' }), li = el('li', {}, el('span', { textContent: name }), grip); grip.setAttribute('aria-label', `Move ${name}`);
+      grip.addEventListener('keydown', e => { const d = { ArrowUp: -1, ArrowDown: 1 }[e.key], o = orderNow(); if (!d || !(i + d in o)) return; e.preventDefault(); set(moved(o, i, i + d)); ul.children[i + d].querySelector('button').focus(); });
+      let y0 = 0, s0 = 0, to = i, h = 0; const scroller = $('controls');
+      dragging(grip, e => { y0 = e.clientY; s0 = scroller.scrollTop; to = i; h = li.offsetHeight + 6; li.classList.add('drag'); ul.classList.remove('still'); }, e => {
+        const r = scroller.getBoundingClientRect(); if (e.clientY > r.bottom - 30) scroller.scrollTop += 8; else if (e.clientY < r.top + 30) scroller.scrollTop -= 8;
+        const dy = e.clientY - y0 + scroller.scrollTop - s0; to = Math.max(0, Math.min(ul.children.length - 1, i + Math.round(dy / h))); li.style.transform = `translateY(${dy}px)`;
+        [...ul.children].forEach((x, k) => { if (x !== li) x.style.transform = k > i && k <= to ? `translateY(${-h}px)` : k < i && k >= to ? `translateY(${h}px)` : ''; });
+      }, () => { ul.classList.add('still'); li.classList.remove('drag'); if (to !== i) set(moved(orderNow(), i, to)); else [...ul.children].forEach(x => { x.style.transform = ''; }); });
+      return li;
+    }
+    const draw = () => {
+      if (ul.querySelector('.drag')) return '';
+      const l = labels(), o = orderNow(), box = items(c)?.box, k = JSON.stringify([l, o]);
+      if (k !== key) { key = k; ul.classList.add('still'); ul.replaceChildren(...o.map((n, i) => row(l[n], i))); }
+      hint.textContent = box && isTable(box) ? "Rows of a table don't move here while you drag, but your order is kept." : '';
+      return o.some((n, i) => n !== i) ? 'moved' : `${l.length} items`;
+    };
+    return draw;
+  },
+};
+
+for (const c of T.controls) {
+  const now = el('span', { className: 'now' }), undo = el('button', { textContent: 'Reset', onclick: () => reset(c) }), miss = el('p', { className: 'miss' }), box = el('div', { className: 'control' });
+  box.append(el('div', { className: 'head' }, el('b', { textContent: c.label }), now, undo), miss);
+  $('controls').append(box);
+  const tab = el('button', { textContent: c.label, onclick: () => pick(c, true) }); tab.setAttribute('role', 'tab'); $('tabs').append(tab);
+  let body, drawBody;
+  const make = () => { body?.remove(); body = el('div'); box.append(body); drawBody = KINDS[c.kind](c, body); };
+  const draw = () => {
+    now.textContent = drawBody(); undo.hidden = state[c.id] === undefined; tab.classList.toggle('changed', state[c.id] !== undefined);
+    miss.textContent = !alone && !seen.has(c.id) && doc() ? 'Nothing on this page matches it yet. Go to the page it is on, or tell Claude.' : '';
+  };
+  parts[c.id] = { c, box, tab, draw, make }; make();
+  box.addEventListener('pointerenter', () => { if (matchMedia('(hover:hover) and (min-width:760px)').matches && !box.contains(document.activeElement)) show(c); });
+}
+function reset(c) { delete state[c.id]; parts[c.id].make(); touched(c, undefined); }
+function pick(c, tapped) {
+  active = c.id; $('panel').classList.remove('folded'); $('fold').setAttribute('aria-expanded', 'true');
+  for (const p of Object.values(parts)) { p.box.classList.toggle('on', p.c === c); p.tab.classList.toggle('on', p.c === c); p.tab.setAttribute('aria-selected', p.c === c); }
+  parts[c.id].draw(); if (tapped) { parts[c.id].tab.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' }); show(c); }
+}
+function compare(o) { original = o; for (const s of sheets.values()) s.disabled = o; for (const b of $('compare').children) b.classList.toggle('on', (b.dataset.of === '0') === o); }
+function foot() { const n = Object.keys(state).length; $('compare').style.display = alone ? 'none' : ''; for (const b of $('compare').children) b.disabled = !n; $('keep').textContent = n ? 'Keep this' : alone ? 'Pick one first' : 'Keep it as it is'; $('keep').disabled = alone && !n; }
+$('compare').addEventListener('click', e => { const o = e.target.dataset?.of; if (o) compare(o === '0'); });
+$('fold').addEventListener('click', () => { const f = $('panel').classList.toggle('folded'); $('fold').setAttribute('aria-expanded', String(!f)); });
+
+$('keep').addEventListener('click', async () => {
+  const b = $('keep'), was = b.textContent; b.disabled = true; b.textContent = 'Sending…'; $('say').textContent = ''; clearTimeout(sending); sending = 0;
+  try {
+    const missing = alone ? [] : T.controls.filter(c => !seen.has(c.id)).map(c => c.id);
+    const r = await post('keep', { state, missing }), j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`);
+    $('done').querySelector('b').textContent = 'Sent to Claude'; $('done').querySelector('p').textContent = `${j.kept.map(k => `${k.label}: ${k.value}`).join(' · ') || 'Everything stays as it was'}. Go back to the conversation in DevOS to follow it.`; $('done').classList.add('on');
+    window.DevOS?.postMessage('kept');
+  } catch (e) { $('say').textContent = `Not sent: ${e.message}`; b.disabled = false; b.textContent = was; }
+});
+
+if (!alone) {
+  for (const [name, w] of [['Phone', '390px'], ['Tablet', '820px'], ['Full', 'none']]) {
+    const b = el('button', { textContent: name, onclick: () => { frame.style.setProperty('--wide', w); for (const x of $('sizes').children) x.classList.toggle('on', x === b); } }); if (name === 'Full') b.className = 'on'; $('sizes').append(b);
+  }
+  // The page may load again, move to another of its pages, or show its list late: put the styles back, look again.
+  let last = null, count = '';
+  const look = () => {
+    const d = doc();
+    if (!d) { let away = false; try { away = !!frame.contentWindow && !frame.contentDocument; } catch { away = true; } $('note').textContent = away ? 'This is another site. Controls work again on your app\'s own pages.' : ''; return; }
+    if (d !== last) { last = d; $('note').textContent = ''; applyAll(); }
+    for (const c of T.controls) {
+      const s = sheets.get(c.id); if (s && ![...d.adoptedStyleSheets].includes(s)) apply(c);   // the app replaced the page's style sheets
+      if (!seen.has(c.id) && (found(c).length || (c.kind === 'pick' && !selectors(c).length))) { seen.add(c.id); parts[c.id].draw(); }
+    }
+    const n = T.controls.filter(c => c.kind === 'order').map(c => { const i = items(c); return i ? i.list.map(({ e }, k) => nameOf(e, k)).join('|') : ''; }).join('¦');
+    if (n !== count) { count = n; for (const c of T.controls) if (c.kind === 'order') { apply(c); parts[c.id].draw(); } }
+  };
+  frame.addEventListener('load', look); setInterval(look, 400);
+  frame.src = T.page;
+}
+pick(T.controls[0]); for (const p of Object.values(parts)) p.draw(); foot();
+</script>
+</body>
+</html>

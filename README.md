@@ -70,7 +70,7 @@ Each finding became an architecture decision record ([`docs/adr/`](docs/adr), 14
 - **On-device tests on a real Android phone.** Claude Code runs `phone-test.ts` over wireless adb. It reads the screen with uiautomator, taps with `adb input` and saves screenshots, and those screenshots get reviewed rather than only the pass list. These tests found real bugs: a button hidden under Android 16's navigation bar, the keyboard covering the terminal's key bar, and a crash when closing a terminal.
 
 The project's `CLAUDE.md` sets the agent's working rules:
-- builds work in real projects only in their own worktree and branch, are never pushed or deployed, and never read secrets;
+- builds work in real projects only in their own worktree and branch, and ask on the phone before each push or deploy (refused when nobody is watching);
 - Claude Code building DevOS never touches my real projects (tests use throwaway repositories);
 - it asks before changing machine settings;
 - servers bind to `127.0.0.1` or the tailnet, with a token on every request;

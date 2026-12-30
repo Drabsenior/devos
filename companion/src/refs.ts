@@ -102,7 +102,7 @@ ${c.threads.map(t => `${t.id}: ${t.title}${t.left_text ? ` (left: ${t.left_text.
 async function sweep() {
   if (running) return; running = true;
   try {
-    const due = db.prepare(`select id, project from ideas where refs_at is null and merged_into is null and status not in ('deployed', 'dropped')
+    const due = db.prepare(`select id, project from ideas where refs_at is null and merged_into is null and status not in ('deployed', 'done', 'dropped')
       and created_at > datetime('now', '-60 days') order by created_at desc limit 20`).all() as { id: string; project: string }[];
     let n = 0;
     for (const d of due) {

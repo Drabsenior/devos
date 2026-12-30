@@ -2,6 +2,8 @@
 // on the far left; first the projects' managers, then the workspace (projects, the chat, side panels, a terminal:
 // workspace.dart), then lists with what you open in them beside the list, and an Overview in columns. What only the phone
 // needs (the Mac's power and internet, Run on phone, Preview in the phone's browser, offline voice notes, pairing) isn't here.
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -77,6 +79,13 @@ class _DesktopShellState extends State<DesktopShell> {
   final _navs = List.generate(_sections.length, (_) => GlobalKey<NavigatorState>());
   final _splits = List.generate(_sections.length, (_) => GlobalKey<_SplitPaneState>());
   final _workspace = GlobalKey<WorkspaceState>();
+  final _keys = FocusNode(debugLabel: 'shell');
+
+  @override
+  void dispose() {
+    _keys.dispose();
+    super.dispose();
+  }
 
   void _go(int i) {
     if (i == _at) {
@@ -90,6 +99,11 @@ class _DesktopShellState extends State<DesktopShell> {
       _at = i;
       _opened.add(i);
     });
+    // Leaving a section drops the focus its page had, to above the shortcuts: take it back, or ⌘1, ⌘W and ⌃Tab do
+    // nothing until you click into something. After the frame and the focus changes it made.
+    WidgetsBinding.instance.addPostFrameCallback((_) => scheduleMicrotask(() {
+          if (mounted && !_keys.hasFocus) _keys.requestFocus();
+        }));
   }
 
   void _inWorkspace(void Function(WorkspaceState) f) {
@@ -98,6 +112,12 @@ class _DesktopShellState extends State<DesktopShell> {
       final w = _workspace.currentState;
       if (w != null) f(w);
     });
+  }
+
+  /// The workspace's tabs, only while you're on it.
+  void _tab(void Function(WorkspaceState) f) {
+    final w = _workspace.currentState;
+    if (_at == _workspaceAt && w != null) f(w);
   }
 
   @override
@@ -110,8 +130,12 @@ class _DesktopShellState extends State<DesktopShell> {
         const SingleActivator(LogicalKeyboardKey.keyN, meta: true): () => showCompose(context, store),
         const SingleActivator(LogicalKeyboardKey.keyL, meta: true): () => _inWorkspace((w) => w.newChat()),
         const SingleActivator(LogicalKeyboardKey.backquote, control: true): () => _inWorkspace((w) => w.toggleTerminal()),
+        const SingleActivator(LogicalKeyboardKey.keyW, meta: true): () => _tab((w) => w.closeTab()),
+        const SingleActivator(LogicalKeyboardKey.tab, control: true): () => _tab((w) => w.nextTab(1)),
+        const SingleActivator(LogicalKeyboardKey.tab, control: true, shift: true): () => _tab((w) => w.nextTab(-1)),
       },
       child: Focus(
+        focusNode: _keys,
         autofocus: true,
         child: Scaffold(
           body: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [

@@ -460,7 +460,7 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
       if (first) {
         _scroll.jumpTo(p.maxScrollExtent);
       } else if (p.maxScrollExtent - p.pixels < 600) {
-        _scroll.animateTo(p.maxScrollExtent, duration: const Duration(milliseconds: 200), curve: Curves.easeOut);
+        followToEnd(context, _scroll);
       }
     });
   }

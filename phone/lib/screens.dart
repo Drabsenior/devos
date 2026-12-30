@@ -603,9 +603,7 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_scroll.hasClients) return;
       final p = _scroll.position;
-      if (first || p.maxScrollExtent - p.pixels < 400) {
-        _scroll.animateTo(p.maxScrollExtent, duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
-      }
+      if (first || p.maxScrollExtent - p.pixels < 400) followToEnd(context, _scroll, duration: const Duration(milliseconds: 250));
     });
   }
 

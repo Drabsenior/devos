@@ -69,13 +69,23 @@ class _LiveSessionScreenState extends State<LiveSessionScreen> {
   Timer? _timer;
   final _scroll = ScrollController();
   bool _follow = true;   // keep the newest step in view, until you scroll up
+  bool _inFront = true;
 
   @override
   void initState() {
     super.initState();
     _scroll.addListener(() => _follow = _scroll.position.pixels >= _scroll.position.maxScrollExtent - 80);
     _load();
-    _timer = Timer.periodic(const Duration(seconds: 3), (_) => _load());
+    _timer = Timer.periodic(const Duration(seconds: 3), (_) => _inFront ? _load() : null);
+  }
+
+  /// A tab behind another doesn't ask the Mac; it looks again as soon as you're back on it.
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final front = TickerMode.valuesOf(context).enabled;
+    if (front && !_inFront) _load();
+    _inFront = front;
   }
 
   @override

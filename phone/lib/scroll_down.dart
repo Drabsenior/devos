@@ -87,3 +87,10 @@ class ScrollDownExpanded extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Expanded(child: ScrollDown(controller: controller, child: child));
 }
+
+/// Scrolls to the newest line as it arrives. A page that isn't in front (a tab behind another) has its animations
+/// paused: it goes there at once, so you find it at the end when you come back.
+void followToEnd(BuildContext context, ScrollController c, {Duration duration = const Duration(milliseconds: 200)}) {
+  final end = c.position.maxScrollExtent;
+  TickerMode.valuesOf(context).enabled ? c.animateTo(end, duration: duration, curve: Curves.easeOut) : c.jumpTo(end);
+}

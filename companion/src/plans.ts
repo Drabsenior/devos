@@ -3,12 +3,14 @@
 // a project's notes that are parts of one plan. Nothing merges by itself: the phone shows each suggestion, and the
 // developer picks which of its notes go in, or keeps them separate (not suggested again). The merged plan is a new note
 // written from them (Sonnet); the notes it came from are hidden, not deleted, and "Unmerge" brings them back as they were.
+// Notes DevOS didn't suggest are merged by hand (asked 2026-12-26: "a couple of nodes with a similar fix … and the system did
+// not merge them automatically"): the developer picks them, from any projects, and they are built as one task (ADR 0038).
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { randomBytes, createHash } from 'node:crypto';
 import { CLAUDE_BIN, PROJECTS_DIR, agentEnv } from './config.ts';
 import { db, now } from './db.ts';
 import { emit } from './events.ts';
-import { createIdea, getIdea, deleteIdea, nextReminder, GENERAL, URGENCY, PRIORITY } from './ideas.ts';
+import { createIdea, getIdea, deleteIdea, nextReminder, partsOf, hasCode, GENERAL, REMINDER, URGENCY, PRIORITY } from './ideas.ts';
 
 db.exec(`create table if not exists plan_merges (id text primary key, project text not null, ids text not null, title text not null,
   why text not null default '', status text not null, merged_idea text, at text not null, decided_at text)`);
@@ -16,7 +18,8 @@ db.exec('create table if not exists plan_scans (at text not null, fingerprint te
 
 type Note = { id: string; project: string; title: string; text: string; kind: string | null; status: string; urgency: string | null;
   urgency_by: string | null; priority: string | null; priority_rank: number | null; chat_id: string | null; task_id: string | null;
-  merged_into: string | null; created_at: string };
+  merged_into: string | null; created_at: string; due_at: string | null; due_text: string | null; due_by: string | null; due_ok: string | null;
+  due_set_at: string | null; due_seen: string | null; based_on: string | null };
 type Merge = { id: string; project: string; ids: string; title: string; why: string; status: 'suggested' | 'merged' | 'dismissed';
   merged_idea: string | null; at: string; decided_at: string | null };
 
@@ -118,14 +121,61 @@ export function dismissPlan(id: string) {
 
 // ---- Merging ----
 
-const MERGE = `Merge a developer's notes into one plan note. They're parts of one piece of work in one project, written at
-different times, often by voice. Write:
-- title: what the plan is, at most 8 words, no project name.
+const WRITE = `- title: what the plan is, at most 8 words, no project name.
 - text: the plan in plain words for a phone (plain text, no Markdown headings or bold): a line or two on what it's for,
   then its parts as short "- " bullets, then "Decided:" and "Open questions:" with bullets when the notes or their
   conversations have any. Keep every specific detail they gave (names, numbers, wording, examples, limits). Where two
   notes disagree, keep the later one and say so in a few words. Add nothing that isn't in the notes. Under 2500 characters.`;
+const MERGE = `Merge a developer's notes into one plan note. They're parts of one piece of work in one project, written at
+different times, often by voice. Write:
+${WRITE}`;
+// Picked by hand: they may be one piece of work, or the same fix wanted in two places.
+const MERGE_PICKED = `A developer picked these notes to be built together as one task. They were written at different times, often by
+voice. They may be parts of one piece of work, the same or a similar fix in two places, or changes that simply belong in one
+build. Merge them into one plan note that loses nothing: what every note asks for is in it, and two notes that sound alike
+but are about different screens, files or projects stay two pieces of work. When the notes are from different projects, put
+each project's parts under a line naming it ("In shop-app:"), and say first what they share. Write:
+${WRITE}`;
 const mergeSchema = { type: 'object', additionalProperties: false, required: ['title', 'text'], properties: { title: { type: 'string' }, text: { type: 'string' } } };
+const MAX_PICKED = 10;
+
+const merging = new Set<string>();   // notes a plan is being written from: not twice
+/** Write one plan from the notes and put it in their place. `fallback`: the title if none comes back. */
+async function combine(ns: Note[], project: string, fallback: string, system: string) {
+  if (ns.some(n => merging.has(n.id))) throw new Error('these notes are being merged already');
+  ns.forEach(n => merging.add(n.id));
+  try {
+    const talk = (n: Note) => n.chat_id ? (db.prepare('select role, text from chat_messages where chat_id = ? order by at desc limit 8').all(n.chat_id) as { role: string; text: string }[])
+      .reverse().map(c => `  ${c.role === 'you' ? 'They' : 'Claude'}: ${clip(c.text.replace(/\s+/g, ' '), 400)}`) : [];
+    const prompt = ns.map((n, k) => [`Note ${k + 1} (${n.created_at.slice(0, 10)}${n.project === GENERAL ? '' : `, project ${n.project}`}): ${n.title}`, n.text,
+      ...(talk(n).length ? ['Its conversation:', ...talk(n)] : [])].join('\n')).join('\n\n');
+    const { out, cost } = await ask('sonnet', system, prompt, mergeSchema);
+    const text = String(out.text ?? '').trim(); if (!text) throw new Error('no plan came back');
+    // Writing takes a while: a note built, moved or deleted meanwhile stops it.
+    if (ns.some(n => { const cur = note(n.id); return !mergeable(cur) || cur.project !== n.project; })) throw new Error('those notes changed: pull to refresh');
+
+    // The plan keeps the most urgent reminder of its notes, and the highest of their priorities (in that list's place).
+    const urgency = URGENCY.find(u => ns.some(n => n.urgency === u)) ?? 'month';
+    const plan = createIdea({ project, title: String(out.title || fallback), text: text.slice(0, 4000), urgency, kind: 'plan',
+      by: { project: 'you', urgency: ns.some(n => n.urgency_by === 'you' && n.urgency === urgency) ? 'you' : 'ai' } });
+    const prio = PRIORITY.find(p => ns.some(n => n.priority === p)) ?? null;
+    const rank = prio ? Math.min(...ns.filter(n => n.priority === prio).map(n => n.priority_rank ?? 1e9)) : null;
+    db.prepare('update ideas set text = ?, priority = ?, priority_rank = ?, priority_at = ? where id = ?').run(text.slice(0, 8000), prio, rank, prio ? now() : null, plan.id);
+    // …and the earliest of their due dates, and what a new project takes after.
+    const due = ns.filter(n => n.due_at).sort((a, b) => a.due_at!.localeCompare(b.due_at!))[0];
+    if (due) db.prepare('update ideas set due_at = ?, due_text = ?, due_by = ?, due_ok = ?, due_set_at = ?, due_seen = ? where id = ?')
+      .run(due.due_at, due.due_text, due.due_by, due.due_ok, due.due_set_at, due.due_seen, plan.id);
+    const based = ns.find(n => n.project === project && n.based_on)?.based_on;
+    if (based) db.prepare('update ideas set based_on = ? where id = ?').run(based, plan.id);
+    for (const n of ns) { db.prepare('update ideas set merged_into = ?, remind_at = null, similar_to = null where id = ?').run(plan.id, n.id); emit(null, 'idea_removed', { id: n.id }); }
+    // Other suggestions holding these notes no longer fit.
+    for (const o of db.prepare("select id, ids from plan_merges where status = 'suggested'").all() as { id: string; ids: string }[])
+      if ((JSON.parse(o.ids) as string[]).some(x => ns.some(n => n.id === x))) db.prepare("delete from plan_merges where id = ? and status = 'suggested'").run(o.id);
+    const v = getIdea(plan.id)!;
+    emit(null, 'idea', v);
+    return { idea: v, cost_usd: cost };
+  } finally { ns.forEach(n => merging.delete(n.id)); }
+}
 
 /** Merge the notes the developer kept ticked (at least two of the suggestion's) into one plan. */
 export async function mergePlan(id: string, pick?: unknown) {
@@ -135,27 +185,42 @@ export async function mergePlan(id: string, pick?: unknown) {
   const ids = Array.isArray(pick) && pick.length ? offered.filter(x => pick.map(String).includes(x)) : offered;
   const ns = ids.map(note).filter(mergeable);
   if (ns.length < 2) throw new Error(ids.length < 2 ? 'pick at least two notes' : 'those notes changed: pull to refresh');
-  const talk = (n: Note) => n.chat_id ? (db.prepare('select role, text from chat_messages where chat_id = ? order by at desc limit 8').all(n.chat_id) as { role: string; text: string }[])
-    .reverse().map(c => `  ${c.role === 'you' ? 'They' : 'Claude'}: ${clip(c.text.replace(/\s+/g, ' '), 400)}`) : [];
-  const prompt = ns.map((n, k) => [`Note ${k + 1} (${n.created_at.slice(0, 10)}): ${n.title}`, n.text, ...(talk(n).length ? ['Its conversation:', ...talk(n)] : [])].join('\n')).join('\n\n');
-  const { out, cost } = await ask('sonnet', MERGE, prompt, mergeSchema);
-  const text = String(out.text ?? '').trim(); if (!text) throw new Error('no plan came back');
+  const r = await combine(ns, m.project, m.title, MERGE);
+  db.prepare('insert or replace into plan_merges (id, project, ids, title, why, status, merged_idea, at, decided_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(id, m.project, JSON.stringify(ns.map(n => n.id)), m.title, m.why, 'merged', r.idea.id, m.at, now());
+  emit(null, 'plans', { merged: id });
+  return r;
+}
 
-  // The plan keeps the most urgent reminder of its notes, and the highest of their priorities (in that list's place).
-  const urgency = URGENCY.find(u => ns.some(n => n.urgency === u)) ?? 'month';
-  const plan = createIdea({ project: m.project, title: String(out.title || m.title), text: text.slice(0, 4000), urgency, kind: 'plan',
-    by: { project: 'you', urgency: ns.some(n => n.urgency_by === 'you' && n.urgency === urgency) ? 'you' : 'ai' } });
-  const prio = PRIORITY.find(p => ns.some(n => n.priority === p)) ?? null;
-  const rank = prio ? Math.min(...ns.filter(n => n.priority === prio).map(n => n.priority_rank ?? 1e9)) : null;
-  db.prepare('update ideas set text = ?, priority = ?, priority_rank = ?, priority_at = ? where id = ?').run(text.slice(0, 8000), prio, rank, prio ? now() : null, plan.id);
-  for (const n of ns) { db.prepare('update ideas set merged_into = ?, remind_at = null, similar_to = null where id = ?').run(plan.id, n.id); emit(null, 'idea_removed', { id: n.id }); }
-  db.prepare("update plan_merges set status = 'merged', merged_idea = ?, ids = ?, decided_at = ? where id = ?").run(plan.id, JSON.stringify(ns.map(n => n.id)), now(), id);
-  // Other suggestions holding these notes no longer fit.
-  for (const o of db.prepare("select id, ids from plan_merges where status = 'suggested'").all() as { id: string; ids: string }[])
-    if ((JSON.parse(o.ids) as string[]).some(x => ns.some(n => n.id === x))) db.prepare('delete from plan_merges where id = ?').run(o.id);
-  const v = getIdea(plan.id)!;
-  emit(null, 'idea', v); emit(null, 'plans', { merged: id });
-  return { idea: v, cost_usd: cost };
+/** The project the merged note goes under, where its build starts: of the picked notes' projects, one with code first,
+ *  then the one with most of them, then the first picked. The others with code are worked in too (ideas.ts). */
+export function mainProject(ns: { project: string }[]): string {
+  const seen = [...new Set(ns.map(n => n.project).filter(p => p !== GENERAL))];
+  const of = (p: string) => ns.filter(n => n.project === p).length;
+  return seen.sort((a, b) => Number(hasCode(b)) - Number(hasCode(a)) || of(b) - of(a))[0] ?? GENERAL;
+}
+
+/** Notes the developer picked themselves, from any projects, as one plan: one task when it's built. */
+export async function mergeNotes(pick: unknown) {
+  const ids = [...new Set(Array.isArray(pick) ? pick.map(String) : [])];
+  if (ids.length < 2) throw new Error('pick at least two notes');
+  if (ids.length > MAX_PICKED) throw new Error(`merge at most ${MAX_PICKED} notes at a time`);
+  const ns = ids.map(id => {
+    const n = note(id);
+    if (!n) throw new Error('one of these notes was deleted');
+    if (n.kind === REMINDER) throw new Error(`"${clip(n.title, 60)}" is a reminder, not work on a project.`);
+    if (n.merged_into) throw new Error(`"${clip(n.title, 60)}" was merged already: pull to refresh.`);
+    if (n.status !== 'idea') throw new Error(`"${clip(n.title, 60)}" can't be merged: ${n.status === 'building' ? 'it already has a build' : n.status === 'dropped' ? 'it was dropped' : n.status === 'done' ? 'it is done already' : 'it is built already'}.`);
+    return n;
+  });
+  // A merged note picked again brings the projects of its own notes with it, so it counts towards them.
+  const project = mainProject([...ns, ...ns.flatMap(n => partsOf(n.id))]);
+  const r = await combine(ns, project, ns[0].title, MERGE_PICKED);
+  // Kept like a suggestion that was taken: unmerged, the same notes aren't suggested as one plan again.
+  db.prepare('insert into plan_merges (id, project, ids, title, why, status, merged_idea, at, decided_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(randomBytes(4).toString('hex'), project, JSON.stringify(ns.map(n => n.id)), r.idea.title, 'picked by you', 'merged', r.idea.id, now(), now());
+  emit(null, 'plans', { merged: r.idea.id });
+  return r;
 }
 
 /** Undo a merge: the notes come back as they were, and the plan note goes (with anything added to it since). */

@@ -1,7 +1,7 @@
 # ADR 0019: Buttons instead of typed answers
 
 ## Status
-Proposed (2026-12-23). Replaces point 3 of ADR 0018 for chats (the yes in the next message). "A tap sends that answer" (point 3) is replaced by ADR 0020.
+Proposed (2026-12-23). Replaces point 3 of ADR 0018 for chats (the yes in the next message). "A tap sends that answer" (point 3) is replaced by ADR 0020. Extended by ADR 0040 (several questions, requests for information, forgotten buttons).
 
 ## Context
 Asked by voice on 2026-12-23: a deploy should ask first, but with "a button like deploy … instead of typing out everything", and "not just here, … across the platform".
@@ -24,4 +24,4 @@ A chat held a push or deploy until the developer's next message was a yes, and t
 + Deploying from a chat is one message and one tap, and the command shown is the command that runs.
 − A chat's process stays open while its card waits. If the companion restarts meanwhile, the card goes, nothing runs, and the reply says so.
 − Chats answered by Gemini have no tools, so no buttons.
-? Whether Claude offers buttons whenever it should depends on its instructions; it isn't enforced.
+? Whether Claude offers buttons whenever it should depends on its instructions; it isn't enforced. For builds, ADR 0040 adds the ones it forgot.

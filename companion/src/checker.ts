@@ -13,9 +13,9 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { CLAUDE_BIN, DATA, agentEnv } from './config.ts';
-import { db, getTask, now } from './db.ts';
+import { copiesOf, db, getTask, now } from './db.ts';
 import { emit, subscribe } from './events.ts';
-import { GENERAL, finishIdea, getIdea, reopenIdea, updateIdea } from './ideas.ts';
+import { GENERAL, alsoProjects, finishIdea, getIdea, reopenIdea, updateIdea } from './ideas.ts';
 import { getActivity, markDone, reassess } from './ingest.ts';
 import { buildThread, setThread } from './threads.ts';
 import { sessionBuild } from './session.ts';
@@ -231,7 +231,9 @@ function textOf(i: Item, n = 900): string {
   const r = i.r, t = r.task_id ? getTask(r.task_id) : undefined, a = i.kind === 'activity' ? parse(r.assessment) : null;
   const says = i.kind === 'thread' ? [r.done_text && `recorded as done: ${r.done_text}`, r.left_text && `recorded as left: ${r.left_text}`, r.next_step && `next: ${r.next_step}`] : i.kind === 'note' ? [r.text] : [r.description, r.notes && `Notes on it: ${r.notes}`];
   const build = !t ? '' : t.status === 'merged' ? `DevOS built it: merged${t.merged_commit ? ` as ${t.merged_commit.slice(0, 12)}` : ''}, not known to be deployed` : ['failed', 'interrupted'].includes(t.status) && t.branch ? `a build of it stopped halfway on branch ${t.branch}` : '';
-  return [`[${i.key}] (${KIND_WORD(i)}, ${i.at.slice(0, 10)}) ${i.project} · ${clip(r.title, 160)}`, ...[clip(says.filter(Boolean).join(' — '), n), a && `An earlier look (${String(r.assessed_at).slice(0, 10)}) found: ${a.built}; ${clip(a.state, 400)}`, build].filter(Boolean).map(l => `  ${l}`)].join('\n');
+  const others = i.kind === 'note' ? alsoProjects(r) : [];   // merged from notes of several projects (ADR 0038)
+  const spans = others.length ? `It is one task across ${[i.project, ...others].join(', ')}: done only when the part in every one of them is done` : '';
+  return [`[${i.key}] (${KIND_WORD(i)}, ${i.at.slice(0, 10)}) ${i.project} · ${clip(r.title, 160)}`, ...[clip(says.filter(Boolean).join(' — '), n), a && `An earlier look (${String(r.assessed_at).slice(0, 10)}) found: ${a.built}; ${clip(a.state, 400)}`, build, spans].filter(Boolean).map(l => `  ${l}`)].join('\n');
 }
 
 // ---- What to do next ----
@@ -369,7 +371,7 @@ const waysOf = (w: unknown): Way[] => (Array.isArray(w) ? w : []).filter(x => x?
 async function look(items: Item[], root: string) {
   const s = await stateOf(root); if (!s) { for (const i of items) saveCheck(i.key, { outcome: 'unsure', look: 0, checked_at: now() }); return; }
   const project = getCheck(items[0].key)?.project || items[0].project;
-  const builds = (db.prepare("select id, branch, prompt from tasks where project = ? and status = 'done' and worktree is not null and branch is not null order by updated_at desc limit 25").all(project) as any[]).filter(t => toReview(getTask(t.id)));
+  const builds = (db.prepare("select id, branch, prompt from tasks where (project = ? or exists (select 1 from json_each(tasks.also) where json_extract(value, '$.project') = ?)) and status = 'done' and worktree is not null and branch is not null order by updated_at desc limit 25").all(project, project) as any[]).filter(t => toReview(getTask(t.id)));
   const recent = s.touched ? null : await gitOut(root, ['log', '-n', '40', '--no-merges', '--format=%h %cs %s', 'HEAD', ...s.mains]);
   const about = [...(s.touched ? [`Project: ${project}, in ${root}. The folder has no git: judge by the files, and show them as evidence.`, `Files changed last: ${s.touched.slice(0, 40).map(f => f.path).join(', ')}`]
     : [`Project: ${project}, in ${root}. Main branch: ${s.mains[0] ?? '(none)'}. Their checkout is on: ${s.branch}.`, `Changed and not committed there: ${s.files.slice(0, 40).join(', ') || '(nothing)'}`,
@@ -488,7 +490,7 @@ export function startChecker() {
   const in_ = (ms: number) => { soon ??= setTimeout(() => { soon = null; void sweep().catch(e => console.error(`[check] ${(e as Error).message}`)); }, ms); soon.unref(); };
   subscribe(e => {
     const d = e.data as any;
-    if (e.kind === 'task' && ['merged', 'done', 'discarded', 'failed'].includes(d?.status)) { const w = whereIs(d.project); if (w) { again.add(w.folder); states.delete(w.folder); } in_(20_000); }
+    if (e.kind === 'task' && ['merged', 'done', 'discarded', 'failed'].includes(d?.status)) { for (const c of copiesOf(d)) { const w = whereIs(c.project); if (w) { again.add(w.folder); states.delete(w.folder); } } in_(20_000); }
     else if ((e.kind === 'threads' && d?.read) || (e.kind === 'activity' && d?.status === 'assessed' && !getCheck(keyOf('activity', d.id)))) in_(60_000);
   });
   in_(180_000);

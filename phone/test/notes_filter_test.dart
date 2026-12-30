@@ -92,10 +92,10 @@ void main() {
     expect(find.text('No notes match.'), findsOneWidget);
   });
 
-  testWidgets('picking notes for a batch from the today view offers older notes too', (t) async {
+  testWidgets('picking notes to merge or build from the today view offers older notes too', (t) async {
     await open(t, NotesScreen(store: store()));
-    await tap(t, find.byTooltip('Build several notes in one go'));
-    expect(find.text('Pick notes for a batch'), findsOneWidget);
+    await tap(t, find.byTooltip('Merge or build several notes'));
+    expect(find.text('Pick notes'), findsOneWidget);
     expect(find.text('Said last week'), findsOneWidget);
   });
 

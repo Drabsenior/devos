@@ -239,14 +239,14 @@ void main() {
     }
     await _open(tester, NotesScreen(store: s, when: 'any'));   // these notes are older than today, which Notes opens on
     expect(find.text('Note c'), findsOneWidget);
-    await _tap(tester, find.byTooltip('Build several notes in one go'));
-    expect(find.text('Pick notes for a batch'), findsOneWidget);
+    await _tap(tester, find.byTooltip('Merge or build several notes'));
+    expect(find.text('Pick notes'), findsOneWidget);
     expect(find.text('Note c'), findsNothing);
     await _tap(tester, find.text('Note a'));
     await _tap(tester, find.text('Note b'));
     await _tap(tester, find.text('Note b'));
     expect(find.text('1 note picked'), findsOneWidget);
-    await _tap(tester, find.widgetWithText(BusyButton, 'Prepare'));
+    await _tap(tester, find.widgetWithText(BusyButton, 'Prepare batch'));
     expect(s.calls.single, ' {"ids":["a"]}');
     expect(find.byType(BatchScreen), findsOneWidget);
     expect(s.picking, isNull);

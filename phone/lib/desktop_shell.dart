@@ -1,7 +1,7 @@
 // The desktop app on the Mac: the same screens as the phone, laid out for a big window, like an editor. An icon bar
 // on the far left; first the workspace (projects, the chat, side panels, a terminal: workspace.dart), then lists with
 // what you open in them beside the list, and an Overview in columns. What only the phone needs (the Mac's power and
-// internet, Run on phone, Preview in the phone's browser, offline voice notes, pairing) isn't here.
+// internet, Run on phone, offline voice notes, pairing) isn't here.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 

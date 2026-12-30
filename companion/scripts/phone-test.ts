@@ -75,7 +75,12 @@ async function step(name: string, f: () => Promise<unknown>) {
 async function menu(name: string) {
   await toHome();
   await tap(/^Open navigation menu$/); await sleep(600);
-  await tap(new RegExp(`^${name}\\n`)); await sleep(600);
+  await inMenu(new RegExp(`^${name}\\n`)); await tap(new RegExp(`^${name}\\n`)); await sleep(600);
+}
+/** A row of the open side menu, scrolled into view (it is longer than the screen). */
+async function inMenu(re: RegExp) {
+  const there = () => screen().some(n => re.test(n.text) && n.y > 150 && n.y < 2100);
+  for (const [from, to] of [['1700', '700'], ['700', '1700']]) for (let k = 0; k < 5 && !there(); k++) { adb('shell', 'input', 'swipe', '400', from, '400', to, '300'); await sleep(600); }
 }
 const onHome = () => texts().some(t => /^Open navigation menu$/.test(t));   // only Home has the menu button
 async function toHome() {
@@ -369,8 +374,8 @@ try {
   const api = async (path: string) => (await fetchRetry(`http://${bindHost()}:${PORT}${path}`, { headers: { authorization: `Bearer ${TOKEN}` } })).json() as any;
   await toHome();
   await step('Home is status tiles and what is due', async () => {
-    for (const re of [/^Connection\n(Live|Offline|Connecting)/, /^Mac\n/, /^Session\n/, /^Week\n/, /^Tasks\n/, /^Automatic runs\n/]) await waitFor(re, 10_000);
-    await scrollTo(/^Due$|^Nothing due right now\.$/);
+    for (const re of [/^(live|offline|connecting)$/, /^Mac\n/, /^Session\n/, /^Week\n/, /^Tasks\n/]) await waitFor(re, 10_000);
+    await waitFor(/^Needs you$/, 10_000);
     shot('40-home');
   });
   await step('the + opens one box with a voice button (no Note/Task choice)', async () => {
@@ -383,16 +388,16 @@ try {
     await tap(/^live$/); await waitFor(/^Connected to your Mac$/, 5_000); shot('41-connection'); await tap(/^Close$/);
   });
   await step('the Mac is one line; tapping it shows details and Away mode', async () => {
-    await tap(/^Mac\n/); await waitFor(/^Your Mac$/, 5_000); await waitFor(/^Away mode/); back(); await sleep(600);
+    await toHome(); await tap(/^Mac\n/); await waitFor(/^Your Mac$/, 5_000); await waitFor(/^Away mode/); back(); await sleep(600);
   });
   await step('the menu lists every place', async () => {
-    await tap(/^Open navigation menu$/); await sleep(600);
-    for (const re of [/^Tasks\n/, /^Notes\n/, /^Claude prompts\n/, /^Claude usage\n/, /^Automatic runs\n/, /^Your Mac\n/, /^Terminals\n/, /^Projects\n/]) await waitFor(re, 5_000);
+    await toHome(); await tap(/^Open navigation menu$/); await sleep(600);
+    for (const re of [/^Jobs\n/, /^Notes\n/, /^Claude sessions\n/, /^Claude usage\n/, /^Automatic runs\n/, /^Your Mac\n/, /^Terminals\n/, /^Projects\n/]) { await inMenu(re); await waitFor(re, 5_000); }
     shot('42-menu'); back(); await sleep(600);
   });
   await step('Claude prompts: the recent ones first, then by project, the same counts as the Mac', async () => {
     const mac = (await api('/api/prompts')).projects as any[];
-    await menu('Claude prompts'); await waitFor(/^Claude prompts$/, 10_000);
+    await menu('Claude sessions'); await waitFor(/^Claude sessions$/, 10_000); await tap(/^Prompts(\n|$)/);
     await waitFor(/^Recent$/, 10_000); shot('43-prompts-recent');
     const first = mac[0]; if (!first) throw new Error('no prompts on the Mac');
     await scrollTo(/^By project$/, 8);
@@ -651,7 +656,7 @@ if (process.env.RETURN) {   // back to the chat the developer was in, whatever h
       const here = onHome() ? screen().find(n => re.test(n.text) && n.y > 300 && n.y < 1900) : undefined;   // often still in view
       if (!here) await toHome();
       const onHomePage = ['waiting_approval', 'running', 'paused_offline', 'queued'].includes(task.status);   // a finished one isn't in Active: straight to its project's page
-      if (!here) try { if (!onHomePage) throw 0; await scrollTo(re, 8); } catch { await menu('Tasks'); await tap(new RegExp(`^${task.project}\\n`)); await scrollTo(re, 8); }   // not among Active's first rows: its project's page has it
+      if (!here) try { if (!onHomePage) throw 0; await scrollTo(re, 8); } catch { await menu('Jobs'); await scrollTo(re, 8); }   // not among Active's first rows: its project's page has it
       await tap(re); await sleep(1500);
       if (onHome()) throw new Error('still on Home');
       await waitFor(re, 10_000);

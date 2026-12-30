@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import 'busy.dart';
+import 'folded.dart';
 import 'kept.dart' show Sent;
 import 'run_status.dart' show ClaudeChips;
 import 'session.dart';
@@ -281,17 +282,27 @@ class _ActivitiesScreenState extends State<ActivitiesScreen> {
                         child: Text(Theme.of(context).platform == TargetPlatform.macOS ? 'Right-click to select several.' : 'Long-press to select several.',
                             style: theme.textTheme.bodySmall),
                       ),
-                    for (final a in list)
-                      _ActivityTile(
-                        store: store,
-                        a: a,
-                        showProject: widget.project == null,
-                        picked: _picked.contains(a['id']),
-                        onTap: selecting
-                            ? () => setState(() => _picked.contains(a['id']) ? _picked.remove(a['id']) : _picked.add(a['id'] as String))
-                            : () => Navigator.push(context, MaterialPageRoute(builder: (_) => ActivityScreen(store: store, id: a['id'] as String))),
-                        onLongPress: () => setState(() => _picked.add(a['id'] as String)),
-                      ),
+                    // The first few; the rest behind Show more. All of them while selecting, so "Select all" hides nothing.
+                    FoldedSection(
+                      key: ValueKey('activities-$_show'),
+                      total: list.length,
+                      limit: FoldedSection.firstDue,
+                      all: selecting,
+                      builder: (open) => [
+                        for (final a in open ? list : list.take(FoldedSection.firstDue))
+                          _ActivityTile(
+                            key: ValueKey(a['id']),
+                            store: store,
+                            a: a,
+                            showProject: widget.project == null,
+                            picked: _picked.contains(a['id']),
+                            onTap: selecting
+                                ? () => setState(() => _picked.contains(a['id']) ? _picked.remove(a['id']) : _picked.add(a['id'] as String))
+                                : () => Navigator.push(context, MaterialPageRoute(builder: (_) => ActivityScreen(store: store, id: a['id'] as String))),
+                            onLongPress: () => setState(() => _picked.add(a['id'] as String)),
+                          ),
+                      ],
+                    ),
                   ]),
                 ),
               ),
@@ -353,7 +364,7 @@ class _SourceLine extends StatelessWidget {
 }
 
 class _ActivityTile extends StatelessWidget {
-  const _ActivityTile({required this.store, required this.a, required this.picked, required this.onTap, required this.onLongPress, this.showProject = false});
+  const _ActivityTile({super.key, required this.store, required this.a, required this.picked, required this.onTap, required this.onLongPress, this.showProject = false});
   final Store store;
   final Json a;
   final bool showProject;

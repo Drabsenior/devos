@@ -260,7 +260,7 @@ AutoPick? autoPickOfChat(List<Json>? messages) {
 
 /// The model and effort of this chat or build, always in sight beside the box you type in, and changed right there
 /// (asked 2026-12-23: "always see what model and effort is being used and an option to configure it"). A pick here is
-/// for this chat or build only, and Auto's choice shows on the button (both asked 2026-12-26, ADR 0024). The defaults
+/// for this chat or build only, and Auto's choice shows on the button (both asked 2026-12-26, ADR 0042). The defaults
 /// for all of them are in [ClaudePicker], which the menu's last line opens.
 /// `scope`: what it picks for, as the Mac names it (claude.ts), e.g. "build:1a2b3c4d" or "chat:note:1a2b3c4d". Without
 /// one the chat or build doesn't exist yet: `draft` is the pick so far, and `onDraft` gets each change, to send along

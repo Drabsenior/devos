@@ -12,6 +12,7 @@ import 'session.dart';
 import 'screens.dart' show TaskScreen, HomeButton;
 import 'notices.dart' show ShowsTask, askingTask, askingChat;
 import 'store.dart';
+import 'tune.dart' show yourWords;
 import 'windows.dart' show OwnWindowButton;
 import 'threads_screen.dart' show showThread;
 import 'phone_notes.dart' show tellSent;
@@ -506,12 +507,16 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
             expandedCrossAxisAlignment: CrossAxisAlignment.start,
             leading: const Icon(Icons.merge_type, size: 20),
             title: Text('Merged from ${(idea['merged_from'] as List).length} notes', style: theme.textTheme.bodyMedium),
+            subtitle: projectsOf(idea).length > 1
+                ? Text('One task for ${projectsOf(idea).map(projectLabel).join(' and ')}', style: theme.textTheme.bodySmall)
+                : null,
             children: [
               for (final n in (idea['merged_from'] as List).cast<Json>())
                 Padding(
                   padding: const EdgeInsets.only(bottom: 10),
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text('${n['title']}', style: theme.textTheme.titleSmall),
+                    Text(n['project'] == null || n['project'] == idea['project'] ? '${n['title']}' : '${n['title']} · ${projectLabel(n['project'])}',
+                        style: theme.textTheme.titleSmall),
                     Text('${n['text']}', style: theme.textTheme.bodySmall),
                   ]),
                 ),
@@ -746,7 +751,7 @@ class ChatBubble extends StatelessWidget {
     final theme = Theme.of(context);
     final you = m['role'] == 'you';
     final writing = m['status'] == 'writing';
-    final text = m['text'] as String;
+    final text = you ? yourWords(m['text'] as String) : m['text'] as String;
     return Align(
       alignment: you ? Alignment.centerRight : Alignment.centerLeft,
       child: Container(

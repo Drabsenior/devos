@@ -44,7 +44,7 @@ export const AUTO = 'auto';
 export type Kind = 'agent' | 'chat';
 
 // ---- A pick for one chat or one build (asked 2026-12-26: "a manual override of model and effort", lasting for "this chat
-// or build"; ADR 0024). It goes over the defaults below; '' for a part keeps the default for that part. Scopes:
+// or build"; ADR 0042). It goes over the defaults below; '' for a part keeps the default for that part. Scopes:
 //   build:<task id>, or build:note:<id> and build:activity:<id> until that note or activity has a build, which takes it over;
 //   chat:note:<id>, chat:activity:<id>, or chat:<chat id> for a conversation with neither.
 db.exec('create table if not exists claude_picks (scope text primary key, model text not null, effort text not null, at text not null)');

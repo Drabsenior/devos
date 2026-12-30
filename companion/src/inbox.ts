@@ -354,12 +354,12 @@ export function act(id: string, c: Choice): InboxItem {
   }
   if (c.action === 'new_project') {
     createProject(String(c.project ?? ''), s?.title ?? item.text.slice(0, 80), c.based_on);
-    const t = startTask(String(c.project), promptOf(item) + basedOnText(c.based_on), !!c.queue, c.pick);
+    const t = startTask(String(c.project), promptOf(item) + basedOnText(c.based_on), !!c.queue, [], c.pick);
     return update(id, { status: 'sent', task_id: t.id, ...record });
   }
   const t = c.action === 'start' && c.where === 'folder'
     ? startInFolder(String(c.project ?? ''), promptOf(item), c.pick)
-    : startTask(String(c.project ?? ''), promptOf(item), c.action === 'queue', c.pick);
+    : startTask(String(c.project ?? ''), promptOf(item), c.action === 'queue', [], c.pick);
   return update(id, { status: 'sent', task_id: t.id, ...record });
 }
 

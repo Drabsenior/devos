@@ -1,4 +1,4 @@
-# ADR 0038: A model and effort for one chat or build, and Auto's choice on its button
+# ADR 0042: A model and effort for one chat or build, and Auto's choice on its button
 
 Date: 2026-12-26. Status: accepted.
 

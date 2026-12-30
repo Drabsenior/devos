@@ -1,4 +1,4 @@
-// The model and effort button (2026-12-26, ADR 0024): a pick is for one chat or build, Auto's choice shows on it, and a
+// The model and effort button (2026-12-26, ADR 0042): a pick is for one chat or build, Auto's choice shows on it, and a
 // note's page has one for its chat and one for its build.
 import 'package:devos_phone/note_screen.dart';
 import 'package:devos_phone/run_status.dart';

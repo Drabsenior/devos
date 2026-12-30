@@ -15,8 +15,10 @@ import 'phone_notes.dart' show WaitingLines, tellSent;
 import 'live_screen.dart' show LiveSessionScreen, liveActive, liveStatus;
 import 'needs_card.dart';
 import 'choices.dart' show askerTitle;
+import 'folded.dart';
 import 'notices.dart' show openAsker;
 import 'note_screen.dart' show NoteScreen;
+import 'preview_screen.dart';
 import 'prompts_screen.dart' show ago;
 import 'screens.dart' show TaskScreen, ApprovalCard, ChangesScreen, taskStatusIcon, statusLabel;
 import 'store.dart';
@@ -210,6 +212,11 @@ class WorkspaceState extends State<Workspace> {
         const Spacer(),
         IconButton(tooltip: 'New chat (⌘L)', icon: const Icon(Icons.add_comment_outlined, size: 20), onPressed: _project == null ? null : newChat),
         IconButton(
+          tooltip: _hasCode ? "Preview: this project's web app" : 'No folder for this project on the Mac',
+          icon: const Icon(Icons.web, size: 20),
+          onPressed: _hasCode ? () => _push(PreviewScreen(store: store, project: _project)) : null,
+        ),
+        IconButton(
           tooltip: _hasCode ? 'Terminal in this folder (⌃`)' : 'No folder for this project on the Mac',
           isSelected: _terminal,
           icon: const Icon(Icons.terminal, size: 20),
@@ -351,9 +358,17 @@ class WorkspaceState extends State<Workspace> {
             for (final i in notes.take(12))
               _Line(priorityIcons[i['priority']] ?? Icons.notes, i['title'] as String,
                   [if (i['priority'] != null) '${i['priority']}', if (i['due'] == true) 'reminder'].join(' · '), () => _push(NoteScreen(store: store, ideaId: i['id'] as String))),
-            const _Sub('Due'),
-            if (due.isEmpty) const _Quiet('Nothing due.'),
-            for (final d in due.take(10)) _Line(Icons.alarm, d['title'] as String, _dueWord((d['days'] as num).toInt()), null, late: (d['days'] as num) < 0),
+            FoldedSection(
+              key: ValueKey('ws-due-$p'),
+              total: due.length,
+              limit: FoldedSection.firstDue,
+              builder: (open) => [
+                const _Sub('Due'),
+                if (due.isEmpty) const _Quiet('Nothing due.'),
+                for (final d in open ? due : due.take(FoldedSection.firstDue))
+                  _Line(Icons.alarm, d['title'] as String, _dueWord((d['days'] as num).toInt()), null, late: (d['days'] as num) < 0),
+              ],
+            ),
           ],
         ),
       if (p != null)

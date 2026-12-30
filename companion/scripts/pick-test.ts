@@ -1,4 +1,4 @@
-// A model and effort picked for one chat or build (asked 2026-12-26, ADR 0024), and Auto's choice kept for the button. No
+// A model and effort picked for one chat or build (asked 2026-12-26, ADR 0042), and Auto's choice kept for the button. No
 // Claude calls: a stand-in for Claude Code that writes down the model and effort it was started with, and answers as
 // Auto's picker when asked to pick. On its own data and projects folder, through the real API.
 // Usage: npx tsx scripts/pick-test.ts <scratch dir>
@@ -13,6 +13,7 @@ writeFileSync(`${scratch}/settings.json`, JSON.stringify({ model: 'opus', effort
 Object.assign(process.env, { DEVOS_DATA: `${scratch}/data/`, DEVOS_PROJECTS: `${scratch}/projects`, DEVOS_CLAUDE: `${scratch}/claude`, DEVOS_CLAUDE_SETTINGS: `${scratch}/settings.json`, DEVOS_QUIET: '0-24' });
 const git = (...a: string[]) => execFileSync('git', ['-C', repo, ...a], { stdio: 'pipe' });
 writeFileSync(`${repo}/README.md`, 'demo\n'); git('init', '-q', '-b', 'main'); git('add', '.'); git('-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qm', 'init');
+execFileSync('git', ['clone', '-q', repo, `${scratch}/projects/other`], { stdio: 'pipe' });
 writeFileSync(`${scratch}/claude`, `#!${process.execPath}
 const fs = require('fs');
 if (process.argv.includes('--version')) { console.log('2.1.0 (stand-in)'); process.exit(0); }
@@ -38,7 +39,7 @@ function on(m) {
 chmodSync(`${scratch}/claude`, 0o755);
 
 const { claudeChoice, claudeInfo, ownPick } = await import('../src/claude.ts');
-const { getTask } = await import('../src/db.ts');
+const { getTask, updateTask } = await import('../src/db.ts');
 const { subscribe } = await import('../src/events.ts');
 const { chatView } = await import('../src/chat.ts');
 const ideas = await import('../src/ideas.ts');
@@ -118,6 +119,13 @@ check('…already while it is written', flashes.some(e => e.kind === 'chat_delta
 await pick(`chat:${ac}`, 'opus', 'high'); await api(`/api/chats/${ac}/say`, { text: 'ok OPUS-CHAT' }); await answered(ac);
 check('a pick on that chat wins over Auto', last('OPUS-CHAT') === 'opus high' && !/auto:/.test((chatView(ac).messages.at(-1) as any).engine), last('OPUS-CHAT'));
 check('the default is still Auto for the rest', claudeInfo().model === 'auto' && claudeChoice('agent', 'build:ffffffff').model === 'auto');
+
+// 6. A build moved to the right project keeps what was picked for it.
+const wrong = (await api('/api/tasks', { project: 'demo', prompt: 'WRONG-PLACE', pick: { model: 'haiku', effort: 'max' } })).task.id; await over(wrong);
+updateTask(wrong, { status: 'failed' });   // a finished build can't be moved; a failed one can
+const answer = await api(`/api/tasks/${wrong}/move`, { project: 'other' }), moved = answer.task?.id;
+if (moved) await over(moved);
+check('a moved build keeps its pick', !!moved && ownPick(`build:${moved}`)?.model === 'haiku' && last('WRONG-PLACE') === 'haiku max', answer);
 
 server.close();
 console.log(`\n${checks.filter(x => x.startsWith('PASS')).length}/${checks.length} passed`);

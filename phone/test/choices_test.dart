@@ -43,14 +43,6 @@ Future<void> _tap(WidgetTester tester, String label) async {
   await tester.pump();
 }
 
-FilledButton _send(WidgetTester tester) => tester.widget<FilledButton>(find.ancestor(of: find.text('Send'), matching: find.bySubtype<FilledButton>()));
-bool _picked(WidgetTester tester, String label) => tester.widget<FilterChip>(find.widgetWithText(FilterChip, label)).selected;
-
-Future<void> _tap(WidgetTester tester, String label) async {
-  await tester.tap(find.text(label), warnIfMissed: false);
-  await tester.pump();
-}
-
 Json _ask({String? chat, String task = '', String action = 'Deploy', String command = _command}) => {
       'id': 'a1', 'task_id': task, 'chat_id': chat, 'idea_id': chat == null ? null : 'n1', 'project': 'widget', 'status': 'pending', 'tool': 'Bash',
       'title': 'Run: ssh prod', 'action': action, 'reason': 'DevOS guard: this deploys or releases something, so it always asks you.',

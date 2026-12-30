@@ -20,7 +20,7 @@ const _followable = {'done', 'failed', 'interrupted', 'needs_you', 'paused_offli
 /// Type or talk, at the bottom of a screen: a note by default, or a message in the conversation it's under. Sent, it's saved
 /// on this phone first (the box empties at once), and shown above the box until the Mac has it.
 class CaptureBar extends StatefulWidget {
-  const CaptureBar({super.key, required this.store, this.to = 'notes', this.hint = 'Jot a note…', this.onText, this.onVoice, this.onWent});
+  const CaptureBar({super.key, required this.store, this.to = 'notes', this.hint = 'Jot a note…', this.onText, this.onVoice, this.onWent, this.talk, this.padding = const EdgeInsets.fromLTRB(12, 4, 12, 12)});
   final Store store;
   /// Where it sends (Store.whereOf): what you type is kept for that place, and what still waits to go there shows here.
   final String to;
@@ -31,6 +31,9 @@ class CaptureBar extends StatefulWidget {
   final Sent Function(String path)? onVoice;
   /// The Mac has it, and answered this (only while this is still on screen).
   final void Function(Json reply)? onWent;
+  /// The page's own recorder, when it has to know this bar is recording (and stops it when the page closes).
+  final Talking? talk;
+  final EdgeInsets padding;
 
   @override
   State<CaptureBar> createState() => _CaptureBarState();
@@ -56,10 +59,10 @@ class _CaptureBarState extends State<CaptureBar> {
     if (old.to == widget.to && old.store == widget.store) return;
     _text.dispose();   // another conversation in the same place on the screen: its own words
     _text = _box();
-    if (!keepsTalking) _talk.stop();
+    if (!keepsTalking && widget.talk == null) _talk.stop();
   }
 
-  late final _talk = keepsTalking ? widget.store.talk : Talking(widget.store);
+  late final _talk = widget.talk ?? (keepsTalking ? widget.store.talk : Talking(widget.store));
   String get _key => 'capture:${widget.to}';
 
   Future<void> _record() async {
@@ -105,7 +108,7 @@ class _CaptureBarState extends State<CaptureBar> {
 
   @override
   void dispose() {
-    if (!keepsTalking) _talk.stop();   // the Mac: left while recording, it's sent as if Stop
+    if (!keepsTalking && widget.talk == null) _talk.stop();   // the Mac: left while recording, it's sent as if Stop
     _text.dispose();
     _focus.dispose();
     super.dispose();
@@ -119,7 +122,7 @@ class _CaptureBarState extends State<CaptureBar> {
     return SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+        padding: widget.padding,
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           WaitingLines(store: widget.store, to: widget.to),
           _talk.recordingFor(_key)

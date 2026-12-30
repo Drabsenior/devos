@@ -303,6 +303,7 @@ export function startManager() {
   subscribe(e => {
     if (e.kind !== 'task') return;
     const t = e.data as Task; if (!t || WORKING.includes(t.status) || t.next_message) return;
+    if (t.up_next && !JSON.parse(t.up_next).held) return;   // what's up next starts now (session.ts); if it can't, this comes again with why
     const b = db.prepare('select * from manager_builds where task_id = ? and waiting = 1').get(t.id) as { chat_id: string; title: string } | undefined; if (!b) return;
     if (['waiting_you', 'needs_you'].includes(t.status)) return;   // it asks them, and goes on: not over yet
     db.prepare('update manager_builds set waiting = 0 where task_id = ?').run(t.id);

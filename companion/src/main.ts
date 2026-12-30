@@ -32,7 +32,7 @@ markInterrupted();
 console.log(`${new Date().toISOString()} DevOS companion starting (pid ${process.pid})`);
 startPowerMonitor();
 startWatchdog();
-startMemguard();   // pauses test runs before the Mac runs out of memory (ADR 0040)
+startMemguard();   // pauses test runs before the Mac runs out of memory (ADR 0041)
 startLine();       // tasks waiting for room on the Mac
 startPush();
 startAudioCleanup();

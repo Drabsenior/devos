@@ -1,9 +1,9 @@
-// The Mac's limits (ADR 0040), no Claude calls, about 30 s: what counts as full, tasks waiting in line for room (new, in
+// The Mac's limits (ADR 0041), no Claude calls, about 30 s: what counts as full, tasks waiting in line for room (new, in
 // your folder, follow-ups), the memory guard on made-up test workers with made-up readings (it only looks at this
 // test's own processes), and the Claude Code hook that limits Jest and Vitest.
 // Usage: npx tsx scripts/capacity-test.ts <scratch dir inside your home folder>
 // Faster, side by side, each with its own folder: ONLY=line, ONLY=guard, ONLY=hook.
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawn } from 'node:child_process';
 import { resolve } from 'node:path';
 
@@ -18,7 +18,7 @@ git('init', '-q', '-b', 'main'); writeFileSync(`${scratch}/projects/demo/README.
 git('-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-q', '-m', 'init');
 
 const cap = await import('../src/capacity.ts');
-const { db, getTask, updateTask } = await import('../src/db.ts');
+const { alsoOf, db, getTask, updateTask } = await import('../src/db.ts');
 await (await import('../src/claude.ts')).setClaudeChoice('haiku', 'low');
 const agent = await import('../src/agent.ts');
 const guard = await import('../src/memguard.ts');
@@ -94,7 +94,18 @@ await sleep(1500);
 check('with memory nearly full nothing starts', st(h.id) === 'queued' && /memory/.test(getTask(h.id)!.wait_reason ?? ''), getTask(h.id)!.wait_reason);
 cap.setReadings(() => fine);
 check('and it starts by itself when memory is back', await until(() => st(h.id) === 'running', 14_000));
+await sleep(1500);   // h has only just started
 agent.stop(h.id);
+
+// A build across two projects (ADR 0038) that has to wait
+await until(() => cap.activeTasks() === 0); await sleep(1500); cap.setMaxTasks(1);
+const one = agent.startTask('demo', 'seventh'), both = agent.startTask('demo', 'eighth', false, ['other']);
+check('a build across projects waits too, with no copy of either yet', st(both.id) === 'queued' && !both.worktree && !alsoOf(both)[0].worktree);
+await sleep(1500);
+agent.stop(one.id);
+check('…and gets a copy of each when it starts', await until(() => st(both.id) === 'running', 14_000)
+  && [getTask(both.id)!.worktree, ...alsoOf(getTask(both.id)!).map(x => x.worktree)].every(w => !!w && existsSync(w)));
+agent.stop(both.id);
 
 }
 if (part('guard')) {   // ---- The guard

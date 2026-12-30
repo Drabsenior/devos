@@ -116,7 +116,7 @@ try {
   await reply(orders, 7); await settle(); shot('6d-options');
   const option = screen().filter(n => n.cls === 'android.widget.Button' && /^[^\n]{0,40}(README|LICENSE)[^\n]{0,20}$/i.test(n.text));
   check('the question has a button for each answer', option.length >= 2, option.map(n => n.text).join(' | '));
-  if (option.length) { tapAt(option[0]); await reply(orders, 8); await settle(); shot('6e-picked'); check('a tap sends the answer', (chatView(getIdea(orders)!.chat_id!).messages as any[]).filter(m => m.role === 'you').length === 8); }
+  if (option.length) { tapAt(option[0]); await sleep(900); await tap(/^Send$/); await reply(orders, 8); await settle(); shot('6e-picked'); check('picking and Send sends the answer', (chatView(getIdea(orders)!.chat_id!).messages as any[]).filter(m => m.role === 'you').length === 8); }
 
   await menu('Notes'); await tap(/Port of the shop backend/); await tap(/^Chat$/);
   const off = await waitFor(/^Full access/); check('a note in no project has the switch too, off by default', !off.checked);

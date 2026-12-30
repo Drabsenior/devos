@@ -377,8 +377,8 @@ class HomeScreen extends StatelessWidget {
         return at != null && DateTime.now().difference(at) < const Duration(days: 1);
       }).take(2).toList();
 
-  /// Work in progress, to open and carry on from the phone: Claude Code sessions open on the Mac now, running tasks,
-  /// conversations from the last day, and projects you used Claude Code in on the Mac in the last 12 hours.
+  /// Work in progress, to open and carry on from the phone: Claude Code sessions open on the Mac now, running tasks and
+  /// conversations from the last day. Sessions you closed are under Recent.
   List<Widget> _active(BuildContext context, Store store) {
     final theme = Theme.of(context);
     void go(Widget w) => Navigator.push(context, MaterialPageRoute(builder: (_) => w));
@@ -400,12 +400,9 @@ class HomeScreen extends StatelessWidget {
     final allTalks = store.ideas.values.where((i) => i['chat_id'] != null && i['status'] != 'done' && within(i['touched_at'], const Duration(days: 1))).toList()
       ..sort((a, b) => '${b['touched_at']}'.compareTo('${a['touched_at']}'));
     final talks = allTalks.take(2).toList();
-    // Claude Code sessions open on the Mac right now; a project already shown by one isn't repeated as "used recently".
+    // Claude Code sessions open on the Mac right now.
     // Idle ones (an editor tab left open, quiet for half an hour) aren't shown here: they're under Unfinished work.
     final live = store.liveSessions.where(liveActive).take(3).toList();
-    final liveFolders = store.liveSessions.map((l) => '${l['folder']}'.split('/').last).toSet();
-    final mac = (store.promptProjects ?? const <Json>[])
-        .where((p) => within(p['last_at'], const Duration(hours: 12)) && !liveFolders.contains(p['name'])).take(2).toList();
     final shown = running.length, total = allRunning.length;
     // Notes DevOS reads as a task or a fix, in a project with code: one tap from starting (nothing starts by itself).
     final ready = store.ideas.values
@@ -417,7 +414,7 @@ class HomeScreen extends StatelessWidget {
     final investigating = store.activities.values.where((a) => a['investigate'] == 'running').toList();
     final inLine = investigationQueue(store);
     final word = store.activities.values.where(waitsForWord).length;
-    if (running.isEmpty && stopped.isEmpty && live.isEmpty && talks.isEmpty && mac.isEmpty && ready.isEmpty && investigating.isEmpty && inLine.isEmpty && word == 0) return const [];
+    if (running.isEmpty && stopped.isEmpty && live.isEmpty && talks.isEmpty && ready.isEmpty && investigating.isEmpty && inLine.isEmpty && word == 0) return const [];
     Widget row(IconData icon, String title, String sub, VoidCallback onTap, {Widget? trailing}) => Card(
           margin: const EdgeInsets.only(bottom: 8),
           child: ListTile(
@@ -454,9 +451,6 @@ class HomeScreen extends StatelessWidget {
           for (final i in talks)
             row(Icons.forum_outlined, i['title'] as String, '${projectLabel(i['project'])} · conversation · ${ago(i['touched_at'] as String?)}',
                 () => showNote(context, store, i['id'] as String)),
-          for (final p in mac)
-            row(Icons.terminal, '${p['last_text']}', 'Claude Code on the Mac · ${p['name']} · ${ago(p['last_at'] as String?)}',
-                () => go(ProjectPromptsScreen(store: store, project: p['name'] as String))),
         ],
         ready: [
           for (final i in ready.take(2))
@@ -472,7 +466,7 @@ class HomeScreen extends StatelessWidget {
 
   /// Recent (asked 2026-12-23: "after I build something, when I go back to say the issue is not resolved or do more fix,
   /// I couldn't find it"): what you last worked on, whatever state it's in (finished and merged builds, Claude Code
-  /// sessions that answered, conversations), newest first, each opening where you carry on. What Active shows isn't repeated.
+  /// sessions that answered or that you closed on the Mac, conversations), newest first, each opening where you carry on. What Active shows isn't repeated.
   List<Widget> _recent(BuildContext context, Store store) {
     final theme = Theme.of(context);
     void go(Widget w) => Navigator.push(context, MaterialPageRoute(builder: (_) => w));
@@ -490,6 +484,7 @@ class HomeScreen extends StatelessWidget {
         .take(2)
         .map((i) => i['id'])
         .toSet();
+    final open = {for (final l in store.liveSessions) l['id']};
     Widget row(IconData icon, String title, String sub, VoidCallback onTap, {Widget? trailing}) => Card(
           margin: const EdgeInsets.only(bottom: 8),
           child: ListTile(
@@ -516,6 +511,14 @@ class HomeScreen extends StatelessWidget {
           row(const ['done', 'failed'].contains(a['investigate']) ? Icons.manage_search : Icons.inbox_outlined, '${a['title']}',
               '${projectLabel(a['project'])} · ${activityState(a)} · ${ago((a['investigated_at'] ?? a['updated_at']) as String?)}',
               () => go(ActivityScreen(store: store, id: a['id'] as String)))
+        ),
+      // Closed on the Mac: it stays here (asked 2026-12-24: "even finished, the session should be shown").
+      for (final s in (store.recentSessions ?? const <Json>[]).where((s) => !open.contains(s['id'])))
+        (
+          '${s['last_at']}',
+          row(s['where'] == 'Editor' ? Icons.code : Icons.terminal, '${s['title'] ?? 'Claude Code session'}',
+              'closed ${ago(s['last_at'] as String?)} · ${projectLabel(s['project'])}',   // the time first: a long project name cut it off
+              () => go(LiveSessionScreen(store: store, id: s['id'] as String, title: s['title'] as String?)))
         ),
       for (final i in store.ideas.values.where((i) => i['chat_id'] != null && i['status'] != 'done' && !talksInActive.contains(i['id'])))
         (

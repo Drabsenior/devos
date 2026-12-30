@@ -11,7 +11,7 @@ import 'activities_screen.dart' show ActivityScreen, activityState;
 import 'ideas_screen.dart' show projectLabel;
 import 'live_screen.dart' show LiveSessionScreen, liveActive, liveStatus;
 import 'note_screen.dart' show NoteScreen;
-import 'screens.dart' show TaskScreen, statusLabel;
+import 'screens.dart' show TaskScreen, statusLabel, taskProjects;
 import 'store.dart';
 
 final windows = TaskWindows();
@@ -118,7 +118,7 @@ List<String> runningWindows(Store store) => [
         'failed' => '✕',
         _ => '',
       };
-      return (name(mark, t['prompt'], 'Task'), '${projectLabel(t['project'])} · ${statusLabel(t)}');
+      return (name(mark, t['prompt'], 'Task'), '${taskProjects(t)} · ${statusLabel(t)}');
     case 'activity':
       final a = store.activities[id];
       if (a == null) return ('Activity', '');

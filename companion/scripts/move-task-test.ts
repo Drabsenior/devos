@@ -10,7 +10,7 @@ const scratch = resolve(process.argv[2]);
 const home = `${homedir()}/devos-spike-sandbox/move-task-test-${process.pid}`;   // "your folder" has to be in the home folder
 rmSync(scratch, { recursive: true, force: true }); mkdirSync(scratch, { recursive: true });
 const git = (dir: string, ...a: string[]) => execFileSync('git', ['-C', dir, ...a], { encoding: 'utf8', stdio: 'pipe' }).trim();
-for (const p of ['card-api', 'shop-app']) {
+for (const p of ['card-api', 'shop-app', 'web-app']) {
   mkdirSync(`${home}/${p}`, { recursive: true }); git(`${home}/${p}`, 'init', '-q', '-b', 'main'); writeFileSync(`${home}/${p}/README.md`, `${p}\n`);
   git(`${home}/${p}`, 'add', '.'); git(`${home}/${p}`, '-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qm', 'init');
 }
@@ -33,14 +33,14 @@ const until = async (ok: () => boolean, ms = 15_000) => { const end = Date.now()
 // Several stand-in builds are left running: room for all of them, whatever this Mac is doing (waiting is capacity-test.ts's).
 (await import('../src/capacity.ts')).setReadings(() => ({ pressure: 1, free_pct: 70, segments_pct: 12, load: 2 }));
 const { startTask, startInFolder, stop } = await import('../src/agent.ts');
-const { db, getTask, now } = await import('../src/db.ts');
+const { alsoOf, db, getTask, now } = await import('../src/db.ts');
 const { createIdea, ideaToTask, getIdea, updateIdea, startIdeas } = await import('../src/ideas.ts');
 const { setClaudeChoice } = await import('../src/claude.ts');
 const { linkFolder } = await import('../src/folders.ts');
 await import('../src/chat.ts'); await import('../src/plans.ts');
 const { moveTask } = await import('../src/movetask.ts');
 setClaudeChoice('haiku', 'low'); startIdeas();
-for (const p of ['card-api', 'shop-app']) try { linkFolder(p, `${home}/${p}`, true); } catch { /* found by itself in the projects folder */ }
+for (const p of ['card-api', 'shop-app', 'web-app']) try { linkFolder(p, `${home}/${p}`, true); } catch { /* found by itself in the projects folder */ }
 const refused = async (f: () => Promise<unknown>) => { try { await f(); return ''; } catch (e) { return (e as Error).message; } };
 const stopped = async (id: string) => { await until(() => !!getTask(id)!.session_id); stop(id); return until(() => getTask(id)!.status === 'interrupted'); };
 const all: string[] = []; const track = <T extends { id: string }>(t: T) => { all.push(t.id); return t; };
@@ -96,6 +96,20 @@ try {
   check('a moved note lets go of its stopped build in the old project', getIdea(other.id)!.status === 'idea' && !getIdea(other.id)!.task_id);
   const g = track(ideaToTask(other.id).task);
   check('…and builds in the new one', g.project === 'shop-app');
+
+  // 7. A build across several projects (ADR 0038): only the wrong project is replaced.
+  const names = (t: any) => [t.project, ...alsoOf(t).map(c => c.project)].join(' + ');
+  const list = (p: string) => `Totals\n\nThis note was merged from notes in several projects, and is one task across all of them. Make the changes each project needs:\n- ${p} (the developer's checkout: ${home}/${p}): from "Totals"\n- web-app (the developer's checkout: ${home}/web-app): from "Total page"`;
+  const s = track(startTask('card-api', list('card-api'), false, ['web-app'])); await stopped(s.id);
+  const sf = await refused(() => moveTask(s.id, 'shop-app', 'folder'));
+  check('several projects: not into your folder, and nothing changed', /its own copy of each/.test(sf) && !getTask(s.id)!.moved_to, sf);
+  const sm = track((await moveTask(s.id, 'shop-app')).task);
+  check('…moved, it still works in the other project, in a copy of each', names(sm) === 'shop-app + web-app' && [sm.worktree, ...alsoOf(sm).map(x => x.worktree)].every(w => !!w && existsSync(w)), names(sm));
+  check('…its words name the new project and its folder', sm.prompt === list('shop-app'), sm.prompt.slice(-220));
+  check('…and the old copies are gone from both', git(`${home}/card-api`, 'branch', '--list', s.branch!) === '' && git(`${home}/web-app`, 'branch', '--list', s.branch!) === '');
+  const u = track(startTask('card-api', list('card-api'), true, ['web-app', 'shop-app']));
+  const um = (await moveTask(u.id, 'shop-app')).task;
+  check('…queued, moved to a project it has already: there once', names(um) === 'shop-app + web-app' && um.status === 'queued', names(um));
 } finally {
   for (const id of all) try { stop(id); } catch { /* not started */ }
   await until(() => !all.some(id => getTask(id)!.status === 'running'), 10_000);

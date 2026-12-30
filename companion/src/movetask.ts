@@ -3,7 +3,7 @@
 // it ran in, so the build starts again in the right project, from the same words, and its note, activity, thread and memo
 // go along. Nothing in the wrong project is undone or thrown away.
 import { repoDir, whyNoTasks } from './folders.ts';
-import { batchGoing, db, getTask, now, updateTask, type Task } from './db.ts';
+import { alsoOf, batchGoing, db, getTask, now, updateTask, type Task } from './db.ts';
 import { emit } from './events.ts';
 import { listProjects, startInFolder, startTask, whyNotContinue } from './agent.ts';
 import { changes, discard } from './review.ts';
@@ -22,6 +22,18 @@ function wordsOf(t: Task): string {
     .map(r => JSON.parse(r.data) as { message?: string; auto?: boolean })
     .filter(d => !d.auto && d.message?.trim() && d.message.trim() !== 'continue').map(d => d.message!.trim());
   return added.length ? `${asked}\n\nThe developer added since (their latest word wins):\n\n${added.join('\n\n')}` : asked;
+}
+
+/** A build across several projects (ADR 0038): only the wrong one is replaced; the others stay. Moved to one of those, it
+ *  is there once. */
+const othersOf = (t: Task, project: string) => alsoOf(t).filter(c => c.project !== project && repoDir(c.project) !== repoDir(project));
+
+/** …and the list of its projects in its words names the new one, with the new one's folder. */
+function renamed(words: string, t: Task, project: string): string {
+  const at = alsoOf(t).length ? words.indexOf('\n\nThis note was merged from notes in several projects') : -1; if (at < 0) return words;
+  const old = `\n- ${t.project}`, dir = repoDir(project);
+  return words.slice(0, at) + words.slice(at).split(/(?=\n)/).map(l => !l.startsWith(old) || !/^( \(|:|$)/.test(l.slice(old.length)) ? l
+    : `\n- ${project}${dir ? ` (the developer's checkout: ${dir})` : ''}${l.slice(old.length).replace(/^ \(the developer's checkout: .*?\)(?=:|$)/, '')}`).join('');
 }
 
 /** Its note, activity, thread and memo follow it to the new project. */
@@ -61,7 +73,7 @@ export async function moveTask(id: string, project: string, where?: string): Pro
   if (!listProjects().includes(project)) throw new Error(whyNoTasks(project));
 
   if (t.status === 'queued') {
-    // Waiting for room on the Mac (ADR 0040) with a message for a build that has its copy and conversation: not movable yet.
+    // Waiting for room on the Mac (ADR 0041) with a message for a build that has its copy and conversation: not movable yet.
     const waits = t.run_request ? (JSON.parse(t.run_request) as { kind: string }).kind : null;
     if (waits === 'resume') throw new Error("a message is waiting to be sent to it: take that back first (Don't send), then move it");
     // No copy, no conversation yet. One that will work in the developer's folder takes the new project's folder.
@@ -73,7 +85,8 @@ export async function moveTask(id: string, project: string, where?: string): Pro
       if (db.prepare("select 1 from tasks where folder = ? and status in ('running', 'waiting_approval', 'queued')").get(folder))
         throw new Error('A session from the phone is already working in that folder. Move it once that one has finished.');
     }
-    const task = updateTask(id, { project, folder });
+    const others = othersOf(t, project);
+    const task = updateTask(id, { project, folder, prompt: renamed(t.prompt, t, project), also: others.length ? JSON.stringify(others) : null });
     bringAlong(task, task);
     emit(id, 'note', { text: `Moved here from ${t.project}.` });
     emit(id, 'task', task);
@@ -81,7 +94,9 @@ export async function moveTask(id: string, project: string, where?: string): Pro
   }
 
   const inFolder = where ? where === 'folder' : !!t.folder;
-  const started = inFolder ? startInFolder(project, wordsOf(t)) : startTask(project, wordsOf(t));   // throws before anything else changes
+  if (inFolder && alsoOf(t).length) throw new Error('it works in several projects, so it needs its own copy of each: move it with "its own copy"');
+  const words = renamed(wordsOf(t), t, project);
+  const started = inFolder ? startInFolder(project, words) : startTask(project, words, false, othersOf(t, project).map(c => c.project));   // throws before anything else changes
   let kept = false;
   if (t.branch) { try { kept = changes(id).files.length > 0; } catch { kept = !!t.worktree; } }
   // Marked before anything waits: tapped twice (or sent again on a bad connection), it doesn't start twice.

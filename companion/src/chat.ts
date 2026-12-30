@@ -454,7 +454,7 @@ Write it for their phone:
 - The fix: what to change and where, and how big a job it is.
 - Then the decisions the fix depends on that the code can't tell you (what a client should see, which of two ways),
   each as a question.
-End with buttons (offer_options): your first question's answers when there is one, otherwise the next step, e.g. "Build
+End with buttons (offer_options): the answers to each of your questions when there are any, otherwise the next step, e.g. "Build
 the fix" (send: "Build the fix you found") and "Not now" (send: "Not now: I'll come back to this").)`;
 
 async function answer(c: Chat, reply: Msg, code = false, investigate = false) {

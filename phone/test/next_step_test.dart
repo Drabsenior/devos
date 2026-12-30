@@ -19,8 +19,8 @@ class _Store extends Store {
   }
 
   @override
-  Sent taskSay(String taskId, String message, {bool choice = false}) {
-    did.add('$taskId: $message${choice ? ' (picked)' : ''}');
+  Sent taskSay(String taskId, String message, {bool choice = false, bool fresh = false}) {
+    did.add('$taskId: $message${choice ? ' (picked)' : ''}${fresh ? ' (fresh)' : ''}');
     return Sent(Kept(cid: newCid(), at: DateTime.now(), to: 'task:$taskId', where: '', path: '/', text: message), Future.value(const Went(reply: {})));
   }
 
@@ -83,7 +83,7 @@ void main() {
     expect(find.text('Review and merge'), findsNothing);
     await tester.tap(find.text('Have Claude fix the clash'));
     await tester.pump(const Duration(milliseconds: 100));
-    expect(s.did.single, startsWith('t1: Your branch no longer merges cleanly into main.'));
+    expect(s.did.single, allOf(startsWith('t1: Your branch no longer merges cleanly into main.'), endsWith('(fresh)')));
     expect(find.text('Sent to Claude to fix the clash. Merge when it has finished.'), findsOneWidget);
     tester.state<ScaffoldMessengerState>(find.byType(ScaffoldMessenger)).removeCurrentSnackBar();   // it lies over the next button
     await _open(tester, ChangesScreen(store: s, taskId: 't1'));

@@ -7,7 +7,7 @@ const scratch = process.argv[2]; if (!scratch) throw new Error('scratch dir requ
 rmSync(scratch, { recursive: true, force: true }); mkdirSync(scratch, { recursive: true });
 process.env.DEVOS_DATA = `${scratch}/data/`;
 const { db, now } = await import('../src/db.ts');
-const { onRateLimitEvent, addTaskTokens, usageStatus, windowNotices, setNotifySettings } = await import('../src/usage.ts');
+const { onRateLimitEvent, addTaskTokens, totalsOf, usageStatus, windowNotices, setNotifySettings } = await import('../src/usage.ts');
 
 const checks: string[] = []; const check = (n: string, ok: boolean, d = '') => checks.push(`${ok ? 'PASS' : 'FAIL'}  ${n}${d ? ` (${d})` : ''}`);
 const win = (w: string) => usageStatus().windows.find(x => x!.window === w)!;
@@ -40,8 +40,8 @@ onRateLimitEvent({ status: 'allowed_warning', rateLimitType: 'five_hour', utiliz
 check('the typed single-window form works, 90% warns too', win('five_hour').utilization === 93 && JSON.stringify(alerts()) === '[70,90]', JSON.stringify(alerts()));
 
 db.prepare('insert into tasks (id, project, prompt, status, cost_usd, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?)').run('t0000001', 'project-a', 'x', 'done', 0.01, now(), now());
-addTaskTokens('t0000001', { 'claude-haiku-5-5': { inputTokens: 100, outputTokens: 10, cacheReadInputTokens: 0, cacheCreationInputTokens: 4000 } });
-addTaskTokens('t0000001', { 'claude-haiku-5-5': { inputTokens: 50, outputTokens: 5, cacheReadInputTokens: 4000, cacheCreationInputTokens: 0 } });
+addTaskTokens('t0000001', totalsOf({ 'claude-haiku-5-5': { inputTokens: 100, outputTokens: 10, cacheReadInputTokens: 0, cacheCreationInputTokens: 4000 } }, 0).models);
+addTaskTokens('t0000001', totalsOf({ 'claude-haiku-5-5': { inputTokens: 50, outputTokens: 5, cacheReadInputTokens: 4000, cacheCreationInputTokens: 0 } }, 0).models);
 const tok = JSON.parse((db.prepare('select tokens from tasks where id = ?').get('t0000001') as any).tokens)['claude-haiku-5-5'];
 check('task tokens add up over runs', tok.in === 150 && tok.out === 15 && tok.cache_read === 4000 && tok.cache_write === 4000, JSON.stringify(tok));
 const s = usageStatus();

@@ -34,11 +34,12 @@ String nextStepLine(Json n) {
 String fixClash(Object? base) => 'Your branch no longer merges cleanly into $base. Merge $base into this branch here, resolve the conflicts so both '
     "sides' work is kept, run the tests, and commit the merge on this branch. Don't push, and don't change $base. Then say what clashed and how you resolved it.";
 
-/// Has the build clear its clash with [base], and says that it was sent: the card or page the button was on goes once the
+/// Has Claude clear the build's clash with [base], in a new session (the old conversation is long, and loading it again
+/// is most of what a fix costs), and says that it was sent: the card or page the button was on goes once the
 /// build runs again (2026-12-29: "you just wait for a second, then disappear"). Not sent: [tellSent] says it's kept.
 Future<void> askClaudeToFix(BuildContext context, Store store, String taskId, Object? base) async {
   final m = ScaffoldMessenger.maybeOf(context), nav = Navigator.of(context);
-  if (await tellSent(context, store, store.taskSay(taskId, fixClash(base))) == null) return;
+  if (await tellSent(context, store, store.taskSay(taskId, fixClash(base), fresh: true)) == null) return;
   m?.showSnackBar(SnackBar(
     persist: false,
     duration: const Duration(seconds: 6),

@@ -5,6 +5,10 @@
 //   poll  the SDK's experimental usage call in a session with no turn: about 0.6 s, no model call, one decimal, ~8 windows
 // The usage call fails once a one-shot query has finished, so there is no "after the task" reading.
 import { query } from '@anthropic-ai/claude-agent-sdk';
+import { existsSync } from 'node:fs';
+import { open, readdir } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { CLAUDE_BIN, PROJECTS_DIR, agentEnv } from './config.ts';
 import { db, now } from './db.ts';
 import { emit } from './events.ts';
@@ -21,7 +25,7 @@ db.exec(`
   create table if not exists settings (key text primary key, value text not null);
 `);
 const tcols = new Set((db.prepare('pragma table_info(tasks)').all() as any[]).map(c => c.name));
-if (!tcols.has('tokens')) db.exec('alter table tasks add column tokens text');   // {model: {in, out, cache_read, cache_write}}, summed over runs
+if (!tcols.has('tokens')) db.exec('alter table tasks add column tokens text');   // {model: {in, out, cache_read, cache_write}}, each run's own part summed
 
 // Whose reading it is: 'main' or 'second' (accounts.ts), or the id of an account no longer signed in there.
 if (!(db.prepare('pragma table_info(usage_readings)').all() as any[]).some(c => c.name === 'account'))
@@ -52,16 +56,89 @@ export function onRateLimitEvent(info: any, account: AccountId = activeAccount()
   publish();
 }
 
-/** Add one run's `modelUsage` to the task's totals. A resumed run reports only its own tokens (checked), so summing is right. */
-export function addTaskTokens(taskId: string, modelUsage: Record<string, any> | undefined) {
-  if (!modelUsage) return;
+type Tokens = { in: number; out: number; cache_read: number; cache_write: number };
+export type Totals = { usd: number; models: Record<string, Tokens> };
+
+/** The `modelUsage` and `total_cost_usd` of a result, or of the `cost-state` line Claude Code keeps in the session's log. */
+export function totalsOf(modelUsage: Record<string, any> | undefined, usd: number | undefined): Totals {
+  const models: Totals['models'] = {};
+  for (const [m, u] of Object.entries(modelUsage ?? {})) models[m] = { in: u.inputTokens ?? 0, out: u.outputTokens ?? 0,
+    cache_read: u.cacheReadInputTokens ?? 0, cache_write: u.cacheCreationInputTokens ?? 0 };
+  return { usd: usd ?? 0, models };
+}
+
+const FIELDS = ['in', 'out', 'cache_read', 'cache_write'] as const;
+/** What `total` adds to `before`. A resumed session goes on counting from where it was (seen 2026-12-30 with Claude Code
+ *  2.1.358: a build's follow-ups were counted again with everything before them, 3.6 times too much in a week). A total
+ *  that is below the one before can't include it: that run counted only itself, as earlier versions did. */
+export function since(total: Totals, before: Totals | null): Totals {
+  if (!before) return total;
+  const less = total.usd < before.usd - 1e-9 || Object.entries(before.models).some(([m, b]) => FIELDS.some(f => (total.models[m]?.[f] ?? 0) < b[f]));
+  if (less) return total;
+  const models: Totals['models'] = {};
+  for (const [m, t] of Object.entries(total.models)) {
+    const b = before.models[m], d = Object.fromEntries(FIELDS.map(f => [f, t[f] - (b?.[f] ?? 0)])) as Tokens;
+    if (FIELDS.some(f => d[f])) models[m] = d;
+  }
+  return { usd: total.usd - before.usd, models };
+}
+
+const LOGS = process.env.DEVOS_CLAUDE_PROJECTS ?? `${homedir()}/.claude/projects`;
+/** Where a session's own count stands: the last `cost-state` in its log, which is what Claude Code goes on from when it's
+ *  resumed or forked. `until`: as it stood at that time. Null when it has none. */
+export async function sessionTotals(sessionId: string, until?: string): Promise<Totals | null> {
+  let path: string | null = null;
+  for (const d of await readdir(LOGS).catch(() => [] as string[])) if (existsSync(join(LOGS, d, `${sessionId}.jsonl`))) { path = join(LOGS, d, `${sessionId}.jsonl`); break; }
+  if (!path) return null;
+  let found: Totals | null = null;
+  const file = await open(path);
+  try {
+    for await (const line of file.readLines()) {
+      if (until) { const at = /"timestamp":"(\d{4}-[^"]+)"/.exec(line)?.[1]; if (at && at > until) break; }
+      if (!line.startsWith('{"type":"cost-state"')) continue;
+      try { const j = JSON.parse(line); found = totalsOf(j.modelUsage, j.totalCostUSD); } catch {}
+    }
+  } finally { await file.close(); }
+  return found;
+}
+
+/** Add what one run used to the task's totals: only its own part (`since`), not the whole session's. */
+export function addTaskTokens(taskId: string, used: Totals['models']) {
+  if (!Object.keys(used).length) return;
   const row = db.prepare('select tokens from tasks where id = ?').get(taskId) as { tokens: string | null } | undefined;
-  const t: Record<string, { in: number; out: number; cache_read: number; cache_write: number }> = row?.tokens ? JSON.parse(row.tokens) : {};
-  for (const [model, u] of Object.entries(modelUsage)) {
+  const t: Totals['models'] = row?.tokens ? JSON.parse(row.tokens) : {};
+  for (const [model, u] of Object.entries(used)) {
     const c = (t[model] ??= { in: 0, out: 0, cache_read: 0, cache_write: 0 });
-    c.in += u.inputTokens ?? 0; c.out += u.outputTokens ?? 0; c.cache_read += u.cacheReadInputTokens ?? 0; c.cache_write += u.cacheCreationInputTokens ?? 0;
+    for (const f of FIELDS) c[f] += u[f];
   }
   db.prepare('update tasks set tokens = ? where id = ?').run(JSON.stringify(t), taskId);
+}
+
+/** Once, for the builds counted too high before 2026-12-30: their totals again, from the session's own count, less what a
+ *  session continued from the Mac had already used. The old figures stay in `counted_before`. Never raises a total, and
+ *  leaves alone what it can't tell (no log any more, or running now: that one is tried again at the next start). */
+export async function recountTasks(): Promise<number> {
+  if (db.prepare("select 1 from settings where key = 'usage_recounted'").get()) return 0;
+  if (!(db.prepare('pragma table_info(tasks)').all() as any[]).some(c => c.name === 'counted_before')) db.exec('alter table tasks add column counted_before text');
+  let fixed = 0, left = false;
+  const rows = db.prepare(`select id, session_id, created_at from tasks where session_id is not null and cost_usd > 0 and counted_before is null
+    and id not in (select task_id from events where kind = 'resumed' and json_extract(data, '$.fresh') = 1)`).all() as { id: string; session_id: string; created_at: string }[];
+  for (const r of rows) {
+    const total = await sessionTotals(r.session_id);
+    if (!total) continue;
+    const from = db.prepare("select json_extract(data, '$.session') s from events where task_id = ? and kind = 'continued'").get(r.id) as { s: string } | undefined;
+    const own = since(total, from ? await sessionTotals(from.s, r.created_at) : null);
+    const t = db.prepare('select status, session_id, cost_usd, tokens from tasks where id = ?').get(r.id) as { status: string; session_id: string; cost_usd: number; tokens: string | null } | undefined;
+    if (!t) continue;
+    if (['running', 'waiting_approval'].includes(t.status) || t.session_id !== r.session_id) { left = true; continue; }
+    if (own.usd >= t.cost_usd - 0.005) continue;
+    db.prepare('update tasks set counted_before = ?, cost_usd = ?, tokens = ? where id = ?')
+      .run(JSON.stringify({ cost_usd: t.cost_usd, tokens: t.tokens }), own.usd, JSON.stringify(own.models), r.id);
+    fixed++;
+  }
+  if (!left) db.prepare("insert or replace into settings (key, value) values ('usage_recounted', ?)").run(now());
+  if (fixed) { console.log(`[usage] ${fixed} builds were counted more than once: corrected`); publish(); }
+  return fixed;
 }
 
 /** All of a task's tokens, from its `tokens` column: in, out and cache, every model. */
@@ -235,6 +312,7 @@ function publish() {
 }
 
 export function startUsage() {
+  void recountTasks().catch(e => console.log(`[usage] recount failed: ${(e as Error).message}`));
   void poll();
   setInterval(() => void poll(), POLL_MS).unref();
   setInterval(() => { publish(); windowNotices(); }, 60_000).unref();   // ages and resets move even when no reading arrives

@@ -108,6 +108,11 @@ create table if not exists batch_notes (batch_id text not null, idea_id text not
   task_id text, quiet integer not null default 0, refused text not null default '[]', carry_on text, restarts integer not null default 0, primary key (batch_id, idea_id));
 create index if not exists batch_notes_task on batch_notes (task_id);
 `);
+// "Shut the Mac down when it ends" (asked 2026-12-29). shutdown: chosen for this batch. shutdown_state, once it has ended: waiting
+// (other work goes on), warned (at shutdown_at it shuts down), sent, done, kept_on or failed (why in shutdown_why).
+{ const c = new Set((db.prepare('pragma table_info(batches)').all() as { name: string }[]).map(c => c.name));
+  if (!c.has('shutdown')) db.exec('alter table batches add column shutdown integer not null default 0');
+  for (const k of ['shutdown_state', 'shutdown_at', 'shutdown_why']) if (!c.has(k)) db.exec(`alter table batches add column ${k} text`); }
 /** Its batch is still going: no pushing, deploying or merging, whoever asked for this turn. */
 export const batchGoing = (taskId: string) => !!db.prepare(`select 1 from batch_notes n join batches b on b.id = n.batch_id
   where n.task_id = ? and b.status = 'running'`).get(taskId);

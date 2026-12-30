@@ -3,6 +3,7 @@
 // ADR's fallback for a native assertion. -s keeps a closed Mac running on power, -i covers battery; -w ends it if the
 // companion dies. Sleep is noticed from gaps in a 5 s tick (spike 06), since Node gets no IOKit notifications.
 import { spawn, execFile, execFileSync, type ChildProcess } from 'node:child_process';
+import { appendFileSync, existsSync } from 'node:fs';
 import { notify } from './push.ts';
 import { tailnetBrief } from './tailnet.ts';
 import { emit } from './events.ts';
@@ -32,7 +33,8 @@ function apply() {
 /** Called whenever the set of working tasks changes. */
 export function setBusy(b: boolean) { if (b !== busy) { busy = b; apply(); publish(); } }
 
-/** A batch of notes is running (batch.ts): awake for all of it, also between builds and while it waits for a usage reset. */
+/** A batch of notes is running (batch.ts): awake for all of it, also between builds, while it waits for a usage reset, and until
+ *  the Mac shuts down after it. */
 export function setBatch(b: boolean) { if (b !== batch) { batch = b; apply(); publish(); } }
 
 export function setAway(on: boolean, why: string) {
@@ -116,6 +118,9 @@ export function lidClosed(): boolean {
   catch { return false; }
 }
 
+/** Tests only: nothing sleeps or shuts down. What would have is written to this file; with `<file>.no` there, macOS doesn't allow it. */
+const STAND_IN = process.env.DEVOS_POWER_STANDIN;
+
 /** Put the Mac to sleep, or shut it down, from the phone (asked 2026-12-16). After either the phone can't reach it until
  *  someone wakes or starts it at the Mac. Answers first, then acts a few seconds later so the reply reaches the phone. */
 export async function powerAction(what: 'sleep' | 'shutdown'): Promise<{ ok: true; in_s: number }> {
@@ -123,14 +128,16 @@ export async function powerAction(what: 'sleep' | 'shutdown'): Promise<{ ok: tru
   if (away) setAway(false, what === 'sleep' ? 'the Mac was put to sleep from the phone' : 'the Mac was shut down from the phone');
   emit(null, 'mac_power', { what });
   setTimeout(() => {
-    if (what === 'sleep') execFile('/usr/bin/pmset', ['sleepnow'], () => {});
+    if (STAND_IN) appendFileSync(STAND_IN, `${what}\n`);
+    else if (what === 'sleep') execFile('/usr/bin/pmset', ['sleepnow'], () => {});
     else execFile('/usr/bin/osascript', ['-e', 'tell application "System Events" to shut down'], { timeout: 30_000 }, () => {});
   }, 3000).unref();
   return { ok: true, in_s: 3 };
 }
 
 /** Shutting down goes through System Events, which macOS lets DevOS control only once allowed at the Mac (asked once). */
-function canShutDown(): Promise<void> {
+export function canShutDown(): Promise<void> {
+  if (STAND_IN) return existsSync(`${STAND_IN}.no`) ? Promise.reject(new Error("macOS hasn't allowed DevOS to shut the Mac down yet.")) : Promise.resolve();
   return new Promise((res, rej) => execFile('/usr/bin/osascript', ['-e', 'tell application "System Events" to get name'], { timeout: 8000 }, e =>
     e ? rej(new Error('macOS hasn\'t allowed DevOS to shut the Mac down yet. At the Mac, allow it once when asked (System Settings → Privacy & Security → Automation), then try again.'))
       : res()));

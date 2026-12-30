@@ -4,6 +4,7 @@ import 'dart:convert';
 
 import 'package:devos_phone/batch_screen.dart';
 import 'package:devos_phone/busy.dart';
+import 'package:devos_phone/clock.dart';
 import 'package:devos_phone/home.dart';
 import 'package:devos_phone/ideas_screen.dart';
 import 'package:devos_phone/kept.dart';
@@ -60,6 +61,10 @@ class _Store extends Store {
 
   @override
   Future<Json?> batchReport(String id) async => earlier;
+
+  int refreshed = 0;
+  @override
+  Future<void> refreshBatch() async => refreshed++;
 }
 
 Json _q(String question, List<String> options, {bool multi = false}) => {
@@ -80,6 +85,12 @@ _Store _with(Json? batch, {String power = 'ac'}) => _Store()
   ..mac = {'power': power}
   ..synced = true
   ..setBatch({'batch': batch, 'earlier': []});
+
+/// As the page writes a time that isn't today's.
+String _day(String iso) {
+  final t = DateTime.parse(iso).toLocal(), n = DateTime.now();
+  return t.year == n.year && t.month == n.month && t.day == n.day ? '' : ' on ${t.day}/${t.month}';
+}
 
 Future<void> _open(WidgetTester tester, Widget page, {double height = 2400}) async {
   tester.view.devicePixelRatio = 1;
@@ -293,6 +304,93 @@ void main() {
     expect(find.text('Your weekly usage ran out.'), findsOneWidget);
     await _tap(tester, find.text('Review'));
     expect(find.byType(TaskScreen), findsOneWidget);
+  });
+
+  Json off(bool on, [String? state, String? why, Duration at = const Duration(minutes: 5)]) =>
+      {'on': on, 'state': state, 'at': state == null || state == 'waiting' ? null : DateTime.now().add(at).toUtc().toIso8601String(), 'why': why};
+  Json estimate(String limit, [Json more = const {}]) =>
+      {'minutes': 80, 'finish_at': '2026-12-29T23:20:00Z', 'guess': false, 'limit': limit, 'session_pct': null, 'pause_at': null, 'goes_on_at': null, 'left_out': 0, ...more};
+  String hm(String iso) => clock(DateTime.parse(iso).toLocal());
+
+  testWidgets('shutting the Mac down after it: off unless chosen, for this batch; what macOS refuses is said', (tester) async {
+    final notes = [_note('a', 'ready')];
+    final s = _with(_batch('draft', notes, {'shutdown': off(false), 'estimate': estimate('fits', {'session_pct': 55})}));
+    await _open(tester, BatchScreen(store: s));
+    expect(s.refreshed, 1);
+    expect(find.textContaining('Takes about 1 h 20 min, until about'), findsOneWidget);
+    expect(find.text('It should end before your usage limit (your session gets to about 55%).'), findsOneWidget);
+    expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
+    s.fails = Exception("macOS hasn't allowed it");
+    await _tap(tester, find.byType(Switch));
+    expect(find.textContaining("macOS hasn't allowed it"), findsOneWidget);
+    expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
+    s.fails = null;
+    await _tap(tester, find.byType(Switch));
+    expect(s.calls.single, '/shutdown {"on":true}');
+    s.setBatch({'batch': _batch('draft', notes, {'shutdown': off(true)}), 'earlier': []});
+    await _settle(tester);
+    expect(find.textContaining('5 minutes before'), findsOneWidget);
+    expect(find.text('The Mac shuts down after it'), findsOneWidget);   // beside Start batch
+    // A companion that can't yet: no switch.
+    s.setBatch({'batch': _batch('draft', notes), 'earlier': []});
+    await _settle(tester);
+    expect(find.byType(Switch), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('the estimate says when the usage limit comes first', () {
+    expect(batchEstimate(_batch('running', [], {'estimate': estimate('session', {'pause_at': '2026-12-29T21:10:00Z', 'goes_on_at': '2026-12-29T22:30:00Z'})})).last,
+        'Your session limit comes first, at about ${hm('2026-12-29T21:10:00Z')}${_day('2026-12-29T21:10:00Z')}. It waits until ${hm('2026-12-29T22:30:00Z')}${_day('2026-12-29T22:30:00Z')} and goes on by itself; that wait is counted.');
+    final week = batchEstimate(_batch('running', [], {'estimate': estimate('week', {'pause_at': '2026-12-29T21:10:00Z', 'left_out': 3})}));
+    expect(week.single, allOf(contains('weekly limit comes first'), contains('3 notes not finished')));
+    expect(batchEstimate(_batch('running', [], {'estimate': estimate('unknown', {'guess': true})})), [contains('A first guess'), contains('too few builds')]);
+    expect(batchEstimate(_batch('running', [])), isEmpty);
+  });
+
+  testWidgets('ended: when the Mac shuts down, and a button to keep it on', (tester) async {
+    final notes = [_note('a', 'done')];
+    final s = _with(_batch('done', notes, {'shutdown': off(true, 'warned')}));
+    await _open(tester, BatchScreen(store: s), height: 890);
+    expect(find.textContaining('The Mac shuts down at'), findsOneWidget);
+    expect(batchLine(s.batch!), contains('the Mac shuts down at'));
+    await _tap(tester, find.text('Keep the Mac on'));
+    expect(s.calls.single, '/shutdown {"on":false}');
+    Future<void> show(Json o) async {
+      s.setBatch({'batch': _batch('done', notes, {'shutdown': o}), 'earlier': []});
+      await _settle(tester);
+    }
+
+    await show(off(true, 'waiting', 'another build is still working'));
+    expect(find.textContaining('nothing else is working on it: another build is still working'), findsOneWidget);
+    expect(find.text('Keep the Mac on'), findsOneWidget);
+    await show(off(true, 'kept_on', 'You kept it on.'));
+    expect(find.text('The Mac stayed on. You kept it on.'), findsOneWidget);
+    expect(find.text('Keep the Mac on'), findsNothing);
+    await show(off(true, 'failed', 'An app with unsaved work may have stopped it.'));
+    expect(find.textContaining("didn't shut down. An app"), findsOneWidget);
+    await show(off(true, 'done', null, const Duration(hours: -8)));
+    expect(find.textContaining('The Mac shut down after it, at'), findsOneWidget);
+    await show(off(true, 'warned', null, const Duration(minutes: -1)));
+    expect(find.textContaining('was to shut down at'), findsOneWidget);
+    await show(off(false));
+    expect(find.byIcon(Icons.power_settings_new), findsNothing);
+  });
+
+  testWidgets('on Home, an ended batch shows only while the Mac is still to shut down after it', (tester) async {
+    final s = _with(null);
+    Future<void> show(Json o) async {
+      s.setBatch({'batch': _batch('done', [_note('a', 'done')], {'shutdown': o}), 'earlier': []});
+      await _open(tester, Scaffold(body: BatchCard(key: UniqueKey(), store: s)));
+    }
+
+    await show(off(true, 'warned'));
+    expect(find.textContaining('the Mac shuts down at'), findsOneWidget);
+    await show(off(true, 'waiting', 'another build is still working'));
+    expect(find.textContaining('shuts down after other work'), findsOneWidget);
+    for (final o in [off(true, 'kept_on'), off(false), off(true, 'warned', null, const Duration(minutes: -1))]) {
+      await show(o);
+      expect(find.byType(Card), findsNothing);
+    }
   });
 
   testWidgets('an earlier report opens at any time, also while the next batch is prepared', (tester) async {

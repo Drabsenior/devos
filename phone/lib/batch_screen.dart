@@ -1,7 +1,8 @@
 // Several notes built as one batch, at any time (asked 2026-12-26: "an option where [it] asks me for clarification beforehand
 // about … each of my notes before I start", and "it doesn't have to be overnight"; ADR 0023). Pick notes on the Notes page;
 // DevOS reads them and asks what only you can answer, with the cards every question and permission has; "Start batch" builds
-// them, now or at a time you pick; this page is the report, while it runs and after. Companion side: batch.ts.
+// them, now or at a time you pick; this page is the report, while it runs and after. It says how long the batch takes and whether
+// your usage limit comes first, and can shut the Mac down after it (asked 2026-12-29). Companion side: batch.ts, estimate.ts.
 import 'dart:async';
 import 'dart:convert';
 
@@ -51,8 +52,37 @@ String batchLine(Json b) => switch (b['status']) {
               ? 'Starts at ${_clock(b['start_at'])}: ${_s(batchNotes(b).length, 'note')}'
               : 'Ready to answer and start: ${_s(batchNotes(b).length, 'note')}',
       'running' => batchCounts(b),
-      _ => 'Ended ${_clock(b['ended_at'])} · ${batchCounts(b)}',
+      _ => 'Ended ${_clock(b['ended_at'])} · ${batchCounts(b)}${switch (_off(b)['state']) {
+          'warned' => ' · the Mac shuts down at ${_clock(_off(b)['at'])}',
+          'waiting' => ' · the Mac shuts down after other work',
+          _ => '',
+        }}',
     };
+
+/// Shutting the Mac down after a batch: {on, state, at, why}. Empty from a companion that can't yet.
+Json _off(Json b) => (b['shutdown'] as Json?) ?? const {};
+
+String _length(int minutes) => minutes < 60 ? '$minutes min' : '${minutes ~/ 60} h${minutes % 60 == 0 ? '' : ' ${minutes % 60} min'}';
+
+/// How long the batch takes, and whether the usage limit comes first: one line each. From what earlier builds took and used.
+List<String> batchEstimate(Json b, [DateTime? now]) {
+  final e = b['estimate'] as Json?;
+  if (e == null) return const [];
+  final minutes = (e['minutes'] as num).toInt(), out = (e['left_out'] as num?)?.toInt() ?? 0, pct = e['session_pct'];
+  // From now when you start it now; to 5 minutes, as the Mac gives its times.
+  final five = const Duration(minutes: 5).inMilliseconds, from = (now ?? DateTime.now()).add(Duration(minutes: minutes)).millisecondsSinceEpoch;
+  final until = b['status'] == 'draft' && b['start_at'] == null ? DateTime.fromMillisecondsSinceEpoch((from / five).ceil() * five).toIso8601String() : e['finish_at'];
+  return [
+    if (e['limit'] != 'week')
+      '${b['status'] == 'draft' ? 'Takes about ${_length(minutes)}, until about ${_clock(until)}' : 'Ends at about ${_clock(until)}'}.${e['guess'] == true ? ' A first guess: there are few builds to go by yet.' : ''}',
+    switch (e['limit']) {
+      'fits' => 'It should end before your usage limit${pct == null ? '' : ' (your session gets to about $pct%)'}.',
+      'session' => 'Your session limit comes first, at about ${_clock(e['pause_at'])}. It waits until ${_clock(e['goes_on_at'])} and goes on by itself; that wait is counted.',
+      'week' => "Your weekly limit comes first, at about ${_clock(e['pause_at'])}. The batch ends there, with ${_s(out, 'note')} not finished.",
+      _ => "There are too few builds yet to say whether your usage limit comes first.",
+    },
+  ];
+}
 
 /// The builds of a running batch have their own card; one that waits for you is still shown like any other.
 bool inRunningBatch(Store store, String taskId) =>
@@ -69,6 +99,7 @@ String _clock(Object? iso) {
 
 /// On Home: the batch being prepared or running. Once it ended it's gone from there (asked 2026-12-29: "after it ended I don't
 /// think it served any purpose showing up here"): its builds are among the sessions, its report under Batch run in the menu.
+/// Except while the Mac is still to shut down after it, which they may want to stop.
 class BatchCard extends StatelessWidget {
   const BatchCard({super.key, required this.store});
   final Store store;
@@ -76,14 +107,17 @@ class BatchCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final b = store.batch;
-    if (b == null || b['status'] == 'done') return const SizedBox.shrink();
+    if (b == null) return const SizedBox.shrink();
+    final off = _off(b), at = _time(off['at']);
+    final goingDown = off['state'] == 'waiting' || (off['state'] == 'warned' && at != null && at.isAfter(DateTime.now()));
+    if (b['status'] == 'done' && !goingDown) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.only(top: 16),
       child: Card(
         margin: EdgeInsets.zero,
         child: ListTile(
-          leading: Icon(Icons.playlist_play, color: Theme.of(context).colorScheme.primary),
-          title: Text(b['status'] == 'draft' ? 'Your next batch' : 'Your batch is running'),
+          leading: Icon(b['status'] == 'done' ? Icons.power_settings_new : Icons.playlist_play, color: Theme.of(context).colorScheme.primary),
+          title: Text(switch (b['status']) { 'draft' => 'Your next batch', 'running' => 'Your batch is running', _ => 'Your batch has ended' }),
           subtitle: Text(batchLine(b)),
           trailing: const Icon(Icons.chevron_right),
           onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => BatchScreen(store: store))),
@@ -196,6 +230,7 @@ class BatchScreen extends StatelessWidget {
                       'draft' => _draft(context, b),
                       'running' => _running(context, b),
                       _ => [
+                          _ShutdownCard(store: store, batch: b),
                           ..._report(context, store, b),
                           Center(child: OutlinedButton.icon(onPressed: () => _pick(context), icon: const Icon(Icons.checklist), label: const Text('Pick notes for another batch'))),
                           _Earlier(store: store),
@@ -227,6 +262,7 @@ class BatchScreen extends StatelessWidget {
         for (final a in batchAsks(n))
           if (a['status'] == 'pending') _askCard(context, n, a),
       ],
+      _AfterCard(store: store, batch: b),
       const SizedBox(height: 4),
       Wrap(spacing: 8, children: [
         TextButton.icon(onPressed: () => _pick(context), icon: const Icon(Icons.add, size: 18), label: const Text('Add notes')),
@@ -267,6 +303,7 @@ class BatchScreen extends StatelessWidget {
           ]),
         ),
       ),
+      if (b['stopped'] != true) _AfterCard(store: store, batch: b),
       for (final n in batchNotes(b)) _NoteResult(key: ValueKey('run-${n['id']}'), store: store, note: n),
       const SizedBox(height: 8),
       if (b['stopped'] != true)
@@ -275,7 +312,7 @@ class BatchScreen extends StatelessWidget {
             icon: Icons.stop,
             label: const Text('Stop the batch'),
             onPressed: () async {
-              if (!await _sure(context, 'Stop the batch?', 'The builds working now are stopped and nothing else starts. What they did stays on their branches.', 'Stop it')) return;
+              if (!await _sure(context, 'Stop the batch?', 'The builds working now are stopped and nothing else starts. What they did stays on their branches.${_off(b)['on'] == true ? ' The Mac stays on.' : ''}', 'Stop it')) return;
               await store.batchStop();
             },
           ),
@@ -447,7 +484,7 @@ class _StartBar extends StatelessWidget {
     final reading = _n(batch, (n) => const {'waiting', 'reading'}.contains(n['state'])) > 0;
     final out = _n(batch, (n) => n['state'] == 'blocked');
     final open = go.fold(0, (s, n) => s + unanswered(store, n)), at = batch['start_at'];
-    final battery = store.mac != null && store.mac!['power'] != 'ac';
+    final battery = store.mac != null && store.mac!['power'] != 'ac', off = _off(batch)['on'] == true;
     Future<bool> sure(String title, String yes) async {
       final say = [
         if (open > 0) '${_s(open, 'thing is', 'things are')} still open. Claude decides open questions by itself and tells you what it assumed; an open command stays not allowed.',
@@ -462,10 +499,10 @@ class _StartBar extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          if (at != null || (!reading && (open > 0 || battery)))
+          if (at != null || off || (!reading && (open > 0 || battery)))
             Padding(
               padding: const EdgeInsets.only(bottom: 6),
-              child: Text([if (at != null) 'Starts by itself at ${_clock(at)}', if (open > 0) '$open still open', if (battery) 'the Mac is on battery'].join(' · '), textAlign: TextAlign.center),
+              child: Text([if (at != null) 'Starts by itself at ${_clock(at)}', if (open > 0) '$open still open', if (battery) 'the Mac is on battery', if (off) '${at == null && open == 0 && !battery ? 'The' : 'the'} Mac shuts down after it'].join(' · '), textAlign: TextAlign.center),
             ),
           BusyButton(
             icon: Icons.playlist_play,
@@ -487,6 +524,101 @@ class _StartBar extends StatelessWidget {
                 if (await sure('Start ${_s(go.length, 'note')} at ${t.format(context)}?', 'Start then')) await store.batchStart(at: when);
               },
             ),
+        ]),
+      ),
+    );
+  }
+}
+
+/// Before the start and while it runs: how long it takes, and whether the Mac shuts down after it.
+class _AfterCard extends StatefulWidget {
+  const _AfterCard({required this.store, required this.batch});
+  final Store store;
+  final Json batch;
+
+  @override
+  State<_AfterCard> createState() => _AfterCardState();
+}
+
+class _AfterCardState extends State<_AfterCard> {
+  bool? _asked;   // what the switch was put on, until the Mac has answered
+
+  @override
+  void initState() {
+    super.initState();
+    widget.store.refreshBatch().ignore();   // the Mac doesn't tell when only the estimate's times have moved
+  }
+
+  Future<void> _set(bool on) async {
+    setState(() => _asked = on);
+    try {
+      await widget.store.batchShutdown(on);
+    } catch (e) {
+      if (mounted) showError(context, busyError(e));
+    } finally {
+      if (mounted) setState(() => _asked = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final b = widget.batch, lines = batchEstimate(b), can = b['shutdown'] != null, on = _asked ?? _off(b)['on'] == true;
+    if (lines.isEmpty && !can) return const SizedBox.shrink();
+    final theme = Theme.of(context), limited = const {'session', 'week'}.contains((b['estimate'] as Json?)?['limit']);
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          for (final (i, text) in lines.indexed)
+            i == lines.length - 1 ? _line(theme, Icons.speed, text, color: limited ? Colors.orange : null) : _line(theme, Icons.schedule, text),
+          if (can)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Shut the Mac down after it'),
+              subtitle: Text(on
+                  ? 'When the batch has ended, also if some notes failed or need you, and nothing else is working on the Mac. You get a notification 5 minutes before and can keep it on. '
+                      "After that your phone can't reach the Mac until someone turns it on and logs in."
+                  : 'It stays on when the batch has ended.'),
+              value: on,
+              onChanged: _asked != null ? null : _set,
+            ),
+        ]),
+      ),
+    );
+  }
+}
+
+/// After the end: when the Mac shuts down, with the way to keep it on; later, what came of it.
+class _ShutdownCard extends StatelessWidget {
+  const _ShutdownCard({required this.store, required this.batch});
+  final Store store;
+  final Json batch;
+
+  @override
+  Widget build(BuildContext context) {
+    final off = _off(batch), state = off['state'], why = '${off['why'] ?? ''}', at = _time(off['at']), theme = Theme.of(context);
+    if (state == null) return const SizedBox.shrink();
+    final coming = state == 'warned' || state == 'waiting';
+    final text = switch (state) {
+      // Still 'warned' after its time: the phone lost the Mac before it said it went down.
+      'warned' => at != null && at.isBefore(DateTime.now()) ? 'The Mac was to shut down at ${_clock(off['at'])}.' : 'The Mac shuts down at ${_clock(off['at'])}.',
+      'waiting' => 'The Mac shuts down when nothing else is working on it${why.isEmpty ? '' : ': $why'}. You get a notification 5 minutes before.',
+      'sent' => 'The Mac is shutting down.',
+      'done' => 'The Mac shut down after it, at ${_clock(off['at'])}.',
+      'failed' => "The Mac didn't shut down. $why",
+      _ => 'The Mac stayed on. $why',
+    };
+    if (!coming) return Padding(padding: const EdgeInsets.fromLTRB(4, 0, 0, 8), child: _line(theme, Icons.power_settings_new, text, color: state == 'failed' ? Colors.orange : null));
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      color: theme.colorScheme.secondaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          _line(theme, Icons.power_settings_new, text),
+          const SizedBox(height: 8),
+          BusyButton(icon: Icons.power, label: const Text('Keep the Mac on'), onPressed: () => store.batchShutdown(false)),
         ]),
       ),
     );

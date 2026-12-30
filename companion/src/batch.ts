@@ -7,9 +7,11 @@
 // 3. "Start batch", now or at a time they pick: each note becomes an ordinary build on its own branch, two at a time. Nothing
 //    in it waits for them (batchrules.ts): a build that can't go on without them is set aside as "needs you", the next starts.
 // 4. The report is the batch's page, from the start on; one notification when every note has come to rest.
+// 5. If they chose so for this batch, the Mac shuts down once it has ended and nothing else is at work, after a warning (asked 2026-12-29).
 // Never merged, pushed or deployed. A used-up limit, a lost connection and a restart of the companion are waited out.
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { randomBytes } from 'node:crypto';
+import { uptime } from 'node:os';
 import { CLAUDE_BIN, WORKTREES_DIR, agentEnv } from './config.ts';
 import { approvalView, dropAsk, queueAsk } from './asks.ts';
 import { activeTasks, noRoom as noRoomOnMac, waitingTasks } from './capacity.ts';
@@ -19,12 +21,15 @@ import { endIdleRun, resume, runStates, startQueued, stop } from './agent.ts';
 import { CONTINUE, hitLimit, setAutoRun, usedUp } from './autorun.ts';
 import { codeGuard } from './chat.ts';
 import { projectKnowledge } from './context.ts';
+import { estimate } from './estimate.ts';
+import { installing } from './apps.ts';
 import { bypassOn, linkedFolder, projectFolders, repoDir, whyNoTasks } from './folders.ts';
 import { GENERAL, REMINDER, getIdea, hasCode, ideaToTask, notePrompt } from './ideas.ts';
 import { danger, proposeRules } from './memory.ts';
 import { answeredMessage, openNeeds } from './needs.ts';
 import type { Report } from './batchrules.ts';
-import { asleepMsSince, isOnline, setBatch } from './power.ts';
+import { liveSessions } from './live.ts';
+import { asleepMsSince, canShutDown, isOnline, powerAction, setBatch } from './power.ts';
 import { notify } from './push.ts';
 import { currentBranch, discard } from './review.ts';
 
@@ -34,12 +39,15 @@ const READ_AT_ONCE = 2, READ_MS = env('DEVOS_BATCH_READ_MS', 6 * 60_000), MAX_NO
 const TICK_MS = env('DEVOS_BATCH_TICK_MS', 15_000);
 const BACKGROUND_MS = env('DEVOS_BATCH_BACKGROUND_MS', 15 * 60_000);   // a finished build's background commands get this long
 const SILENT_MS = env('DEVOS_BATCH_SILENT_MS', 25 * 60_000);           // …and a silent build this long, after it was flagged as stuck
+const WARN_MS = env('DEVOS_BATCH_WARN_MS', 5 * 60_000);                // the time to say no before the Mac shuts down
+const LATE_MS = 60_000;                                             // past its time by this much: the Mac slept, someone woke it
 const LONG_WAIT_MS = 6 * 3_600_000;                                 // a session resets within 5 h; a wait beyond this is the weekly limit
 const [QUIET_FROM, QUIET_TO] = (process.env.DEVOS_QUIET ?? '22-8').split('-').map(Number);
 
 export type Question = { header: string; question: string; multiSelect: boolean; options: { label: string; description: string }[] };   // as AskUserQuestion has them
 type Batch = { id: string; status: 'draft' | 'running' | 'done' | 'dropped'; created_at: string; updated_at: string; told_at: string | null;
-  start_at: string | null; started_at: string | null; ended_at: string | null; limit_until: string | null; stopped: number; log: string };
+  start_at: string | null; started_at: string | null; ended_at: string | null; limit_until: string | null; stopped: number; log: string;
+  shutdown: number; shutdown_state: 'waiting' | 'warned' | 'sent' | 'done' | 'kept_on' | 'failed' | null; shutdown_at: string | null; shutdown_why: string | null };
 /** Before the start: waiting (to be read), reading, ready, unread (reading it failed), blocked. After: queued, started,
  *  parked (DevOS stopped it), failed (it couldn't start), cut_off (by the usage limit, for longer than a batch waits), not_started. */
 type Note = { batch_id: string; idea_id: string; position: number; title: string; project: string; state: string; why: string | null;
@@ -94,6 +102,7 @@ export function addToBatch(ids: unknown) {
   const list = [...new Set(Array.isArray(ids) ? ids.map(String) : [])];
   if (!list.length) throw new Error('pick at least one note');
   if (withStatus('running')) throw new Error('A batch is running. Stop it, or wait until it has ended, to prepare the next one.');
+  keepOn('You began another batch.');
   let b = withStatus('draft');
   const have = b ? notesOf(b.id) : [];
   const fresh = list.filter(id => !have.some(n => n.idea_id === id)).map(id => { const i = getIdea(id); if (!i) throw new Error('one of these notes was deleted'); return i; });
@@ -435,6 +444,12 @@ function logWait(b: Batch, hold: { kind: Wait['kind']; why: string } | null) {
 }
 
 const overSince = new Map<string, number>(), silentSince = new Map<string, number>();
+/** For how long (Mac awake) this has been so for a build; `on` false starts it over. */
+function lasting(m: Map<string, number>, id: string, on: boolean) {
+  if (!on) { m.delete(id); return 0; }
+  if (!m.has(id)) m.set(id, Date.now());
+  return Date.now() - m.get(id)! - asleepMsSince(m.get(id)!);
+}
 /** A build must not hold its place for nothing: background commands left running after its last word are ended, and one that
  *  has been silent for half an hour (Mac awake and online) is stopped and set aside. */
 function freeUp(ns: Note[]) {
@@ -442,9 +457,8 @@ function freeUp(ns: Note[]) {
   for (const n of ns) {
     const id = n.task_id, r = id ? runs[id] : undefined;
     if (!id || !r || !n.quiet) continue;
-    const since = (m: Map<string, number>, on: boolean) => { if (!on) { m.delete(id); return 0; } if (!m.has(id)) m.set(id, Date.now()); return Date.now() - m.get(id)! - asleepMsSince(m.get(id)!); };
-    if (since(overSince, !r.turn_open) > BACKGROUND_MS) endIdleRun(id, 'the batch goes on');
-    if (since(silentSince, r.stuck && !r.stopping) > SILENT_MS) { setNote(n, { state: 'parked', why: 'It went silent for half an hour, so DevOS stopped it.' }); stop(id); }
+    if (lasting(overSince, id, !r.turn_open) > BACKGROUND_MS) endIdleRun(id, 'the batch goes on');
+    if (lasting(silentSince, id, r.stuck && !r.stopping) > SILENT_MS) { setNote(n, { state: 'parked', why: 'It went silent for half an hour, so DevOS stopped it.' }); stop(id); }
   }
 }
 
@@ -497,17 +511,107 @@ function giveUp(b: Batch, until: string) {
 
 function end(b: Batch) {
   logWait(b, null);
-  setBatchRow(b.id, { status: 'done', ended_at: now() });
+  setBatchRow(b.id, { status: 'done', ended_at: now(), ...(b.shutdown && !b.stopped ? { shutdown_state: 'waiting' } : {}) });
   awake();
-  if (b.stopped) return;   // they were there
-  const h = new Date().getHours(), night = QUIET_FROM > QUIET_TO ? h >= QUIET_FROM || h < QUIET_TO : h >= QUIET_FROM && h < QUIET_TO;
+  if (b.stopped) return;   // they were there, so the Mac stays on too
+  const off = b.shutdown ? shutdownNext(false) : null;
   // Only counts go through Google (push.ts). Without a sound in the quiet hours.
-  void notify('DevOS', `Your batch has ended: ${countsText(notesOf(b.id).map(stateOf))}`, { screen: 'batch' }, 'batch', night ? 'quiet' : 'done').catch(() => 0);
+  void notify('DevOS', `Your batch has ended: ${countsText(notesOf(b.id).map(stateOf))}${off ? `. ${off}` : ''}`, { screen: 'batch' }, 'batch', night() ? 'quiet' : 'done').catch(() => 0);
+}
+function night() {
+  const h = new Date().getHours();
+  return QUIET_FROM > QUIET_TO ? h >= QUIET_FROM || h < QUIET_TO : h >= QUIET_FROM && h < QUIET_TO;
 }
 export function countsText(states: string[]): string {
   const n = (...s: string[]) => states.filter(x => s.includes(x)).length;
   return [[n('done', 'merged'), 'done'], [n('needs_you'), n('needs_you') === 1 ? 'needs you' : 'need you'], [n('failed'), 'failed'], [n('cut_off'), 'cut off by your limit'], [n('stopped', 'discarded'), 'stopped'], [n('not_started'), 'not started']]
     .filter(([c]) => c).map(([c, w]) => `${c} ${w}`).join(', ');
+}
+
+// ---- Shutting the Mac down after it ----
+
+const clock = (iso: string) => { const t = new Date(iso); return `${t.getHours() % 12 || 12}:${String(t.getMinutes()).padStart(2, '0')} ${t.getHours() < 12 ? 'AM' : 'PM'}`; };
+const some = (n: number, one: string, many: string) => `${n === 1 ? one : `${n} ${many}`} still working`;
+/** The batch that has ended and after which the Mac is to shut down, until it has. */
+const toShutDown = () => db.prepare("select * from batches where status = 'done' and shutdown_state in ('waiting', 'warned', 'sent') order by ended_at desc limit 1").get() as Batch | undefined;
+
+/** Work a shutdown would cut off, in words for the phone; null when there is none. What only waits for their tap isn't work: it
+ *  would hold the Mac all night, and it can go on later. Nor is a build that is only a server left running, or gone silent. */
+function otherWork(): string | null {
+  const runs = runStates();
+  const builds = (db.prepare("select id from tasks where status in ('running', 'paused_offline')").all() as { id: string }[]).filter(({ id }) => {
+    const r = runs[id];
+    return !r || !(lasting(overSince, id, !r.turn_open) > BACKGROUND_MS || lasting(silentSince, id, r.stuck && !r.stopping) > SILENT_MS);
+  }).length + waitingTasks();
+  if (builds) return some(builds, 'another build is', 'other builds are');
+  if (installing()) return 'DevOS is still building its own app';   // apps.ts: cut off, it would leave the old one
+  const replies = (db.prepare(`select count(*) n from chat_messages m where status = 'writing'
+    and not exists (select 1 from approvals a where a.chat_id = m.chat_id and a.status = 'pending')`).get() as { n: number }).n;
+  if (replies) return some(replies, 'a chat reply is', 'chat replies are');
+  const own = liveSessions().filter(s => s.status === 'working' || s.status === 'running_tool').length;   // theirs, in a terminal or an editor
+  return own ? some(own, 'a Claude Code session at the Mac is', 'Claude Code sessions at the Mac are') : null;
+}
+
+/** What is next for the Mac after the batch: wait for other work, warn, or shut down. Returns what to tell them when that is new.
+ *  `tell`: in a notification of its own, else the caller says it in the batch's. */
+function shutdownNext(tell = true): string | null {
+  const b = toShutDown(); if (!b) return null;
+  const say = (text: string) => { if (tell) void notify('DevOS', text, { screen: 'batch' }, 'batch-shutdown', !night()).catch(() => 0); return text; };
+  const set = (f: Partial<Batch>) => { setBatchRow(b.id, f); awake(); publish(); };
+  const at = Date.parse(b.shutdown_at ?? '');
+  if (b.shutdown_state === 'sent') {   // still here: it didn't go down
+    if (Date.now() - at < WARN_MS) return null;
+    set({ shutdown_state: 'failed', shutdown_why: 'An app with unsaved work may have stopped it.' });
+    return say("The Mac didn't shut down after your batch: an app with unsaved work may have stopped it.");
+  }
+  const work = otherWork();
+  if (work) {
+    if (b.shutdown_state === 'waiting' && b.shutdown_why === work) return null;
+    set({ shutdown_state: 'waiting', shutdown_at: null, shutdown_why: work });
+    return tell ? null : `The Mac shuts down when nothing else works on it: ${work}`;
+  }
+  if (b.shutdown_state === 'waiting') {
+    const when = new Date(Date.now() + WARN_MS).toISOString();
+    set({ shutdown_state: 'warned', shutdown_at: when, shutdown_why: null });
+    return say(`The Mac shuts down at ${clock(when)}. Tap to keep it on.`);
+  }
+  if (Date.now() < at) return null;
+  if (Date.now() - at > LATE_MS + TICK_MS) { set({ shutdown_state: 'kept_on', shutdown_at: null, shutdown_why: 'It was asleep when it was time.' }); return null; }
+  set({ shutdown_state: 'sent', shutdown_at: now() });
+  console.log(`[batch] ${b.id}: shutting the Mac down`);
+  void powerAction('shutdown').catch(e => {
+    set({ shutdown_state: 'failed', shutdown_why: (e as Error).message });
+    say("The Mac couldn't shut down after your batch. Tap to see why.");
+  });
+  return null;
+}
+
+/** The Mac stays on after all. */
+function keepOn(why: string) {
+  const b = toShutDown(); if (!b || b.shutdown_state === 'sent') return;
+  setBatchRow(b.id, { shutdown_state: 'kept_on', shutdown_at: null, shutdown_why: why }); awake();
+}
+
+/** Shut the Mac down when this batch ends, or not. Off, after it has ended: the Mac stays on. */
+export async function setShutdown(batchId: unknown, on: boolean) {
+  const same = () => { const b = latest(); if (!b || (batchId !== undefined && b.id !== batchId)) throw new Error('this batch is gone'); return b; };
+  if (same().status !== 'done' && on) await canShutDown();   // said now, while they may be at the Mac to allow it, not in the middle of the night
+  const b = same();
+  if (b.status !== 'done') setBatchRow(b.id, { shutdown: on ? 1 : 0 });
+  else if (on) throw new Error('this batch has ended already. To shut the Mac down now, tap its status at the top.');
+  else if (b.shutdown_state === 'sent') throw new Error('the Mac is already shutting down');
+  else keepOn('You kept it on.');
+  publish();
+  return batchView();
+}
+
+/** DevOS has started again. The Mac too: it went down as asked, or someone turned it on meanwhile, and then it stays on. Only DevOS:
+ *  they get the whole warning once more. */
+export function shutdownAfterRestart(macStarted = Date.now() - uptime() * 1000) {
+  const b = toShutDown(); if (!b) return;
+  if (b.shutdown_state === 'sent') { if (macStarted > Date.parse(b.shutdown_at!)) setBatchRow(b.id, { shutdown_state: 'done' }); }
+  else if (macStarted > Date.parse(b.ended_at!)) keepOn('It was restarted before it was time.');
+  else setBatchRow(b.id, { shutdown_state: 'waiting', shutdown_at: null, shutdown_why: null });
 }
 
 // ---- What the phone sees ----
@@ -562,22 +666,28 @@ function viewOf(b: Batch) {
   const ns = notesOf(b.id), on = b.status === 'running' && !b.stopped, hold = on ? holdNow(b, ns) : null;
   // Why the next one isn't being built, when it isn't the batch's own two.
   const room = on && !hold && buildingNow(ns) < AT_ONCE && ns.some(n => n.carry_on || n.state === 'queued') ? noRoom(ns) : null;
-  return { id: b.id, status: b.status, created_at: b.created_at, start_at: b.start_at, started_at: b.started_at, ended_at: b.ended_at, stopped: !!b.stopped,
+  const left = b.status === 'draft' ? ns.filter(n => n.state !== 'blocked') : on ? ns.filter(n => ['running', 'queued', 'waiting_on'].includes(stateOf(n))) : [];
+  const from = Math.max(Date.now(), Date.parse(b.start_at ?? '') || 0, Date.parse(hold?.until ?? '') || 0);
+  return { shutdown: { on: !!b.shutdown, state: b.shutdown_state, at: b.shutdown_at, why: b.shutdown_why }, estimate: estimate(left, AT_ONCE, from),
+    id: b.id, status: b.status, created_at: b.created_at, start_at: b.start_at, started_at: b.started_at, ended_at: b.ended_at, stopped: !!b.stopped,
     at_once: AT_ONCE, hold, room, waits: JSON.parse(b.log) as Wait[], notes: ns.map(noteView) };
 }
 
 let shown = '';
 /** Tell the phone to look again when something it shows has changed. */
 function publish() {
-  const v = JSON.stringify(batchView()); if (v === shown) return;
+  // The clock times of a batch that hasn't started move by themselves: no reason to wake the phone, which asks when it opens the page.
+  const view = batchView(), e = view.batch?.status === 'draft' ? view.batch.estimate : null;
+  const v = JSON.stringify(e ? { ...view, batch: { ...view.batch, estimate: [e.minutes, e.limit] } } : view); if (v === shown) return;
   shown = v; const b = latest();
   emit(null, 'batch', { id: b?.id ?? null, status: b?.status ?? null });
 }
 let showing: NodeJS.Timeout | null = null;
 const publishSoon = () => { showing ??= setTimeout(() => { showing = null; publish(); }, 300); };
 
-/** Keep the Mac awake while a batch runs, its notes are being read, or it is to start at a time they picked (ADR 0007). */
-const awake = () => setBatch(!!withStatus('running') || readers.size > 0 || !!withStatus('draft')?.start_at);
+/** Keep the Mac awake while a batch runs, its notes are being read, it is to start at a time they picked, or the Mac is to shut
+ *  down after it (ADR 0007). */
+const awake = () => setBatch(!!withStatus('running') || readers.size > 0 || !!withStatus('draft')?.start_at || !!toShutDown());
 
 /** After a restart: notes half-read are read again, and builds it cut off go on in their own sessions. */
 async function afterRestart() {
@@ -621,7 +731,8 @@ export function startBatches() {
     if (b?.id === n.batch_id) pumpSoon();
     publishSoon();
   });
+  shutdownAfterRestart();
   awake();
   void afterRestart().then(() => { readNext(); pump(); });
-  setInterval(pump, TICK_MS).unref();
+  setInterval(() => { pump(); try { shutdownNext(); } catch (e) { console.error(`[batch] ${(e as Error).stack}`); } }, TICK_MS).unref();
 }

@@ -252,7 +252,7 @@ export function buildAgreed(id: string) {
   const a = getRow(id); if (!a) throw new Error('no such activity');
   const t = a.task_id ? getTask(a.task_id) : undefined;
   if (!t || ['merged', 'discarded'].includes(t.status)) { if (t) save(id, { task_id: null }); return startBuild(id, false); }
-  if (['running', 'waiting_approval', 'queued', 'paused_offline'].includes(t.status)) throw new Error('the build is still working: send it this once it has finished');
+  if (['running', 'waiting_approval', 'queued', 'paused_offline', 'paused'].includes(t.status)) throw new Error('the build is still working: send it this once it has finished');
   const talk = conversation(a);
   if (!talk) throw new Error('nothing has been talked through yet');
   resume(t.id, `The developer talked this activity through after your last run. Build what they settled, even where it goes beyond the original activity: they decide the scope (their latest word wins over the original request and your earlier plan). Then run the relevant checks or tests and end with what you changed and how to verify it.\n\nThe conversation:\n\n${talk}`);

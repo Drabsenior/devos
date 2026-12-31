@@ -261,7 +261,7 @@ export function howToBuild(note: ReturnType<typeof getIdea>, act: ReturnType<typ
     const t = act.task_id ? getTask(act.task_id) : undefined;
     if (!t || ['discarded'].includes(t.status)) return `say in one line that the "Build what we agreed" button right under this conversation starts the build with it; ${plan}`;
     if (t.status === 'merged') return `say in one line that the last build is merged, and the "Build what we agreed" button right under this conversation starts a new build with what you settle here; ${plan}`;
-    if (['running', 'waiting_approval', 'queued', 'paused_offline'].includes(t.status)) return `say in one line that a build of this activity is already ${t.status === 'queued' ? 'queued' : 'working'}, and that the box "Ask for a follow-up…" in its card on this page sends it more to do once it's done; ${plan}`;
+    if (['running', 'waiting_approval', 'queued', 'paused_offline', 'paused'].includes(t.status)) return `say in one line that a build of this activity is already ${t.status === 'queued' ? 'queued' : 'working'}, and that the box "Ask for a follow-up…" in its card on this page sends it more to do once it's done; ${plan}`;
     return `say in one line that the "Build what we agreed" button right under this conversation sends what you've settled here to the build (it continues on its branch), and "Review changes" in the build's card shows what it changed; ${plan}`;
   }
   if (note) {

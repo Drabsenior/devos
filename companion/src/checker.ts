@@ -46,7 +46,7 @@ const rows = (table: string, sql: string) => db.prepare("select 1 from sqlite_ma
 // ---- The open items, most pressing first ----
 
 type Item = { key: string; kind: Kind; id: string; r: any; project: string; rank: number; at: string };
-const WORKING = ['queued', 'running', 'waiting_approval', 'waiting_you', 'paused_offline', 'needs_you'];
+const WORKING = ['queued', 'running', 'waiting_approval', 'waiting_you', 'paused_offline', 'paused', 'needs_you'];
 
 /** Due now, late, coming back as a reminder or carrying a question first; what sat untouched for weeks last. */
 function openItems(): Item[] {

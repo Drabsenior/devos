@@ -92,7 +92,7 @@ class TaskWindows extends ChangeNotifier {
 /// sessions working on the Mac.
 List<String> runningWindows(Store store) => [
       for (final t in store.sortedTasks)
-        if (const {'waiting_approval', 'waiting_you', 'needs_you', 'running', 'paused_offline'}.contains(t['status'])) 'task:${t['id']}',
+        if (const {'waiting_approval', 'waiting_you', 'needs_you', 'running', 'paused_offline', 'paused'}.contains(t['status'])) 'task:${t['id']}',
       for (final a in store.activities.values)
         if (a['investigate'] == 'running') 'activity:${a['id']}',
       for (final l in store.liveSessions)

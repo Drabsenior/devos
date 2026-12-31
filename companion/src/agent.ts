@@ -18,7 +18,7 @@ import { beingRemoved, bringIn, changes, checkpoint, currentBranch, FINISHED, sn
 import { canReachApi, looksOffline } from './net.ts';
 import { setBusy, setOnline, asleepMsSince } from './power.ts';
 import { guardFor, label, danger, withoutExclusions, remote, OUTWARD } from './memory.ts';
-import { onRateLimitEvent, addTaskTokens, sessionTotals, since, totalsOf } from './usage.ts';
+import { onRateLimitEvent, addTaskTokens, sessionTotals, since, totalsOf, usageStatus } from './usage.ts';
 import { accountDir, activeAccount, type AccountId } from './accounts.ts';
 import { repoDir, isReal, projectFolders, workingProjects, SECRET, PROTECTED, bypassOn, envOn } from './folders.ts';
 import { sessionActivity, liveSessions } from './live.ts';
@@ -42,7 +42,8 @@ const id = () => randomBytes(4).toString('hex');
 // (interrupt and stopTask never return): only close() ends it (2026-12-18, task 0719d7b7: a log-follow kept a finished
 // build "running" for 30 minutes and Stop did nothing).
 type Live = { q: Query; lastEventAt: number; stuck: boolean; stopRequested: boolean; turnOpen: boolean;
-  bg: { id: string; description: string; shell: boolean }[]; closeTimer?: NodeJS.Timeout; claude?: ChildProcess; watching?: boolean; ending?: boolean };
+  bg: { id: string; description: string; shell: boolean }[]; closeTimer?: NodeJS.Timeout; claude?: ChildProcess; watching?: boolean; ending?: boolean;
+  held?: boolean };   // held: stopped for a pause (ADR 0047)
 const live = new Map<string, Live>();
 const runs = new Map<string, Promise<void>>();   // each task's run, until it has committed what it left
 /** Start a run and keep its end, for whoever has to wait for it (stopAndWait). */
@@ -78,7 +79,7 @@ function admit(taskId: string, req: RunRequest, force = false): Task {
   const why = force ? null : waitingTasks() ? 'other tasks are ahead of it' : noRoom(activeTasks());
   if (!why) return launch(taskId, req);
   // A follow-up on a build marked done brings it back into the lists, also while it waits.
-  const task = updateTask(taskId, { status: 'queued', run_request: JSON.stringify(req), wait_reason: why, wait_since: now(), ...(req.kind === 'resume' || req.kind === 'fresh' ? { done_at: null } : {}) });
+  const task = updateTask(taskId, { status: 'queued', pause: null, run_request: JSON.stringify(req), wait_reason: why, wait_since: now(), ...(req.kind === 'resume' || req.kind === 'fresh' ? { done_at: null } : {}) });
   emit(taskId, 'note', { text: `Waiting for room on the Mac: ${why}. It starts by itself.` });
   emit(taskId, 'task', task); refreshBusy();
   return task;
@@ -86,7 +87,7 @@ function admit(taskId: string, req: RunRequest, force = false): Task {
 
 function launch(taskId: string, req: RunRequest): Task {
   const waited = !!getTask(taskId)!.run_request;
-  const clear = { run_request: null, wait_reason: null, wait_since: null };
+  const clear = { run_request: null, wait_reason: null, wait_since: null, pause: null };
   let task: Task;
   if (req.kind === 'new') task = makeCopy(taskId, req.from);
   else if (req.kind === 'resume' || req.kind === 'fresh') {
@@ -136,12 +137,12 @@ export function startWaiting(): Task | null {
  *  False when it wasn't waiting for room (or is a new build: discard() removes that). */
 export function cancelWaiting(taskId: string): Task | null {
   const t = getTask(taskId);
-  if (!t?.run_request || t.status !== 'queued') return null;
+  if (!t?.run_request || !['queued', 'paused'].includes(t.status)) return null;
   const req = JSON.parse(t.run_request) as RunRequest;
   if (req.kind === 'new') return null;
   // Not sent, so nothing that was waiting to follow it is sent either.
   const followUp = req.kind === 'resume' || req.kind === 'fresh' ? req : null;
-  const back = updateTask(taskId, { status: followUp ? followUp.from : 'discarded', run_request: null, wait_reason: null, wait_since: null, next_message: null });
+  const back = updateTask(taskId, { status: followUp ? followUp.from : 'discarded', run_request: null, wait_reason: null, wait_since: null, next_message: null, pause: null });
   emit(taskId, 'note', { text: followUp ? `Not sent: ${followUp.message.slice(0, 200)}` : 'Removed before it started.' });
   emit(taskId, 'task', { ...back, quiet: true }); refreshBusy();   // quiet: back to 'done' is not a task that just finished (push.ts)
   return back;
@@ -275,12 +276,15 @@ export async function continueSession(sessionId: string, message: string): Promi
   return admit(tid, { kind: 'continue', session: sessionId, message });
 }
 
-const RESUMABLE = ['paused_offline', 'needs_you', 'interrupted', 'failed', 'done', 'waiting_you', 'merged'];
+const RESUMABLE = ['paused_offline', 'paused', 'needs_you', 'interrupted', 'failed', 'done', 'waiting_you', 'merged'];
 
 /** Continue a task's own session in its worktree: "continue" after a pause, or a follow-up from the phone. */
 export function resume(taskId: string, message = 'continue', auto = false, mark?: Mark): Task {
   const t = getTask(taskId);
   if (!t) throw new Error('unknown task');
+  // Continue on one that was to pause after this step: it just goes on. One paused before it could start: now it starts.
+  if (t.pause && message === 'continue' && ['running', 'waiting_approval'].includes(t.status)) return keepGoing(t);
+  if (t.status === 'paused' && t.run_request) return startPaused(t, message);
   if (!RESUMABLE.includes(t.status)) throw new Error(`task is ${t.status}`);
   if (!t.session_id) throw new Error('task has no session to resume');
   if (t.status === 'merged') {
@@ -293,6 +297,62 @@ export function resume(taskId: string, message = 'continue', auto = false, mark?
   }
   if (!message.trim()) throw new Error('empty message');
   return admit(taskId, { kind: 'resume', message, auto, from: t.status, mark });
+}
+
+// ---- Pause (ADR 0047, asked 2026-12-31: long-press a session, pause it to save usage, continue it later) ----
+// A running build stops once the step it's on is over (the PostToolBatch hook in run()), and keeps its conversation and
+// its copy. It goes on when tapped, or by itself when the 5-hour session next resets (autorun.ts, resumePaused).
+
+/** When the session in use now resets; with no reading of it, a session's whole length from now, which is past it. */
+export function resumesAt(from = Date.now()): string {
+  const at = usageStatus().windows.find(w => w?.window === 'five_hour')?.resets_at;
+  return at && Date.parse(at) > from ? at : new Date(from + 5 * 3_600_000).toISOString();
+}
+
+export function pause(taskId: string): Task {
+  const t = getTask(taskId);
+  if (!t) throw new Error('unknown task');
+  if (t.status === 'paused' || (t.pause && ['running', 'waiting_approval'].includes(t.status))) return t;   // safe to repeat
+  if (batchGoing(taskId)) throw new Error("It's part of a batch that's running: stop the batch instead.");
+  const mark = JSON.stringify({ at: now(), until: resumesAt() });
+  // Nothing is being worked on: it's paused at once. A message waiting for room on the Mac is kept with it.
+  if (t.status === 'paused_offline' || (t.status === 'queued' && t.run_request)) {
+    const task = updateTask(taskId, { status: 'paused', pause: mark, wait_reason: null, wait_since: null });
+    emit(taskId, 'paused', { reason: 'you' }); emit(taskId, 'task', task); refreshBusy();
+    return task;
+  }
+  if (!['running', 'waiting_approval'].includes(t.status)) throw new Error("There's nothing to pause: this build isn't working.");
+  const l = live.get(taskId);
+  if (l && !l.turnOpen) throw new Error('Claude has finished its part: only commands it left running are up. Stop ends them.');
+  let task = updateTask(taskId, { pause: mark });
+  emit(taskId, 'pausing', {}); emit(taskId, 'task', task);
+  // Waiting for your tap, so no step is under way: its question is taken back and it pauses now.
+  const asks = l ? pendingApprovals().filter(a => a.task_id === taskId) : [];
+  if (l && asks.length) {
+    l.held = true;
+    for (const a of asks) dropAsk(a.id, 'The developer paused this build. Ask again when it continues, if you still need to.');
+    void l.q.interrupt().catch(() => {});
+    l.closeTimer ??= setTimeout(() => { if (live.get(taskId) === l) l.q.close(); }, 5000);
+    task = getTask(taskId)!;
+  }
+  return task;
+}
+
+function keepGoing(t: Task): Task {
+  if (live.get(t.id)?.held) throw new Error("It's pausing now: continue it in a moment.");
+  const task = updateTask(t.id, { pause: null });
+  emit(t.id, 'note', { text: 'Not pausing: it goes on.' }); emit(t.id, 'task', task);
+  return task;
+}
+
+/** Paused while it waited for room, so what it was about to do is still to be done. */
+function startPaused(t: Task, message: string): Task {
+  const req = JSON.parse(t.run_request!) as RunRequest;
+  if (message.trim() && message !== 'continue') {
+    if (req.kind === 'new' || req.kind === 'folder') throw new Error("It hasn't started yet: continue it first.");
+    req.message = `${req.message}\n\n${message}`;
+  }
+  return admit(t.id, req);
 }
 
 const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max).trimEnd()}…` : s);
@@ -415,7 +475,22 @@ export function ensureCopy(taskId: unknown) {
  *  Stop that failed offline): a task that isn't running just reports its status. */
 export function stop(taskId: string): { state: string } {
   const l = live.get(taskId);
-  if (!l) { const t = getTask(taskId); if (!t) throw new Error('unknown task'); return { state: t.status }; }
+  if (!l) {
+    let t = getTask(taskId); if (!t) throw new Error('unknown task');
+    // A paused one has no run to end, but it mustn't go on by itself any more (nor one waiting for the internet).
+    if (t.status === 'paused' && t.run_request) {
+      const back = cancelWaiting(taskId);   // a message not sent; null: the build never began, so it goes
+      if (!back) { emit(taskId, 'note', { text: 'Removed before it started.' }); t = updateTask(taskId, { status: 'discarded', run_request: null, pause: null }); emit(taskId, 'task', { ...t, quiet: true }); }
+      else t = back;
+    } else if (t.status === 'paused' || t.status === 'paused_offline') {
+      // A message waiting behind it isn't sent now (that would start it again): it waits under Up next (ADR 0033).
+      const up = t.next_message ? { items: [...(t.up_next ? JSON.parse(t.up_next).items : []), { id: id(), text: t.next_message, at: now(), voice: false }], held: 'The build stopped before it finished.' } : null;
+      t = updateTask(taskId, { status: 'interrupted', pause: null, result: 'Stopped from the phone', ...(up ? { next_message: null, up_next: JSON.stringify(up) } : {}) });
+      emit(taskId, 'stopped', {}); emit(taskId, 'task', t); refreshBusy();
+    }
+    return { state: t.status };
+  }
+  if (pauseAsked(taskId)) updateTask(taskId, { pause: null });   // Stop wins over a pause that was waiting for the step
   if (!l.stopRequested) { l.stopRequested = true; emit(taskId, 'stopping', { background: l.bg.length }); }
   for (const a of pendingApprovals()) if (a.task_id === taskId) dropAsk(a.id, 'The task was stopped.');
   if (!l.turnOpen) { l.q.close(); return { state: 'stopping' }; }   // only background commands left: nothing to interrupt
@@ -424,6 +499,8 @@ export function stop(taskId: string): { state: string } {
   l.closeTimer ??= setTimeout(() => { if (live.get(taskId) === l) l.q.close(); }, 5000);
   return { state: 'stopping' };
 }
+
+const pauseAsked = (taskId: string) => !!getTask(taskId)?.pause;
 
 /** Stop a run and wait until it has ended: its copy is then still, with what it left committed. */
 export async function stopAndWait(taskId: string, ms = 30_000): Promise<void> {
@@ -774,7 +851,14 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
     hooks: { PreToolUse: [
       { matcher: 'Bash', hooks: [bashGuard, ...(going ? [mergeGuard] : [])] },
       ...(dontAskOn ? [] : [{ matcher: 'Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Glob', hooks: [secretGuard] }])],
-      PostToolUse: [{ hooks: [deliverHook(task.id, 'PostToolUse')] }],
+      // Pausing: answers that came in wait for the step after it continues.
+      PostToolUse: [{ hooks: [async () => (pauseAsked(task.id) ? {} : deliverHook(task.id, 'PostToolUse')())] }],
+      // "Pause": Claude stops here, between one step and the next (ADR 0047). A subagent's steps are part of the step.
+      PostToolBatch: [{ hooks: [async (input: any) => {
+        if (input?.agent_id || !pauseAsked(task.id)) return {};
+        const l = live.get(task.id); if (l) l.held = true;
+        return { continue: false, stopReason: 'Paused from the phone' };
+      }] }],
       Stop: [{ hooks: [deliverHook(task.id, 'Stop')] }] },
     canUseTool: (tool, input, o) => batched ? Promise.resolve(answerUnwatched(task.id, tool, input, dir)) : tool === 'AskUserQuestion' && unattended
       ? Promise.resolve({ behavior: 'deny' as const, message: "Nobody is watching this automatic run, so questions can't be answered. Make a reasonable choice, say which, and go on." })
@@ -821,19 +905,26 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
       if (m.type === 'result') {
         const r = m as any, total = totalsOf(r.modelUsage, r.total_cost_usd), own = since(total, counted);
         counted = total; spent += own.usd; addTaskTokens(task.id, own.models);
-        const text = l.stopRequested ? 'Stopped from the phone' : words.whole(String(r.result ?? r.errors?.join('; ') ?? r.subtype));
+        // Paused: it stopped between steps, or failed while it was to pause (then it's paused all the same). One that
+        // finished before the pause took hold is just finished.
+        const paused = !l.stopRequested && pauseAsked(task.id) && (l.held || r.is_error);
+        const text = l.stopRequested ? 'Stopped from the phone' : paused ? 'Paused' : words.whole(String(r.result ?? r.errors?.join('; ') ?? r.subtype));
         // Read the outcome from is_error and terminal_reason, never from subtype (spike 07, ADR 0009).
         if (['five_hour_line_reached', 'blocking_limit'].includes(r.terminal_reason)) limited ??= { resets_at: null, window: r.terminal_reason === 'five_hour_line_reached' ? 'five_hour' : null };
-        if (!r.is_error && r.subtype === 'success') outcome = { status: 'done', result: text, cost: spent };
+        if (paused) outcome = { status: 'paused', result: text, cost: spent };
+        else if (!r.is_error && r.subtype === 'success') outcome = { status: 'done', result: text, cost: spent };
         else outcome = { status: await failureStatus(l, r.terminal_reason, text), result: text, cost: spent };
-        emit(task.id, 'result', { ok: outcome.status === 'done', status: outcome.status, text, turns: r.num_turns, cost_usd_estimate: spent });
+        if (!paused) emit(task.id, 'result', { ok: outcome.status === 'done', status: outcome.status, text, turns: r.num_turns, cost_usd_estimate: spent });
         resultShown = true; l.turnOpen = false;
-        if (l.bg.length && !l.stopRequested) { emit(task.id, 'background', { tasks: l.bg }); void watchServers(task.id, l); }   // the run stays up for these
+        if (l.bg.length && !l.stopRequested) {
+          if (paused) endIdleRun(task.id, 'you paused it');
+          else { emit(task.id, 'background', { tasks: l.bg }); void watchServers(task.id, l); }   // the run stays up for these
+        }
       }
     }
   } catch (e) {
     // After a result (or a Stop) the SDK can still throw about it: that is the same ending, not a new error.
-    if (!outcome && !l.stopRequested) {
+    if (!outcome && !l.stopRequested && !l.held) {
       const text = `${(e as Error).message}${said.trim() ? `. stderr: ${said.trim()}` : ''}`.slice(0, 500);
       outcome = { status: await failureStatus(l, undefined, text), result: text, cost: null };
       emit(task.id, 'error', { message: text });
@@ -844,6 +935,7 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   }
   if (l.stopRequested) emit(task.id, 'stopped', {});
   outcome ??= l.stopRequested ? { status: 'interrupted', result: 'Stopped from the phone', cost: null }
+    : l.held ? { status: 'paused', result: 'Paused', cost: null }
     : { status: 'failed', result: 'the session ended without a result', cost: null };
   if (l.stopRequested && !resultShown) emit(task.id, 'result', { ok: false, status: 'interrupted', text: outcome.result });
   const before = getTask(task.id)!;
@@ -856,7 +948,8 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   const cost = outcome.cost === null ? before.cost_usd : (before.cost_usd ?? 0) + outcome.cost;
   if (status === 'paused_offline') emit(task.id, 'paused', { reason: 'offline', since: now() });
   if (status === 'needs_you') emit(task.id, 'paused', { reason: 'resume_failed', failures });
-  emit(task.id, 'task', updateTask(task.id, { status, result: outcome.result, cost_usd: cost, resume_failures: failures }));
+  if (status === 'paused') emit(task.id, 'paused', { reason: 'you' });
+  emit(task.id, 'task', updateTask(task.id, { status, result: outcome.result, cost_usd: cost, resume_failures: failures, ...(status === 'paused' ? {} : { pause: null }) }));
   // Its reset time counts only while its account is still the one in use.
   if (limited && status === 'failed') emit(task.id, 'limit_hit', account === activeAccount() ? limited : { ...limited, resets_at: null });   // stopped by the plan's limit, not by the task
   if (waitingFor.length) {
@@ -867,7 +960,7 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
     setTimeout(() => { try { resume(task.id, `${undelivered(task.id)}\n\nCarry on with that, then finish.`, batched); } catch {} }, 500);
   } else if (status === 'done' || waitingFor.length) void addButtons(task.id, outcome.result, waitingFor.map(n => n.title)).catch(() => {});
   refreshBusy();
-  if (!task.folder && ['done', 'failed', 'interrupted', 'waiting_you'].includes(status)) {   // never commits in the developer's own checkout
+  if (!task.folder && ['done', 'failed', 'interrupted', 'waiting_you', 'paused'].includes(status)) {   // never commits in the developer's own checkout
     try { if (snapshot(getTask(task.id)!)) emit(task.id, 'snapshot', { branch: task.branch }); }
     catch (e) { emit(task.id, 'error', { message: `couldn't commit the task's changes: ${(e as Error).message.slice(0, 300)}` }); }
   }

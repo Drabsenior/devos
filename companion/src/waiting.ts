@@ -51,7 +51,7 @@ const title = (prompt: string) => { const l = (prompt.split('\n').map(x => x.rep
 
 async function lookAtBuilds() {
   const out: typeof steps = [];
-  for (const t of db.prepare("select * from tasks where done_at is null and status in ('done', 'running', 'waiting_approval', 'queued', 'paused_offline') and worktree is not null and branch is not null order by updated_at desc").all() as Task[]) {
+  for (const t of db.prepare("select * from tasks where done_at is null and status in ('done', 'running', 'waiting_approval', 'queued', 'paused_offline', 'paused') and worktree is not null and branch is not null order by updated_at desc").all() as Task[]) {
     const fixing = fixingClash(t);
     if (t.status !== 'done' && !fixing) continue;
     if (batchGoing(t.id)) continue;   // its batch reports once, when it ends; until then nothing in it is merged

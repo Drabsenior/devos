@@ -540,7 +540,7 @@ class _ActivityScreenState extends State<ActivityScreen> with ShowsTask {
           final msgs = cid == null ? const <Json>[] : (store.chatMessages[cid] ?? const <Json>[]);
           final writing = msgs.isNotEmpty && msgs.last['status'] == 'writing';
           final ts = a['task_status'] as String?;
-          final working = const ['running', 'waiting_approval', 'queued', 'paused_offline'].contains(ts);
+          final working = const ['running', 'waiting_approval', 'queued', 'paused_offline', 'paused'].contains(ts);
           final log = store.log[taskId] ?? const <Json>[];
           final talked = msgs.isNotEmpty || taskId != null;
           Widget section(String title, String? text) => text == null || text.trim().isEmpty

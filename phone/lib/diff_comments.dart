@@ -152,7 +152,7 @@ bool takesComments(Json? t) => t != null && t['branch'] != null && !const ['merg
 
 /// Why the comments can't go right now, or null when they can.
 String? whyNotSend(Json? t) => switch (t?['status']) {
-      'done' || 'failed' || 'interrupted' || 'needs_you' || 'waiting_you' => null,
+      'done' || 'failed' || 'interrupted' || 'needs_you' || 'waiting_you' || 'paused' => null,
       'running' || 'waiting_approval' => 'The build is still working: send them when it finishes.',
       _ => 'The build can\'t take them yet: send them when it has finished.',
     };

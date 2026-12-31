@@ -68,7 +68,7 @@ function bringAlong(from: Task, to: Task) {
 export async function moveTask(id: string, project: string, where?: string): Promise<{ task: Task; kept: boolean }> {
   const t = getTask(id); if (!t) throw new Error('unknown task');
   if (t.moved_to) throw new Error(`it was already moved to ${t.moved_to}`);
-  if (['running', 'waiting_approval', 'paused_offline'].includes(t.status)) throw new Error('stop it first, then move it');
+  if (['running', 'waiting_approval', 'paused_offline', 'paused'].includes(t.status)) throw new Error('stop it first, then move it');
   if (!MOVABLE.includes(t.status)) throw new Error(`a build that is ${t.status} can't be moved`);
   if (batchGoing(id)) throw new Error("it's part of a batch that is still going: move it when the batch has ended");
   if (db.prepare("select 1 from events where task_id = ? and kind = 'continued' limit 1").get(id))

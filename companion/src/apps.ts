@@ -3,8 +3,8 @@
 // the UI updated", ADR 0029). A version is a fingerprint of the app's source files as they are on disk, compiled into the
 // app (DEVOS_BUILD), which tells it to the Mac when it connects. So it also covers work nobody committed yet, and
 // committing it later doesn't make the app look old again.
-// The Mac app is built in place, where the developer opens it from. The phone fetches its app from here and Android asks
-// to install it: no cable or wireless debugging (installs over adb kept dropping partway).
+// The Mac app is built in place, where the developer opens it from. The phone's is put on it by the Mac itself, over
+// wireless debugging (phoneput.ts, asked 2026-12-31); when that can't, the phone fetches it from here and Android asks.
 // The companion itself isn't restarted from here (that ends whatever runs): it's only said when its code has changed.
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -15,7 +15,8 @@ import { db, now } from './db.ts';
 import { emit } from './events.ts';
 import { repoDir, workingProjects } from './folders.ts';
 import { liveSessions } from './live.ts';
-import { FLUTTER } from './phonerun.ts';
+import { FLUTTER, phoneIsAt } from './phonerun.ts';
+import { putOnPhone } from './phoneput.ts';
 
 export type App = 'mac' | 'phone';
 export const APPS: App[] = ['mac', 'phone'];
@@ -25,7 +26,8 @@ export const ROOT = real(process.env.DEVOS_SELF ?? new URL('../../', import.meta
 export const isDevos = (project: string) => { const r = repoDir(project); return !!r && real(r) === ROOT; };
 export const devosProject = () => workingProjects().find(isDevos) ?? null;
 
-const DIR = `${DATA}apps/`;
+export const DIR = `${DATA}apps/`;
+export const PHONE_APP = 'dev.devos.devos_phone';
 export const APK = `${DIR}devos-phone.apk`;
 const BUNDLE = join(ROOT, 'phone/build/macos/Build/Products/Release/DevOS.app');
 const BEFORE = `${DIR}DevOS.app.before`;   // the Mac app as it was, while the new one is built over it
@@ -65,10 +67,11 @@ try { Object.assign(saved, JSON.parse(readFileSync(FILE, 'utf8'))); } catch {}
 function save() { writeFileSync(`${FILE}.new`, JSON.stringify(saved) + '\n', { mode: 0o600 }); renameSync(`${FILE}.new`, FILE); }
 
 /** current: nothing to do. old: the code has changed since. building. ready: the phone can fetch it. restart: the Mac app
- *  is new on disk, but the one that's open isn't. failed: the last try at this version. */
+ *  is new on disk, but the one that's open isn't. failed: the last try at this version. `put`: why the Mac couldn't put a ready one on the phone. */
 export type AppState = 'current' | 'old' | 'building' | 'ready' | 'restart' | 'failed';
-export type AppView = { app: App; state: AppState; unknown: boolean; error: string | null; size: number | null };
-let building: { app: App; line: string; since: string } | null = null, line: App[] = [];
+export type AppView = { app: App; state: AppState; unknown: boolean; error: string | null; size: number | null; put: string | null };
+/** putting: it's built, and going onto the phone. */
+let building: { app: App; line: string; since: string; putting?: boolean } | null = null, line: App[] = [];
 export const installing = () => building;
 
 const started = fingerprint('service');   // what this companion runs
@@ -95,7 +98,8 @@ export function appView(app: App): AppView | null {
   const state: AppState = building?.app === app || line.includes(app) ? 'building' : runs === fp ? 'current'
     : made && app === 'phone' && existsSync(APK) ? 'ready' : made && app === 'mac' && existsSync(BUNDLE) ? (macOpen ? 'restart' : 'current') : failed ? 'failed' : 'old';
   // It connected but was built without its version (by hand): it may well be up to date.
-  return { app, state, unknown: state === 'old' && !!seen && !seen.build && !saved.have[app], error: state === 'failed' ? failed : null, size: state === 'ready' ? made?.size ?? null : null };
+  return { app, state, unknown: state === 'old' && !!seen && !seen.build && !saved.have[app], error: state === 'failed' ? failed : null, size: state === 'ready' ? made?.size ?? null : null,
+    put: state === 'ready' && notPut?.build === fp ? notPut.why : null };
 }
 export const serviceChanged = () => !!started && !!prints.service?.fp && prints.service.fp !== started;
 
@@ -142,25 +146,36 @@ export function buildError(out: string): string {
   return (said ?? 'the build ended without saying why').slice(0, 300);
 }
 
+/** The processor of the phone DevOS runs on, as Flutter names it. */
+export const phoneAbi = () => ABI[saved.seen.phone?.abi ?? ''] ?? null;
+
 function flutter(app: App, fp: string): Promise<void> {
-  const bin = process.env.DEVOS_FLUTTER ?? FLUTTER(); if (!bin) throw new Error("Flutter isn't installed where DevOS can find it");
   // In a file only this user can read, not on the command line, where every program can see the token.
   const defines = `${DIR}defines.json`; writeFileSync(defines, JSON.stringify({ DEVOS_BUILD: fp, ...pairing(app) }), { mode: 0o600 });
-  const args = app === 'mac' ? ['build', 'macos', '--release'] : ['build', 'apk', '--release', `--target-platform=${ABI[saved.seen.phone?.abi ?? ''] ?? 'android-arm64'}`];
+  const args = app === 'mac' ? ['build', 'macos', '--release'] : ['build', 'apk', '--release', `--target-platform=${phoneAbi() ?? 'android-arm64'}`];
+  let shown = 0;
+  return flutterBuild(join(ROOT, 'phone'), [...args, `--dart-define-from-file=${defines}`], `${DIR}${app}.log`, last => {
+    if (building) { building.line = last; if (Date.now() - shown > 3000) { shown = Date.now(); emit(null, 'waiting', {}); } }
+  }).finally(() => rmSync(defines, { force: true }));
+}
+
+/** Run `flutter build …` in a folder. `line`: the last thing it said. Fails with what went wrong, in one line. */
+export function flutterBuild(cwd: string, args: string[], log: string, line: (last: string) => void): Promise<void> {
+  const bin = process.env.DEVOS_FLUTTER ?? FLUTTER(); if (!bin) return Promise.reject(new Error("Flutter isn't installed where DevOS can find it"));
   const env = Object.fromEntries(Object.entries(macEnv()).filter(([k]) => !k.startsWith('DEVOS_')));
   env.PATH = `${dirname(bin)}:${env.PATH ?? ''}`; env.LANG ??= 'en_US.UTF-8';   // CocoaPods stops without a UTF-8 one, and a LaunchAgent has none
   return new Promise((done, fail) => {
-    const p = spawn(bin, [...args, `--dart-define-from-file=${defines}`], { cwd: join(ROOT, 'phone'), env, stdio: ['ignore', 'pipe', 'pipe'] });
-    let out = '', shown = 0;
+    const p = spawn(bin, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
     const read = (b: Buffer) => {
       out = (out + b.toString()).slice(-400_000);
       const last = b.toString().split(/[\r\n]+/).map(l => l.trim()).filter(Boolean).at(-1);
-      if (last && building) { building.line = last.slice(0, 160); if (Date.now() - shown > 3000) { shown = Date.now(); emit(null, 'waiting', {}); } }
+      if (last) line(last.slice(0, 160));
     };
     p.stdout.on('data', read); p.stderr.on('data', read);
     const timer = setTimeout(() => { out += `\nerror: it didn't finish in ${Math.round(secs / 60)} minutes`; p.kill('SIGTERM'); }, secs * 1000);
     p.on('error', e => { clearTimeout(timer); fail(e); });
-    p.on('close', code => { clearTimeout(timer); rmSync(defines, { force: true }); writeFileSync(`${DIR}${app}.log`, out, { mode: 0o600 }); code === 0 ? done() : fail(new Error(buildError(out))); });
+    p.on('close', code => { clearTimeout(timer); writeFileSync(log, out, { mode: 0o600 }); code === 0 ? done() : fail(new Error(buildError(out))); });
   });
 }
 
@@ -193,8 +208,51 @@ async function build(app: App) {
   } finally { save(); }
 }
 
+// ---- Putting it on the phone ----
+
+let notPut: { build: string; why: string; at: number; again: boolean } | null = null;   // again: another try could work
+let fetched: { build: string; at: number } | null = null;   // the phone is getting it itself, and Android may be asking about it
+const FETCH_MS = 10 * 60_000;
+
+/** The new phone app, onto the phone. Returns whether it's there. */
+async function putPhone(asked = false): Promise<boolean> {
+  const m = saved.made.phone; if (appView('phone')?.state !== 'ready' || !m) return false;
+  if (!asked && fetched?.build === m.build && Date.now() - fetched.at < FETCH_MS) return false;
+  let shown = 0;
+  building = { app: 'phone', line: 'Reaching your phone', since: now(), putting: true }; emit(null, 'waiting', {});
+  const r = await putOnPhone({ path: APK, size: m.size!, sha256: m.sha256! }, PHONE_APP, line => {
+    if (building?.putting) building.line = line;
+    if (Date.now() - shown > 1000) { shown = Date.now(); emit(null, 'waiting', {}); }
+  });
+  building = null;
+  notPut = r.ok ? null : { build: m.build, why: r.why, at: Date.now(), again: r.download };
+  if (r.ok) { delete saved.have.phone; saved.seen.phone = { ...saved.seen.phone, build: m.build, at: now() }; save(); }
+  emit(null, 'waiting', {});
+  return r.ok;
+}
+
+let arrived: () => void = () => {};
+/** Called when the phone got its app later than right after the build: it couldn't be reached then. */
+export const onArrived = (f: typeof arrived) => { arrived = f; };
+/** The phone connected, and says where its wireless debugging is (null: off). An app that waits for it goes over now. */
+export function phoneHere(host: unknown, port: unknown) {
+  const news = phoneIsAt(host, port);
+  if (port == null || building || appView('phone')?.state !== 'ready') return;
+  if (notPut?.build === saved.made.phone?.build && !(notPut!.again && (news || Date.now() - notPut!.at > FETCH_MS))) return;
+  void putLater();
+}
+const putLater = (asked = false) => putPhone(asked).then(ok => { if (ok) arrived(); afterwards(); });
+/** "Try again": wireless debugging is on now, say. Returns at once. */
+export function putAgain() {
+  if (building) return;
+  if (appView('phone')?.state !== 'ready') throw new Error('no new phone app is waiting');
+  void putLater(true);
+}
+/** Asked for while the phone was being installed on: now. */
+function afterwards() { if (again) { again = false; try { install(); } catch (e) { console.error(`[apps] ${(e as Error).message}`); } } }
+
 let ended: (views: AppView[]) => void = () => {};
-/** Called when every app asked for has been built, or has failed. */
+/** Called when every app asked for has been built and is on the phone, or has failed. */
 export const onInstalled = (f: typeof ended) => { ended = f; };
 
 let again = false;
@@ -213,6 +271,7 @@ export function install(): App[] {
       await build(app).catch(e => console.error(`[apps] ${app}: ${(e as Error).message}`));
     }
     await lookAtMacApp(); building = null; look();
+    if (todo.includes('phone') && !again) await putPhone();
     if (again) { again = false; if (install().length) return; }
     ended(todo.map(appView).filter((v): v is AppView => !!v));
     emit(null, 'waiting', {});
@@ -221,7 +280,7 @@ export function install(): App[] {
   return todo;
 }
 
-export const apk = () => { const m = saved.made.phone; if (!m || !existsSync(APK)) throw new Error('no phone app has been built yet'); return { path: APK, size: m.size!, sha256: m.sha256!, build: m.build }; };
+export const apk = () => { const m = saved.made.phone; if (!m || !existsSync(APK)) throw new Error('no phone app has been built yet'); fetched = { build: m.build, at: Date.now() }; return { path: APK, size: m.size!, sha256: m.sha256!, build: m.build }; };
 
 /** The Mac app is about to quit: open the new one once it has. */
 export function reopenMac(pid: unknown): void {

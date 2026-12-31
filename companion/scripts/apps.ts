@@ -1,5 +1,5 @@
 // DevOS's own apps from a terminal (ADR 0029).
-//   npm run apps:install            the running companion builds the Mac app and the phone's, and this shows how it goes
+//   npm run apps:install            the running companion builds the Mac app and the phone's and puts that on the phone, and this shows how it goes
 //   npm run -s apps:version phone   what the phone app's code is now, for --dart-define=DEVOS_BUILD=… (or mac)
 import { PORT, token } from '../src/config.ts';
 
@@ -19,12 +19,14 @@ const call = async (path: string, method = 'GET') => {
 };
 try {
   let v = await call('/api/apps/install', 'POST'), said = '';
-  if (!v.installing.length) console.log('Nothing to build: both apps are up to date or built already.');
+  const asked: string[] = v.installing;
+  if (!asked.length) console.log('Nothing to build: both apps are up to date or built already.');
   while (v.install?.building) {
-    const s = `Building the ${v.install.building.app === 'mac' ? 'Mac' : 'phone'} app…`; if (s !== said) console.log(said = s);
+    const b = v.install.building, s = b.putting ? `${b.line}…` : `Building the ${b.app === 'mac' ? 'Mac' : 'phone'} app…`; if (s !== said) console.log(said = s);
     await new Promise(r => setTimeout(r, 2000)); v = await call('/api/waiting');
   }
   const words: Record<string, string> = { restart: 'ready: quit DevOS on the Mac and open it again', ready: 'ready: open DevOS on the phone, Install on this phone (a phone app from before this needs adb install -r once)', old: 'its code changed again meanwhile' };
-  for (const a of v.install?.apps ?? []) console.log(`${a.app === 'mac' ? 'Mac app' : 'Phone app'}: ${a.error ? `couldn't be built: ${a.error}` : words[a.state] ?? a.state}`);
+  if (asked.includes('phone') && !v.install?.apps.some((a: any) => a.app === 'phone')) console.log('Phone app: installed on your phone');
+  for (const a of v.install?.apps ?? []) console.log(`${a.app === 'mac' ? 'Mac app' : 'Phone app'}: ${a.error ? `couldn't be built: ${a.error}` : words[a.state] ?? a.state}${a.put ? ` (${a.put})` : ''}`);
   process.exit((v.install?.apps ?? []).some((a: any) => a.state === 'failed') ? 1 : 0);
 } catch (e) { console.error((e as Error).message); process.exit(1); }

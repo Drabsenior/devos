@@ -19,7 +19,7 @@ import { changes, merge, discard, folderChanges, commentsMessage, commentPoint, 
 import { done, undone, sweep, cleanupStatus } from './cleanup.ts';
 import { projectFolder } from './context.ts';
 import { leaveCheck, approveLeave } from './leave.ts';
-import { addToken, notify, pushConfigured, listNotices, removeNotice, clearNotices } from './push.ts';
+import { addToken, notify, pushConfigured, listNotices, removeNotice, clearNotices, alertsSeen } from './push.ts';
 import { ensureCopy, fitToBase, startQueued, cancelWaiting } from './agent.ts';
 import { setMaxTasks } from './capacity.ts';
 import { autoStatus, setAutoSettings, setAutoRun } from './autorun.ts';
@@ -443,6 +443,7 @@ export function makeServer(token: string) {
       // The phone's whole picture of tasks after a reconnect (it can't rely on replayed events alone: the replay holds the
       // latest 2,000, and a task removed here never sends one).
       if (req.method === 'POST' && url.pathname === '/api/notices/clear') { clearNotices(); return send(res, 200, { ok: true }); }
+      if (req.method === 'POST' && url.pathname === '/api/notices/seen') { alertsSeen(); return send(res, 200, { ok: true }); }   // the phone app is on screen
       const nd = url.pathname.match(/^\/api\/notices\/(\d+)\/remove$/);
       if (req.method === 'POST' && nd) { removeNotice(Number(nd[1])); return send(res, 200, { ok: true }); }
       // The ingestor (ingest.ts): sources like CutCRM, and the activities they bring into a project.

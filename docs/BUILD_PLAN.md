@@ -482,6 +482,14 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   the app tells the Mac which set it has, and an older app keeps getting the old ones. A batch that ends in the quiet
   hours is now really silent (ADR 0023): it used "Updates", which has a sound.
   Tested: `push-sound-test.ts` 9/9; `phone/test/sounds_test.dart`. Not heard on the real phone yet.
+- **"Needs you" rings long and loud, and again when missed** (asked 2026-12-31, by voice: the chime was "very short",
+  mostly not heard). Its own sound only: three rings of 1.5 s, then "DevOS needs you" (5.7 s, was 2 s; -8 LUFS, was -14),
+  on a new channel (`devos_needs_you_2`), at the phone's notification volume, so silent mode and Do Not Disturb still
+  hold. Missed (DevOS not opened on the phone since, and what it asks still open), it rings again 3 and 10 minutes after
+  the first, at any hour, once per build or chat; not for the lists DevOS repeats anyway (due, unfinished work, waiting).
+  The ring stops when a voice memo starts.
+  Tested: `push-sound-test.ts`; `phone/test/seen_alerts_test.dart`; an emulator with real pushes. Not heard on the real
+  phone yet.
 - **"Needs you" says what it needs** (asked 2026-12-28: "it's already built, and I'm not seeing what it needs me for"). A
   note whose reminder went off was listed as a plain row, also when its build had ended. Now its card says which it is
   (a question, review and merge, a clash with newer work, nothing to merge, is it live, stopped), shows what Claude asked

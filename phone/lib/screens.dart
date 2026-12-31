@@ -184,6 +184,7 @@ const _statusLabels = {
   'discarded': 'Discarded',
   'queued': 'Queued for before you leave',
   'paused_offline': 'Paused: Mac offline',
+  'paused': 'Paused',
   'needs_you': "Couldn't resume",
   'waiting_you': 'Waiting for you',
 };
@@ -196,11 +197,32 @@ bool waitsForRoom(Json t) => t['status'] == 'queued' && t['run_request'] != null
 /// What waits is a message to an existing build: removing it must read as "not sent", not as throwing the build away.
 bool followUpWaits(Json t) => waitsForRoom(t) && (jsonDecode(t['run_request'] as String) as Json)['kind'] == 'resume';
 
+// Paused by you (ADR 0047).
+/// Still on a step, and pauses when that's over.
+bool pausing(Json t) => t['pause'] != null && const {'running', 'waiting_approval'}.contains(t['status']);
+
+/// Paused while it waited for room on the Mac, before it had started at all: there's nothing to say to it yet.
+bool pausedUnstarted(Json t) =>
+    t['status'] == 'paused' && t['run_request'] != null && const {'new', 'folder'}.contains((jsonDecode(t['run_request'] as String) as Json)['kind']);
+
+/// "continues at 3:00 PM": when a paused build goes on by itself. Null when only a tap does it.
+String? pauseContinues(Json t, [DateTime? at]) {
+  final p = t['pause'];
+  if (t['status'] != 'paused' || p is! String) return null;
+  final until = DateTime.tryParse('${(jsonDecode(p) as Json)['until']}')?.toLocal(), now = at ?? DateTime.now();
+  if (until == null) return null;
+  if (!until.isAfter(now)) return 'continues soon';
+  final days = DateTime.utc(until.year, until.month, until.day).difference(DateTime.utc(now.year, now.month, now.day)).inDays;
+  final day = days == 0 ? '' : days == 1 ? 'tomorrow ' : 'on ${const ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][until.weekday - 1]} ';
+  return 'continues ${day}at ${clock(until)}';
+}
+
 /// A task's state in words; an automatic run says so (its work still waits for your review).
 String statusLabel(Json t) {
   final s = t['status'] as String? ?? '';
   if (t['moved_to'] != null) return 'Moved to ${projectLabel(t['moved_to'] as String)}';
   if (waitsForRoom(t)) return 'Waits for room on the Mac';
+  if (pausing(t)) return 'Pausing after this step';
   if (s == 'queued' && t['auto_run'] == 1) return 'Waits for an automatic run';
   if (t['done_at'] != null && t['done_by'] != 'cleanup' && !_finished.contains(s)) return 'Done';
   final label = _statusLabels[s] ?? s;
@@ -293,7 +315,7 @@ class TasksScreen extends StatelessWidget {
   }
 }
 
-const _active = {'running', 'waiting_approval', 'paused_offline', 'needs_you', 'waiting_you'};
+const _active = {'running', 'waiting_approval', 'paused_offline', 'paused', 'needs_you', 'waiting_you'};
 const _finished = {'merged', 'discarded'};
 
 class _ProjectIcon extends StatelessWidget {
@@ -408,6 +430,7 @@ Widget taskStatusIcon(String status) => switch (status) {
       'interrupted' => const Icon(Icons.stop_circle_outlined, color: Colors.orange),
       'merged' => const Icon(Icons.merge, color: Colors.green),
       'paused_offline' => const Icon(Icons.cloud_off, color: Colors.orange),
+      'paused' => const Icon(Icons.pause_circle_outline, color: Colors.orange),
       'queued' => const Icon(Icons.schedule),
       'needs_you' => const Icon(Icons.report, color: Colors.orange),
       'waiting_you' => const Icon(Icons.pending_actions, color: Colors.orange),
@@ -706,7 +729,7 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
                   key: ValueKey('options-$taskId'),
                   options: c.options,
                   picked: pickedIn(c.options, c.pick),
-                  workDone: c.pick != null && !const ['running', 'waiting_approval', 'paused_offline'].contains(t?['status']),
+                  workDone: c.pick != null && !const ['running', 'waiting_approval', 'paused_offline', 'paused'].contains(t?['status']),
                   onSend: (s) async => store.taskSay(taskId, s, choice: true),
                 ),
               ),
@@ -834,8 +857,11 @@ class TaskEntry extends StatelessWidget {
       'error' => Text('Error: ${d['message']}', style: const TextStyle(color: Colors.red)),
       'retry' => Text('Retrying… (attempt ${d['attempt']} of ${d['max']})',
           style: const TextStyle(fontSize: 12, color: Colors.grey, fontStyle: FontStyle.italic)),
+      'pausing' => const Text('⏸ Pausing after this step…', style: TextStyle(fontWeight: FontWeight.w600)),
       'paused' => Text(
-          d['reason'] == 'offline'
+          d['reason'] == 'you'
+              ? '⏸ Paused by you'
+              : d['reason'] == 'offline'
               ? '⏸ Paused: the Mac lost its internet connection. It resumes by itself.'
               : d['reason'] == 'usage_limit'
               ? '⏸ Stopped by your session limit. It continues by itself when the session resets.'
@@ -1232,7 +1258,7 @@ class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAlive
   Future<void> _send(bool answer) async {
     final answers = {for (final q in _questions) q['question'] as String: ?_answerOf(q)};
     final status = widget.store.tasks[widget.approval['task_id']]?['status'];
-    if (widget.change && !const ['running', 'waiting_approval', 'paused_offline'].contains(status) && !await confirmTakeBack(context, answers.values.join('\n'))) return;
+    if (widget.change && !const ['running', 'waiting_approval', 'paused_offline', 'paused'].contains(status) && !await confirmTakeBack(context, answers.values.join('\n'))) return;
     if (!mounted) return;
     setState(() => _busy = true);
     try {
@@ -1912,7 +1938,7 @@ class _TaskActionsState extends State<_TaskActions> {
     final stuckFor = widget.store.stuck[id];
     final working = status == 'running' || status == 'waiting_approval';
     // A merged build too (2026-12-23): "it's still not fixed" continues the same conversation in a fresh copy of the merged code.
-    final canFollowUp = const {'done', 'failed', 'interrupted', 'needs_you', 'waiting_you', 'merged'}.contains(status);
+    final canFollowUp = const {'done', 'failed', 'interrupted', 'needs_you', 'waiting_you', 'merged', 'paused'}.contains(status) && !pausedUnstarted(t);
     final finished = status == 'done' || status == 'merged';
     // While it works: say or type the next thing, for when it finishes (ADR 0033).
     // A follow-up being said keeps its own box, also when the build starts again meanwhile.
@@ -1958,6 +1984,35 @@ class _TaskActionsState extends State<_TaskActions> {
                 trailing: BusyButton.text(
                   onPressed: _busy ? null : () => _do(() => widget.store.resume(id)),
                   label: const Text('Resume now'),
+                ),
+              ),
+            ),
+          if (pausing(t))
+            Card(
+              color: banner,
+              child: ListTile(
+                leading: const Icon(Icons.pause_circle_outline),
+                title: const Text('Pausing after this step'),
+                subtitle: const Text('Claude finishes what it is doing, then stops.'),
+                trailing: BusyButton.text(
+                  onPressed: _busy ? null : () => _do(() => widget.store.resume(id)),
+                  label: const Text('Keep going'),
+                ),
+              ),
+            ),
+          if (status == 'paused')
+            Card(
+              color: banner,
+              child: ListTile(
+                leading: const Icon(Icons.pause_circle_outline),
+                title: const Text('Paused'),
+                subtitle: Text(switch (pauseContinues(t)) {
+                  null => 'It waits until you continue it.',
+                  final goes => 'It $goes by itself, or continue it now.',
+                }),
+                trailing: BusyButton.text(
+                  onPressed: _busy ? null : () => _do(() => widget.store.resume(id)),
+                  label: const Text('Continue'),
                 ),
               ),
             ),
@@ -2031,7 +2086,7 @@ class _TaskActionsState extends State<_TaskActions> {
                       isDense: true,
                       hintText: _recording ? 'Listening… tap stop when done' : _hearing ? 'Turning it into text…'
                           : status == 'merged' ? 'Not fixed, or more to do? Say what…'
-                          : status == 'done' ? 'Ask for a follow-up…' : 'Resume (sends "continue")',
+                          : status == 'done' ? 'Ask for a follow-up…' : status == 'paused' ? 'Add something, then continue' : 'Resume (sends "continue")',
                       helperText: status == 'merged' ? 'Continues this conversation in a fresh copy of your merged code' : null,
                       suffixIcon: AttachButton(store: widget.store, box: _msg, enabled: !_busy),
                     ),
@@ -2071,6 +2126,7 @@ class _TaskActionsState extends State<_TaskActions> {
     final auto = '${status == 'queued' ? 'Run' : 'Continue'} automatically';
     final more = <(IconData, String, VoidCallback)>[
       if (t['done_at'] != null) (Icons.undo, 'Put it back', () => _do(() => widget.store.undoWork('tasks/$id'))),
+      if (status == 'paused') (Icons.stop, 'Stop', () => _do(() => widget.store.stop(id))),
       if (canMoveTask(t)) (Icons.drive_file_move_outlined, 'Change project', move),
       // A Flutter app: run the task's copy (or the folder it works in) on this phone, with hot reload (ADR 0017).
       if (!onMac && code && widget.store.flutterProjects.contains(t['project']))

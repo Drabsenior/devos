@@ -130,7 +130,7 @@ export function buildState(i: Pick<Idea, 'status' | 'task_id'>): 'running' | 're
   if (i.status !== 'building' || !i.task_id) return null;
   const t = getTask(i.task_id);
   if (!t) return null;
-  if (['queued', 'running', 'waiting_approval', 'waiting_you', 'paused_offline', 'needs_you'].includes(t.status)) return 'running';
+  if (['queued', 'running', 'waiting_approval', 'waiting_you', 'paused_offline', 'paused', 'needs_you'].includes(t.status)) return 'running';
   if (t.status === 'done') return t.worktree ? 'review' : null;
   if (t.status === 'failed' || t.status === 'interrupted') return 'stopped';
   return null;

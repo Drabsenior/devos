@@ -17,12 +17,12 @@ import 'note_screen.dart' show showNote;
 import 'notices.dart' show openAsker;
 import 'prompts_screen.dart' show ago;
 import 'screens.dart';
-import 'sessions.dart' show usedLabel;
+import 'sessions.dart' show sessionActions, usedLabel;
 import 'store.dart';
 import 'windows.dart';
 
 /// Builds that aren't finished, waiting for you first, then working, then in line.
-const jobOrder = ['waiting_approval', 'waiting_you', 'needs_you', 'running', 'paused_offline', 'queued'];
+const jobOrder = ['waiting_approval', 'waiting_you', 'needs_you', 'running', 'paused_offline', 'paused', 'queued'];
 
 /// Builds stopped before they finished, the latest first. They stay listed until continued or discarded.
 List<Json> stoppedBuilds(Store store) => store.tasks.values.where((t) => t['status'] == 'interrupted' && t['done_at'] == null).toList()
@@ -81,7 +81,7 @@ class JobsScreen extends StatelessWidget {
           // Working: one already asking for permission is above, with its buttons.
           final held = {for (final a in approvals) a['task_id']};
           final builds = store.sortedTasks
-              .where((t) => t['done_at'] == null && (const {'running', 'paused_offline', 'queued'}.contains(t['status']) || (t['status'] == 'waiting_approval' && !held.contains(t['id']))))
+              .where((t) => t['done_at'] == null && (const {'running', 'paused_offline', 'paused', 'queued'}.contains(t['status']) || (t['status'] == 'waiting_approval' && !held.contains(t['id']))))
               .toList()
             ..sort((a, b) => jobOrder.indexOf(a['status'] as String).compareTo(jobOrder.indexOf(b['status'] as String)));
           final investigating = store.activities.values.where((a) => a['investigate'] == 'running').toList();
@@ -221,10 +221,12 @@ class JobsScreen extends StatelessWidget {
                 _Row(
                   icon: Icons.play_circle_outline,
                   title: plainFiles('${t['prompt']}'),
-                  sub: [projectLabel(t['project']), statusLabel(t), if (usedLabel(t).isNotEmpty) usedLabel(t)].join(' · '),
+                  sub: [projectLabel(t['project']), statusLabel(t), ?pauseContinues(t), if (usedLabel(t).isNotEmpty) usedLabel(t)].join(' · '),
                   windowKey: 'task:${t['id']}',
                   trailing: taskStatusIcon(t['status'] as String),
                   onTap: () => task(t['id']),
+                  // Pause, continue or stop it (ADR 0047).
+                  onHold: sessionActions(context, store, t),
                 ),
               for (final a in investigating)
                 _Row(
@@ -279,7 +281,7 @@ class JobsScreen extends StatelessWidget {
 }
 
 class _Row extends StatelessWidget {
-  const _Row({required this.icon, required this.title, required this.sub, required this.onTap, this.trailing, this.note, this.failed = false, this.windowKey});
+  const _Row({required this.icon, required this.title, required this.sub, required this.onTap, this.trailing, this.note, this.failed = false, this.windowKey, this.onHold});
   final IconData icon;
   final String title, sub;
   final String? note;
@@ -288,11 +290,13 @@ class _Row extends StatelessWidget {
   /// On the Mac it can open in a window of its own.
   final String? windowKey;
   final VoidCallback onTap;
+  /// Long press, or right click on the Mac.
+  final VoidCallback? onHold;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Card(
+    final card = Card(
       margin: spaced(context, const EdgeInsets.only(bottom: 8)),
       child: ListTile(
         leading: Icon(icon, color: failed ? theme.colorScheme.error : theme.colorScheme.primary),
@@ -306,7 +310,9 @@ class _Row extends StatelessWidget {
             ? trailing ?? const Icon(Icons.chevron_right)
             : Row(mainAxisSize: MainAxisSize.min, children: [?trailing, OwnWindowButton(windowKey!)]),
         onTap: onTap,
+        onLongPress: onHold,
       ),
     );
+    return onHold == null ? card : GestureDetector(onSecondaryTap: onHold, child: card);
   }
 }

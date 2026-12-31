@@ -20,7 +20,7 @@ import 'start_where.dart';
 import 'store.dart';
 
 /// Tasks a thought can be sent to as a follow-up (the companion's resumable statuses).
-const _followable = {'done', 'failed', 'interrupted', 'needs_you', 'paused_offline'};
+const _followable = {'done', 'failed', 'interrupted', 'needs_you', 'paused_offline', 'paused'};
 
 /// Type or talk, at the bottom of a screen: a note by default, or a message in the conversation it's under. Sent, it's saved
 /// on this phone first (the box empties at once), and shown above the box until the Mac has it.

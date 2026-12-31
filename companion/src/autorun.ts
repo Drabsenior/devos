@@ -10,7 +10,7 @@
 // What an automatic run may not do: push, deploy or publish (the guard denies it; memory.ts), and its work waits for
 // the developer to review and merge. The agent is told to say plainly what it didn't finish.
 import { WORKTREES_DIR } from './config.ts';
-import { db, inBatch, now, type Task } from './db.ts';
+import { db, inBatch, now, updateTask, type Task } from './db.ts';
 import { emit, subscribe } from './events.ts';
 import { notify } from './push.ts';
 import { usageStatus } from './usage.ts';
@@ -192,6 +192,30 @@ export async function tick(nowMs = Date.now()): Promise<Task | null> {
   }
 }
 
+/** Builds you paused go on by themselves once the session they were paused in has reset (ADR 0047). A week that's used up
+ *  holds them until it resets. */
+export function resumePaused(nowMs = Date.now(), windows?: Win[]): string[] {
+  const due = (db.prepare("select * from tasks where status = 'paused' and pause is not null").all() as Task[])
+    .map(t => ({ t, mark: JSON.parse(t.pause!) as { at: string; until: string | null } }))
+    .filter(d => !!d.mark.until && Date.parse(d.mark.until) <= nowMs);
+  if (!due.length || macStatus().online === false) return [];
+  const full = usedUp(windows), hold = (id: string, until: string | null, at: string) =>
+    emit(id, 'task', updateTask(id, { pause: JSON.stringify({ at, until }) }));
+  const went: string[] = [];
+  for (const { t, mark } of due) {
+    if (full && Date.parse(full.resets_at) > nowMs) { hold(t.id, full.resets_at, mark.at); continue; }
+    try {
+      resume(t.id, 'continue', true);
+      went.push(t.id);
+      void notify('DevOS', `${t.project}: your session has reset, so the build you paused goes on: ${short(t.prompt)}`, { task_id: t.id }, t.id).catch(() => {});
+    } catch (e) {   // e.g. its folder is gone: it waits for a tap, and says why
+      hold(t.id, null, mark.at);
+      emit(t.id, 'error', { message: `couldn't continue by itself: ${(e as Error).message.slice(0, 300)}` });
+    }
+  }
+  return went;
+}
+
 let resetTimer: NodeJS.Timeout | null = null;
 /** Look again a little after the session resets, so a waiting task starts then, not up to 5 minutes later. */
 function watchReset() {
@@ -204,6 +228,7 @@ function watchReset() {
 
 export function startAutorun() {
   setTimeout(() => void tick(), 60_000).unref();
+  setInterval(() => resumePaused(), 30_000).unref();
   setInterval(() => void tick(), 5 * 60_000).unref();
   subscribe(e => {
     const d = e.data as any;

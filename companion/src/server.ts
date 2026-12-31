@@ -6,7 +6,7 @@ import { listSources, upsertSource, pull, listActivities, getActivity, bulk, rea
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
-import { FolderBusy, listProjects, startTask, startInFolder, resume, startFresh, stop, keepWaiting, continueSession, runStates, whyNotContinue, continuedFrom } from './agent.ts';
+import { FolderBusy, listProjects, startTask, startInFolder, resume, startFresh, stop, pause, keepWaiting, continueSession, runStates, whyNotContinue, continuedFrom } from './agent.ts';
 import { status as macStatus, setAway, powerAction, publish as publishMac } from './power.ts';
 import { db, listTasks, pendingApprovals } from './db.ts';
 import { projectGit } from './git.ts';
@@ -512,7 +512,7 @@ export function makeServer(token: string) {
         if ('error' in r && !phone) return send(res, 422, { error: r.error });
         return send(res, 200, { task: addNext(nx[1], 'error' in r ? phone : r.text, true) });
       }
-      const tm = url.pathname.match(/^\/api\/tasks\/([0-9a-f]+)\/(changes|comments|merge|discard|fit|resume|stop|keep-waiting|start|autorun)$/);
+      const tm = url.pathname.match(/^\/api\/tasks\/([0-9a-f]+)\/(changes|comments|merge|discard|fit|resume|pause|stop|keep-waiting|start|autorun)$/);
       if (tm && req.method === 'GET' && tm[2] === 'changes') {
         const view = url.searchParams.get('since');   // 'comments' or 'auto': only what changed since your line comments
         return send(res, 200, changes(tm[1], view === 'comments' || view === 'auto' ? view : 'all'));
@@ -534,6 +534,7 @@ export function makeServer(token: string) {
         return send(res, 200, { task: b.choice === true && b.message ? await pickForBuild(tm[1], String(b.message)) : resume(tm[1], b.message ? String(b.message) : 'continue') }); }
       if (tm && req.method === 'POST' && tm[2] === 'start') return send(res, 200, { task: startQueued(tm[1], [], null, true) });
       if (tm && req.method === 'POST' && tm[2] === 'autorun') { const b = await body(req); return send(res, 200, { task: setAutoRun(tm[1], !!b.on, b.when === 'reset' ? 'reset' : 'leftover') }); }
+      if (tm && req.method === 'POST' && tm[2] === 'pause') return send(res, 200, { task: pause(tm[1]) });   // after the step it's on (ADR 0047)
       if (tm && req.method === 'POST' && tm[2] === 'stop') return send(res, 200, { ok: true, ...stop(tm[1]) });
       if (tm && req.method === 'POST' && tm[2] === 'keep-waiting') { keepWaiting(tm[1]); return send(res, 200, { ok: true }); }
       const ch = url.pathname.match(/^\/api\/approvals\/([0-9a-f]+)\/change$/);   // another answer, after it went on with one

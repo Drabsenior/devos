@@ -781,7 +781,7 @@ export function stateOf(n: Note): string {
   switch (t.status) {
     case 'queued': return 'queued';   // waits for room on the Mac
     case 'running': return 'running';
-    case 'paused_offline': return 'waiting_on';
+    case 'paused_offline': case 'paused': return 'waiting_on';
     case 'waiting_approval': case 'waiting_you': case 'needs_you': return 'needs_you';
     case 'interrupted': return n.state === 'parked' ? 'needs_you' : 'stopped';
     case 'done': { const r = reportOf(t.id); return r?.stands && r.finished !== 'yes' ? 'needs_you' : 'done'; }

@@ -16,7 +16,7 @@ import type { Built } from './takeback.ts';
 
 if (!new Set((db.prepare('pragma table_info(tasks)').all() as { name: string }[]).map(c => c.name)).has('next_message')) db.exec('alter table tasks add column next_message text');   // a "Build" message waiting for the build to finish
 
-const WORKING = ['running', 'waiting_approval', 'queued', 'paused_offline'];
+const WORKING = ['running', 'waiting_approval', 'queued', 'paused_offline', 'paused'];
 
 type Owner = { kind: 'activity' | 'note'; id: string; chatId: string | null; taskId: string | null };
 function owner(kind: string, id: string): Owner {

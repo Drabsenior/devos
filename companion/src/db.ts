@@ -62,6 +62,9 @@ if (!cols.has('folder')) db.exec('alter table tasks add column folder text');   
 if (!cols.has('moved_to')) db.exec('alter table tasks add column moved_to text');   // started in the wrong project, then moved: the project it went to (movetask.ts)
 if (!cols.has('took_back')) db.exec('alter table tasks add column took_back text');   // told with its next message: the last pick's work was taken back (takeback.ts)
 if (!cols.has('resume_failures')) db.exec('alter table tasks add column resume_failures integer not null default 0');
+// The developer paused it (ADR 0047): {at, until}; `until` is when it goes on by itself (the session's next reset). On a
+// running build: it pauses once the step it's on is over.
+if (!cols.has('pause')) db.exec('alter table tasks add column pause text');
 for (const f of readdirSync(DATA)) if (f.startsWith('devos.sqlite')) chmodSync(`${DATA}${f}`, 0o600);
 
 if (!new Set((db.prepare('pragma table_info(tasks)').all() as { name: string }[]).map(c => c.name)).has('env_noted')) db.exec('alter table tasks add column env_noted integer');   // the build has been told whether it has the .env
@@ -83,7 +86,7 @@ export type Task = { done_at?: string | null; done_by?: string | null; id: strin
   auto_run: number; auto_started_at: string | null; auto_when: 'leftover' | 'reset'; auto_added_at: string | null; folder: string | null; moved_to?: string | null; next_message?: string | null; up_next?: string | null; took_back?: string | null;
   run_model?: string | null; run_effort?: string | null; run_mode?: string | null; run_why?: string | null;
   builds_on?: string; run_request?: string | null; wait_reason?: string | null; wait_since?: string | null; also?: string | null;
-  commented_commit?: string | null; commented_at?: string | null };
+  commented_commit?: string | null; commented_at?: string | null; pause?: string | null };
 // A build that spans several projects (notes merged across them): its own copy of each other project, on the same branch.
 if (!new Set((db.prepare('pragma table_info(tasks)').all() as { name: string }[]).map(c => c.name)).has('also')) db.exec('alter table tasks add column also text');
 export type Copy = { project: string; worktree: string | null; base_branch: string | null; base_commit: string | null };
@@ -110,7 +113,7 @@ export function updateTask(id: string, fields: Partial<Task>) {
 
 /** After a companion restart, nothing is running any more: mark it, so the phone doesn't wait forever. */
 export function markInterrupted() {
-  db.prepare("update tasks set status = 'interrupted', updated_at = ? where status in ('running', 'waiting_approval')").run(now());
+  db.prepare("update tasks set status = case when pause is null then 'interrupted' else 'paused' end, updated_at = ? where status in ('running', 'waiting_approval')").run(now());
   const held = db.prepare("select distinct chat_id from approvals where status = 'pending' and chat_id is not null").all() as { chat_id: string }[];
   db.prepare("update approvals set status = 'expired', answered_at = ? where status = 'pending'").run(now());
   for (const { chat_id } of held) db.prepare("update chat_messages set status = 'error', error = 'DevOS restarted before you tapped, so nothing ran. Ask for it again.' where chat_id = ? and status = 'writing'").run(chat_id);

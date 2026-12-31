@@ -358,7 +358,7 @@ export function commentsMessage(raw: unknown): { message: string; comments: Line
     + `Deal with ${one ? 'it' : 'each of them'}. Each quotes its line: go by that if the numbers have moved.\n\n${items.join('\n\n')}` };
 }
 
-const COMMENTABLE = ['done', 'failed', 'interrupted', 'needs_you', 'waiting_you'];
+const COMMENTABLE = ['done', 'failed', 'interrupted', 'needs_you', 'waiting_you', 'paused'];
 
 /** The commit your comments are about, taken before the build works on them. */
 export function commentPoint(id: string): string {

@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'files.dart' show plainFiles;
 import 'activities_screen.dart';
 import 'batch_screen.dart' show inRunningBatch;
+import 'busy.dart';
 import 'folded.dart';
 import 'ideas_screen.dart' show inDone, projectLabel;
 import 'jobs_screen.dart' show JobsScreen, investigationQueue, jobOrder;
@@ -16,7 +17,7 @@ import 'live_screen.dart';
 import 'look.dart';
 import 'note_screen.dart' show showNote;
 import 'prompts_screen.dart' show ProjectPromptsScreen, ago;
-import 'screens.dart' show TaskScreen, statusLabel, taskStatusIcon;
+import 'screens.dart' show TaskScreen, followUpWaits, pauseContinues, pausedUnstarted, pausing, statusLabel, taskStatusIcon, waitsForRoom;
 import 'store.dart';
 import 'done.dart';
 
@@ -46,9 +47,11 @@ bool notMerged(Json t) => t['status'] == 'done' && t['worktree'] != null;
 (String, Color) sessionWord(BuildContext context, Json t) {
   final c = Theme.of(context).colorScheme, dark = c.brightness == Brightness.dark;
   final green = dark ? Colors.green.shade300 : Colors.green.shade800, amber = dark ? Colors.amber.shade300 : Colors.orange.shade900;
+  if (pausing(t)) return ('Pausing after this step', amber);
   return switch (t['status']) {
     'waiting_approval' || 'waiting_you' || 'needs_you' => ('Needs you', amber),
     'running' => ('Running', c.primary),
+    'paused' => ('Paused', c.onSurfaceVariant),
     'done' => (notMerged(t) ? 'Finished, not merged' : 'Finished', green),
     'merged' => ('Merged', green),
     'interrupted' => ('Stopped', amber),
@@ -57,8 +60,59 @@ bool notMerged(Json t) => t['status'] == 'done' && t['worktree'] != null;
   };
 }
 
+/// What holding a build's row does (asked 2026-12-31: "if I long press one of the sessions … pause and stop", ADR 0047).
+/// Null when it has nothing to pause or stop: then holding does nothing.
+VoidCallback? sessionActions(BuildContext context, Store store, Json t) {
+  final id = t['id'] as String, status = t['status'];
+  final paused = status == 'paused', unstarted = pausedUnstarted(t), inLine = waitsForRoom(t);
+  if (!paused && !inLine && !const ['running', 'waiting_approval', 'paused_offline'].contains(status)) return null;
+  return () async {
+    final messenger = ScaffoldMessenger.of(context);
+    Widget choice(BuildContext sheet, IconData icon, String title, String? sub, Future<void> Function() go) => ListTile(
+          leading: Icon(icon),
+          title: Text(title),
+          subtitle: sub == null ? null : Text(sub),
+          onTap: () => Navigator.pop(sheet, go),
+        );
+    final go = await showModalBottomSheet<Future<void> Function()>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheet) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: Text(plainFiles('${t['prompt']}'), maxLines: 2, overflow: TextOverflow.ellipsis, style: Theme.of(sheet).textTheme.titleSmall),
+            ),
+            if (paused)
+              choice(sheet, Icons.play_arrow, 'Continue', 'From where it left off', () => store.resume(id))
+            else if (pausing(t))
+              choice(sheet, Icons.play_arrow, 'Keep going', "Don't pause after all", () => store.resume(id))
+            else
+              choice(sheet, Icons.pause, 'Pause', status == 'running' || status == 'waiting_approval'
+                  ? 'Stops after the current step. Continue it later, or it goes on when your session resets.'
+                  : 'Continue it later, or it goes on when your session resets.', () => store.pause(id)),
+            // One that hasn't started is taken out of the line, as on its page.
+            if (inLine || unstarted)
+              choice(sheet, Icons.close, followUpWaits(t) ? "Don't send" : 'Remove', null, () => inLine ? store.finish(id, 'discard') : store.stop(id))
+            else
+              choice(sheet, Icons.stop, 'Stop', 'Its changes are kept', () => store.stop(id)),
+          ]),
+        ),
+      ),
+    );
+    if (go == null) return;
+    try {
+      await go();
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(busyError(e))));
+    }
+  };
+}
+
 class SessionRow extends StatelessWidget {
-  const SessionRow({super.key, required this.leading, required this.title, required this.word, required this.color, required this.about, required this.onTap, this.trailing});
+  const SessionRow({super.key, required this.leading, required this.title, required this.word, required this.color, required this.about, required this.onTap, this.trailing, this.onHold});
   final Widget leading;
   final String title, word;
   final Color color;
@@ -66,11 +120,13 @@ class SessionRow extends StatelessWidget {
   final List<String> about;
   final VoidCallback onTap;
   final Widget? trailing;
+  /// Long press, or right click on the Mac.
+  final VoidCallback? onHold;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Card(
+    final card = Card(
       margin: spaced(context, const EdgeInsets.only(bottom: 8)),
       child: ListTile(
         contentPadding: const EdgeInsets.fromLTRB(16, 2, 12, 2),
@@ -88,8 +144,10 @@ class SessionRow extends StatelessWidget {
         ),
         trailing: trailing ?? const Icon(Icons.chevron_right),
         onTap: onTap,
+        onLongPress: onHold,
       ),
     );
+    return onHold == null ? card : GestureDetector(onSecondaryTap: onHold, child: card);
   }
 }
 
@@ -115,16 +173,21 @@ class SessionsSection extends StatelessWidget {
     Widget task(Json t) {
       final (word, color) = sessionWord(context, t);
       final going = jobOrder.contains(t['status']);
+      // A Stop on its way to the Mac says so here too.
+      final stopping = store.stopState.containsKey(t['id']);
       return SessionRow(
         key: ValueKey('session-${t['id']}'),
         leading: taskStatusIcon(t['status'] as String),
         title: plainFiles('${t['prompt']}'),
-        word: word,
+        word: stopping ? 'Stopping…' : word,
         color: color,
-        about: [if (!going) ago((t['updated_at'] ?? t['created_at']) as String?), projectLabel(t['project']), usedLabel(t), if (t['status'] == 'interrupted') 'open to continue'],
+        about: [if (!going) ago((t['updated_at'] ?? t['created_at']) as String?), projectLabel(t['project']), pauseContinues(t) ?? '', usedLabel(t), if (t['status'] == 'interrupted') 'open to continue'],
         onTap: () => go(TaskScreen(store: store, taskId: t['id'] as String)),
-        // Finished with: one tap takes it out of the lists (done.dart).
-        trailing: !going && canFinish(t) ? DoneButton(store: store, task: t['id'] as String) : null,
+        onHold: sessionActions(context, store, t),
+        // Finished with: one tap takes it out of the lists (done.dart). Paused: one tap continues it.
+        trailing: t['status'] == 'paused'
+            ? BusyIconButton(tooltip: 'Continue', icon: const Icon(Icons.play_arrow), onPressed: () => store.resume(t['id'] as String))
+            : !going && canFinish(t) ? DoneButton(store: store, task: t['id'] as String) : null,
       );
     }
 

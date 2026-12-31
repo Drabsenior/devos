@@ -15,7 +15,7 @@ export type NextStep = { stage: 'review' | 'merged' | 'stopped'; at: string; did
 /** Is its build working on a clash it was sent to fix ("Have Claude fix it", fixClash in next_step.dart)? Its cards stay,
  *  saying so, until the run ends (asked 2026-12-30). A 'continue' after a pause is the same job. */
 export function fixingClash(t: { id: string; status: string }): boolean {
-  if (!['running', 'waiting_approval', 'queued', 'paused_offline'].includes(t.status)) return false;
+  if (!['running', 'waiting_approval', 'queued', 'paused_offline', 'paused'].includes(t.status)) return false;
   const e = db.prepare("select json_extract(data, '$.message') m from events where task_id = ? and kind = 'resumed' and json_extract(data, '$.message') != 'continue' order by id desc limit 1").get(t.id) as { m: string } | undefined;
   return !!e?.m.startsWith('Your branch no longer merges cleanly into ');
 }

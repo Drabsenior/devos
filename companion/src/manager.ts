@@ -144,7 +144,7 @@ type Input = Record<string, any>;
 /** What a card shows, and `seen`: the code a merge card was made from, so a tap never merges something else. */
 type Ready = { card: Record<string, unknown>; what: string; action: 'Build' | 'Merge'; seen: string };
 
-const WORKING = ['running', 'waiting_approval', 'queued', 'paused_offline'];
+const WORKING = ['running', 'waiting_approval', 'queued', 'paused_offline', 'paused'];
 const recordOf = (id: string): Rec => {
   const all = records(), key = id.trim(), bare = key.replace(/^(note|reminder|activity|build|thread):/, '');
   const r = all.find(x => x.id === key) ?? all.find(x => x.id.endsWith(`:${bare}`)) ?? all.find(x => x.task === bare);

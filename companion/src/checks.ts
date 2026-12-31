@@ -49,7 +49,7 @@ export function saveCheck(key: string, f: Partial<Check>) {
 
 // ---- Where an open item stands, for the lists ----
 
-const WORKING = ['queued', 'running', 'waiting_approval', 'waiting_you', 'paused_offline', 'needs_you'];
+const WORKING = ['queued', 'running', 'waiting_approval', 'waiting_you', 'paused_offline', 'paused', 'needs_you'];
 const isOpen = (kind: Kind, r: any) => kind === 'thread' ? ['open', 'later'].includes(r.status) : kind === 'note' ? ['idea', 'building', 'built'].includes(r.status) : r.status !== 'done';
 /** Its build finished on its own branch and isn't merged. Read from the build itself, so it's never out of date. */
 export const toReview = (t: Task | undefined) => !!t?.worktree && t.status === 'done' && !changedNothing(t);

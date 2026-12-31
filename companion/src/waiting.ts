@@ -7,11 +7,13 @@ import { db, now, getTask, batchGoing, type Task } from './db.ts';
 import { emit, subscribe } from './events.ts';
 import { notify } from './push.ts';
 import { repoDir } from './folders.ts';
+import { installApp } from './phoneapps.ts';
+import { isFlutter } from './phonerun.ts';
 import { merge } from './review.ts';
 import { fixingClash } from './nextstep.ts';
 import { tellWaiting, type StillWaiting } from './manager.ts';
 import { outOfQuiet } from './ideas.ts';
-import { APPS, appView, devosProject, install, installing, isDevos, look, lookAtMacApp, merged, onInstalled, serviceChanged, settled, startApps, type AppView } from './apps.ts';
+import { APPS, appView, devosProject, install, installing, isDevos, look, lookAtMacApp, merged, onArrived, onInstalled, serviceChanged, settled, startApps, type AppView } from './apps.ts';
 
 // since: when it began to wait; told: how many reminders; next_at: the next one; later_until: put off by the developer.
 db.exec(`create table if not exists waiting (key text primary key, since text not null, told integer not null default 0, next_at text not null, later_until text)`);
@@ -45,9 +47,12 @@ async function mergeState(t: Task): Promise<MergeState | null> {
   return state;
 }
 
-export type Step = { key: string; task_id: string; project: string; title: string; at: string; devos: boolean; later: boolean; fixing?: boolean } & MergeState;
+export type Step = { key: string; task_id: string; project: string; title: string; at: string; devos: boolean; later: boolean; phone_app?: boolean; fixing?: boolean } & MergeState;
 let steps: Omit<Step, 'later'>[] = [];
 const title = (prompt: string) => { const l = (prompt.split('\n').map(x => x.replace(/^[\s\-*•#]+/, '').trim()).find(Boolean) ?? 'A build').replace(/\s+/g, ' '); return l.length > 110 ? `${l.slice(0, 109).trimEnd()}…` : l; };
+
+/** One of their own Flutter apps, that the Mac can put on their phone. */
+const phoneApp = (project: string) => { const r = repoDir(project); return !!r && !isDevos(project) && isFlutter(r); };
 
 async function lookAtBuilds() {
   const out: typeof steps = [];
@@ -57,7 +62,7 @@ async function lookAtBuilds() {
     if (batchGoing(t.id)) continue;   // its batch reports once, when it ends; until then nothing in it is merged
     const s = await mergeState(t).catch(() => null);
     if (!s || (s.merge === 'nothing' && !fixing)) continue;
-    out.push({ key: `task:${t.id}`, task_id: t.id, project: t.project, title: title(t.prompt), at: t.updated_at, devos: isDevos(t.project), ...s, ...(fixing ? { fixing } : {}) });
+    out.push({ key: `task:${t.id}`, task_id: t.id, project: t.project, title: title(t.prompt), at: t.updated_at, devos: isDevos(t.project), ...(phoneApp(t.project) ? { phone_app: true } : {}), ...s, ...(fixing ? { fixing } : {}) });
   }
   steps = out.filter(s => { const t = getTask(s.task_id)!; return s.fixing ? fixingClash(t) : t.status === 'done'; });   // merged, continued or finished while git was being asked
   for (const id of [...known.keys()]) if (!out.some(s => s.task_id === id)) known.delete(id);
@@ -91,7 +96,7 @@ function installLine(apps: AppView[]): string {
   const old = of('old'), failed = of('failed');
   return [old.length ? `DevOS has changes your ${appNames(old)} ${old.length === 1 ? "doesn't" : "don't"} have yet. Install them?` : '',
     failed.length ? `the new ${appNames(failed)} couldn't be built` : '',
-    of('restart').length ? 'the new Mac app is ready: restart DevOS on the Mac' : '', of('ready').length ? 'the new phone app is ready: open DevOS on your phone to install it' : '',
+    of('restart').length ? 'the new Mac app is ready: restart DevOS on the Mac' : '', of('ready').length ? `the new phone app is ready: open DevOS on your phone to install it${of('ready')[0].put ? ` (${of('ready')[0].put})` : ''}` : '',
   ].filter(Boolean).join('; ').replace(/^./, c => c.toUpperCase());
 }
 
@@ -135,16 +140,25 @@ export async function remind(nowMs = Date.now()): Promise<string | null> {
 
 // ---- What the developer taps ----
 
-/** Keep a finished build: merge it, and for DevOS's own project build and install the apps it changed. */
-export async function keep(taskId: string, andInstall: boolean) {
+/** Keep a finished build: merge it, and for DevOS's own project build and install the apps it changed. Another Flutter app
+ *  is built and put on the phone only when asked for (`andInstall` true): older apps' Keep doesn't say so. */
+export async function keep(taskId: string, andInstall?: boolean) {
   const t = getTask(taskId); if (!t) throw new Error('unknown task');
   if (batchGoing(taskId)) throw new Error('its batch is still running: keep it when the batch has ended');
   await merge(taskId);
   steps = steps.filter(s => s.task_id !== taskId);
-  let apps: string[] = [];
-  if (isDevos(t.project)) { merged(); ready = true; if (andInstall) apps = install(); }
+  let apps: string[] = [], not: string | null = null;
+  if (isDevos(t.project)) { merged(); ready = true; if (andInstall !== false) apps = install(); }
+  else if (andInstall && phoneApp(t.project)) not = await installMerged(t).then(() => null, e => (e as Error).message);
   void refresh();
-  return { installing: apps, ...waitingView() };
+  return { installing: apps, not_installed: not, ...waitingView() };
+}
+
+/** Build what is in the project's folder now, if that is what was merged into. */
+async function installMerged(t: Task) {
+  const repo = repoDir(t.project)!, on = (await git(repo, ['rev-parse', '--abbrev-ref', 'HEAD'])).out.trim();
+  if (t.base_branch && on !== t.base_branch) throw new Error(`merged into ${t.base_branch}, but its folder is on ${on}: nothing was installed`);
+  installApp({ project: t.project });
 }
 
 /** Not now: back tomorrow morning. */
@@ -173,12 +187,17 @@ export function refresh(): Promise<void> {
   })().catch(e => console.error(`[waiting] ${(e as Error).message}`)).finally(() => { running = null; });
 }
 
+const ARRIVED = 'Your phone has the new DevOS now.';
+const tellArrived = () => void notify('DevOS', ARRIVED, { screen: 'waiting' }, 'waiting', 'quiet').catch(() => {});
+
 export function startWaiting() {
-  startApps();
+  startApps(); onArrived(tellArrived);
   // Built: the phone's part is a tap on the phone, the Mac's a restart. Said at once, whatever the hour: they asked for it.
   onInstalled(apps => {
     const text = installLine(apps.filter(a => a.state !== 'current' && a.state !== 'old'));
-    if (text) void notify('DevOS', text, { screen: 'waiting' }, 'waiting', 'loud').catch(() => {});
+    const there = apps.some(a => a.app === 'phone' && a.state === 'current');
+    if (text) void notify('DevOS', there ? `${ARRIVED} ${text}` : text, { screen: 'waiting' }, 'waiting', 'loud').catch(() => {});
+    else if (there) tellArrived();
     db.prepare('update waiting set told = 1, next_at = ?, later_until = null where key = ?').run(at(Date.now() + again(1)), INSTALL);
   });
   let soon: NodeJS.Timeout | undefined;

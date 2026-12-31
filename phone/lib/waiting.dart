@@ -28,6 +28,9 @@ String _names(Iterable<Json> apps) => apps.map((a) => a['app'] == 'mac' ? 'Mac a
   Iterable<Json> of(String state) => apps.where((a) => a['state'] == state);
   if (of('building').isNotEmpty) {
     final now = install?['building'] as Json?;
+    if (now?['putting'] == true) {
+      return (text: onMac ? 'Putting the new DevOS on your phone…' : 'Installing the new DevOS on this phone. It closes and opens again by itself.', button: null, working: true);
+    }
     return (text: now == null ? 'Building the new ${_names(of('building'))}…' : 'Building the new ${now['app'] == 'mac' ? 'Mac' : 'phone'} app…', button: null, working: true);
   }
   // First what this device can do itself.
@@ -259,7 +262,7 @@ class InstallCard extends StatelessWidget {
               child: Row(children: [
                 Icon(a['app'] == 'mac' ? Icons.laptop_mac : Icons.phone_android, size: 18),
                 const SizedBox(width: 10),
-                Expanded(child: Text('${a['app'] == 'mac' ? 'Mac app' : 'Phone app'}: ${_state(a)}')),
+                Expanded(child: Text('${a['app'] == 'mac' ? 'Mac app' : 'Phone app'}: ${a['app'] == 'phone' && now?['putting'] == true ? 'Built, being installed' : _state(a)}')),
                 if (a['unknown'] == true) BusyButton.text(onPressed: () => store.haveApp(a['app'] as String), label: const Text("It's up to date")),
               ]),
             ),
@@ -269,14 +272,23 @@ class InstallCard extends StatelessWidget {
             if (now != null) ...[
               const SizedBox(height: 6),
               Text('${now['line']}', maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodySmall),
-              Text('Started ${ago(now['since'] as String?)}. You can go on using DevOS.', style: theme.textTheme.bodySmall),
+              if (now['putting'] != true) Text('Started ${ago(now['since'] as String?)}. You can go on using DevOS.', style: theme.textTheme.bodySmall),
             ],
           ],
+          // Why the Mac didn't install it itself.
+          for (final a in _apps(install))
+            if (a['put'] != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text("Your Mac didn't install it: ${a['put']}.", style: theme.textTheme.bodySmall),
+              ),
           if (!onMac && step.button != null && store.updateFetched == null && _apps(install).any((a) => a['state'] == 'ready'))
             Padding(padding: const EdgeInsets.only(top: 6), child: Text('Android asks you to confirm. The first time, also to allow DevOS to install apps. If Play Protect suggests a scan: More details, Install without scanning.', style: theme.textTheme.bodySmall)),
           const SizedBox(height: 8),
           Wrap(spacing: 8, children: [
             ?step.button,
+            if (!step.working && _apps(install).any((a) => a['put'] != null))
+              BusyButton.text(onPressed: store.putAgain, label: Text(onMac ? 'Try the phone again' : 'Let the Mac try again')),
             if (!step.working && install['later'] != true) BusyButton.text(onPressed: () => store.waitLater('install'), label: const Text('Tomorrow')),
           ]),
         ]),
@@ -308,7 +320,7 @@ class BuildStepCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final id = step['task_id'] as String, clash = step['merge'] == 'conflict', devos = step['devos'] == true;
+    final id = step['task_id'] as String, clash = step['merge'] == 'conflict', devos = step['devos'] == true, phoneApp = step['phone_app'] == true;
     void go(Widget w) => Navigator.push(context, MaterialPageRoute(builder: (_) => w));
     final files = List<String>.from((step['conflicts'] as List?) ?? const []);
     // Until the run has ended: nothing here to merge, send again or put off.
@@ -341,7 +353,19 @@ class BuildStepCard extends StatelessWidget {
                   label: const Text('Have Claude fix it'),
                   busyLabel: const Text('Sending to Claude…'),
                 )
-              else
+              else if (phoneApp) ...[
+                BusyButton(
+                  onPressed: () async {
+                    final m = ScaffoldMessenger.of(context);
+                    final not = await store.keepAndInstall(id);
+                    m.showSnackBar(SnackBar(content: Text(not ?? 'Merged. Your Mac builds the app and puts it on your phone.')));
+                  },
+                  icon: Icons.system_update_alt,
+                  label: const Text('Keep and install'),
+                  errorPrefix: "Couldn't keep it",
+                ),
+                BusyButton.text(onPressed: () => store.keepBuild(id), label: const Text('Keep'), errorPrefix: "Couldn't keep it"),
+              ] else
                 BusyButton(
                   onPressed: () => store.keepBuild(id),
                   icon: devos ? Icons.system_update_alt : Icons.check,

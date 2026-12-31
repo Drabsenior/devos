@@ -149,6 +149,59 @@ class _RunOnPhoneScreenState extends State<RunOnPhoneScreen> {
     }
   }
 
+  /// Build it and put it on this phone to stay, over the one that's there.
+  Future<void> _install({String? project, String? taskId, String? folder, String? id}) async {
+    await store.installApp(project: project, taskId: taskId, folder: folder, id: id);
+    await _refresh();
+  }
+
+  Widget _installCard(ThemeData theme, Json i) {
+    final state = i['state'], failed = state == 'failed', ready = state == 'ready';
+    final got = store.appFetched?.id == i['id'] ? store.appFetched!.done : null;
+    final busy = const ['building', 'installing'].contains(state) || got != null;
+    final said = i['message'] as String?;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Icon(state == 'done' ? Icons.check_circle_outline : Icons.install_mobile, size: 20, color: failed ? theme.colorScheme.error : theme.colorScheme.primary),
+            const SizedBox(width: 8),
+            Expanded(child: Text('${i['project'] ?? 'App'}${i['task_id'] != null ? " · the task's copy" : ''}', style: theme.textTheme.titleSmall)),
+            if (busy) const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+          ]),
+          const SizedBox(height: 4),
+          Text(
+            got != null
+                ? 'Getting it: ${(got * 100).round()}%'
+                : switch (state) {
+                    'queued' => 'Installs after the one before it',
+                    'building' => 'Building on your Mac…',
+                    'installing' => said ?? 'Installing on this phone…',
+                    'done' => 'Installed on this phone. Its data is as it was.',
+                    'ready' => "Built, but your Mac couldn't install it: $said.",
+                    _ => said ?? "It couldn't be installed",
+                  },
+            style: theme.textTheme.bodyMedium?.copyWith(color: failed ? theme.colorScheme.error : null),
+          ),
+          if (state == 'building' && said != null) Text(said, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodySmall),
+          if (ready && got == null)
+            Wrap(spacing: 4, children: [
+              BusyButton.tonal(onPressed: () => store.fetchApp(i['id'] as String), icon: Icons.download, label: const Text('Get it on this phone')),
+              BusyButton.text(
+                onPressed: () async {
+                  await store.tellWhere().catchError((_) {});
+                  await _install(id: i['id'] as String);
+                },
+                label: const Text('Let the Mac try again'),
+              ),
+            ]),
+          if (!busy && !ready) const SizedBox(height: 4),
+        ]),
+      ),
+    );
+  }
+
   Future<void> _ask() async {
     final c = store.draftText('run');
     final ok = await showDialog<bool>(
@@ -329,8 +382,10 @@ class _RunOnPhoneScreenState extends State<RunOnPhoneScreen> {
               ),
             ),
           if (run != null) _runCard(theme, run),
+          for (final i in List<Json>.from((_data?['installs'] as List?) ?? const [])) _installCard(theme, i),
           const SizedBox(height: 12),
           Text('Flutter apps', style: theme.textTheme.titleSmall),
+          Text('Run is for trying changes, with hot reload. Install builds the app to keep, over the one on this phone.', style: theme.textTheme.bodySmall),
           if (_projects == null) const Padding(padding: EdgeInsets.all(12), child: LinearProgressIndicator()),
           if (_projects != null && projects.isEmpty)
             Padding(padding: const EdgeInsets.only(top: 8), child: Text('No linked project is a Flutter app with an Android part.', style: theme.textTheme.bodyMedium)),
@@ -339,11 +394,16 @@ class _RunOnPhoneScreenState extends State<RunOnPhoneScreen> {
               contentPadding: EdgeInsets.zero,
               title: Text(p['project'] as String),
               subtitle: Text('${p['folder']}${p['package'] != null ? ' · ${p['package']}' : ''}', maxLines: 2, overflow: TextOverflow.ellipsis),
-              trailing: BusyButton.text(
-                onPressed: () => p['linked'] == true ? _start(project: p['project'] as String) : _start(folder: p['path'] as String),
-                icon: Icons.play_arrow,
-                label: const Text('Run'),
-              ),
+              trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                BusyButton.text(
+                  onPressed: () => p['linked'] == true ? _install(project: p['project'] as String) : _install(folder: p['path'] as String),
+                  label: const Text('Install'),
+                ),
+                BusyButton.text(
+                  onPressed: () => p['linked'] == true ? _start(project: p['project'] as String) : _start(folder: p['path'] as String),
+                  label: const Text('Run'),
+                ),
+              ]),
             ),
         ]),
       ),

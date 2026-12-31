@@ -1,7 +1,9 @@
 // How notifications sound (asked 2026-12-26: DevOS's chime, then a voice, for everything): each kind goes to its own
-// channel, a phone whose app is older keeps the channels it has, and the app has every channel and clip named here.
+// channel, a phone whose app is older keeps the channels it has, and the app has every channel and clip named here. And a
+// "needs you" alert you missed rings twice more (asked 2026-12-31).
 // Google is a stand-in: nothing is sent. No Claude calls.
 // Usage: npx tsx scripts/push-sound-test.ts <scratch dir>
+import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -26,7 +28,10 @@ const before = new DatabaseSync(`${scratch}/data/devos.sqlite`);
 before.exec('create table push_tokens (token text primary key, created_at text not null, last_ok text, last_error text)');
 before.prepare('insert into push_tokens (token, created_at) values (?, ?)').run(OLD, new Date().toISOString()); before.close();
 
-const { notify, addToken, channelFor, listNotices } = await import('../src/push.ts');
+const { notify, addToken, channelFor, listNotices, removeNotice, ringAgain, alertsSeen } = await import('../src/push.ts');
+const { db } = await import('../src/db.ts');
+const { addNeed } = await import('../src/needs.ts');
+alertsSeen();
 addToken(NEW, 1);
 const channels = async (sound: any) => { sent.length = 0; await notify('DevOS', 'demo: test', { task_id: '00000000' }, 't', sound);
   const of = (t: string) => sent.find(m => m.token === t); return { old: of(OLD).android.notification.channel_id, now: of(NEW).android.notification.channel_id }; };
@@ -40,6 +45,62 @@ check('the push says which notification it is, and its sound', last.data.notice_
 check('those stay out of the stored notification', !('notice_id' in n.data));
 addToken(OLD, 1);
 check('once its app is updated, a phone gets the new ones', (await channels('done')).old === 'devos_task_1');
+addToken(NEW, 2); addToken(OLD, 0);
+const long = await channels('loud');
+check('only "needs you" moved to the long ring, on the app that has it', long.now === 'devos_needs_you_2' && long.old === 'reminders' && (await channels('done')).now === 'devos_task_1' && (await channels('quiet')).now === 'devos_updates_1');
+addToken(OLD, 1);
+check('the app before it keeps its "needs you" channel', (await channels('loud')).old === 'devos_needs_you_1');
+
+// ---- Missed: it rings twice more ----
+const MIN = 60_000;
+const later = async (minutes: number) => { sent.length = 0; const n = await ringAgain(Date.now() + minutes * MIN); return { n, sent: [...sent] }; };
+const task = (id: string, status: string) => db.prepare("insert or replace into tasks (id, project, prompt, status, created_at, updated_at) values (?, 'demo', 'p', ?, ?, ?)").run(id, status, new Date().toISOString(), new Date().toISOString());
+alertsSeen();
+
+await notify('Reminder', 'demo: call them', { screen: 'reminders' }, 'reminders', true);
+const first = listNotices(1)[0];
+check('not before 3 minutes', (await later(2)).n === 0);
+const r1 = await later(3.1);
+check('rings again after 3 minutes, on the new app only, same words and place', r1.n === 1 && r1.sent.length === 1 && r1.sent[0].token === NEW
+  && r1.sent[0].android.notification.channel_id === 'devos_needs_you_2' && r1.sent[0].android.notification.tag === 'reminders'
+  && r1.sent[0].notification.body === 'demo: call them' && r1.sent[0].data.notice_id === String(first.id));
+check('and no second time at once', (await later(3.2)).n === 0);
+check('a second time, 7 minutes on', (await later(10.2)).n === 1);
+check('then no more', (await later(600)).n === 0);
+check("ringing again adds nothing to the bell", listNotices(1)[0].id === first.id);
+
+await notify('Reminder', 'demo: seen', { screen: 'reminders' }, 'reminders', true);
+alertsSeen();
+check('opening DevOS on the phone stops it', (await later(60)).n === 0);
+await notify('Reminder', 'demo: swiped', { screen: 'reminders' }, 'reminders', true);
+removeNotice(listNotices(1)[0].id);
+check('taking it off the bell stops it', (await later(60)).n === 0);
+
+for (const sound of ['done', 'quiet', 'silent'] as const) await notify('DevOS', 'demo: other', { task_id: 'aaaaaaaa' }, 'aaaaaaaa', sound);
+for (const screen of ['due', 'work', 'waiting']) await notify('DevOS', 'demo: a list', { screen }, screen, true);
+check('only "needs you" rings again, and not the lists DevOS repeats anyway', (await later(60)).n === 0);
+
+task('bbbbbbbb', 'running');
+const need = addNeed('bbbbbbbb', { kind: 'do', title: 'Plug the phone in' });
+await new Promise(r => setTimeout(r, 50));
+check('a request still open rings again', (await later(3.1)).n === 1);
+db.prepare("update task_needs set status = 'done' where id = ?").run(need.id);
+check('once answered, it stops', (await later(60)).n === 0);
+
+task('cccccccc', 'waiting_approval');
+db.prepare("insert into approvals (id, task_id, tool, input, title, status, created_at) values ('a1', 'cccccccc', 'Bash', '{}', 't', 'pending', ?)").run(new Date().toISOString());
+await notify('DevOS', 'demo: waiting for approval', { task_id: 'cccccccc' }, 'cccccccc', 'loud');
+await notify('DevOS', 'demo: the same build again', { task_id: 'cccccccc' }, 'cccccccc', 'loud');
+const two = await later(3.1);
+check('one build rings once, with its newest words', two.n === 1 && two.sent[0].notification.body === 'demo: the same build again');
+db.prepare("update approvals set status = 'allowed' where id = 'a1'").run(); task('cccccccc', 'running');
+check('allowed meanwhile: no second ring', (await later(60)).n === 0);
+
+task('dddddddd', 'needs_you');
+await notify('DevOS', "demo: couldn't go on", { task_id: 'dddddddd' }, 'dddddddd', 'loud');
+db.prepare("insert into approvals (id, task_id, chat_id, tool, input, title, status, created_at) values ('a2', '', 'chat1', 'Bash', '{}', 't', 'pending', ?)").run(new Date().toISOString());
+await notify('DevOS', 'demo: a chat asks', { chat_id: 'chat1' }, 'chat-chat1', 'loud');
+check("a build that can't go on and a chat's question ring again too", (await later(3.1)).n === 2);
 
 const main = new URL('../../phone/android/app/src/main/', import.meta.url).pathname;
 const kt = readFileSync(`${main}kotlin/dev/devos/devos_phone/Sounds.kt`, 'utf8');
@@ -49,6 +110,8 @@ const kinds = (['loud', 'done', 'quiet', 'silent'] as const).map(s => [s, channe
 check('the app makes exactly these channels', kinds.every(([s, id]) => new RegExp(`"${s}" to Kind\\("${id}"`).test(kt)));
 const clips = [...kt.matchAll(/"(devos_[a-z_]+)", NotificationManager/g)].map(m => m[1]);
 check('every channel but the silent one has its clip in the app', clips.length === 3 && clips.every(c => existsSync(`${main}res/raw/${c}.ogg`)), clips.join(', '));
+const seconds = (c: string) => Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', `${main}res/raw/${c}.ogg`]).toString());
+check('"needs you" rings for over 5 seconds', seconds('devos_needs_you') > 5, `${seconds('devos_needs_you').toFixed(1)} s`);
 check("a push for a channel the app doesn't have falls back to DevOS's sound", readFileSync(`${main}AndroidManifest.xml`, 'utf8').includes(`android:value="${channelFor('quiet', version)}"`));
 
 console.log(checks.join('\n'));

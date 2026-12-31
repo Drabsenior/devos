@@ -148,9 +148,9 @@ class _PhoneNotesScreenState extends State<PhoneNotesScreen> {
   }
 
   Future<void> _sendNow([Kept? k]) async {
-    if (!store.live && !await store.reconnect()) throw Exception("Your Mac isn't answering. This stays on your phone and goes by itself when it does.");
+    if (!store.live && !await store.reconnect()) throw Exception("$theOtherUp isn't answering. This stays on $thisDevice and goes by itself when it does.");
     await store.sendKept(all: true, only: k);
-    if (k != null && store.waiting().contains(k)) throw Exception("Still on your phone: ${k.error ?? "your Mac didn't answer"}");
+    if (k != null && store.waiting().contains(k)) throw Exception("Still on $thisDevice: ${k.error ?? "$theOther didn't answer"}");
   }
 
   Future<bool> _sure(String title, String text) async =>
@@ -203,7 +203,7 @@ class _PhoneNotesScreenState extends State<PhoneNotesScreen> {
                   ? null
                   : () async {
                       final w = await store.startInCopy(k).went;
-                      if (w.reply == null) throw Exception("Still on your phone: ${w.refused ?? "your Mac didn't answer"}");
+                      if (w.reply == null) throw Exception("Still on $thisDevice: ${w.refused ?? "$theOther didn't answer"}");
                       _say('Started in its own copy');
                     },
               icon: Icons.call_split,

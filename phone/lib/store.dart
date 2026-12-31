@@ -1185,7 +1185,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       k.error = refused = e.message;
     } catch (e) {
       final s = '$e'.replaceFirst('Exception: ', '');
-      k.error = e is TimeoutException || e is SocketException || e is http.ClientException ? "Your Mac didn't answer" : s;
+      k.error = e is TimeoutException || e is SocketException || e is http.ClientException ? "$theOtherUp didn't answer" : s;
     } finally {
       client.close();
       k.sending = false;

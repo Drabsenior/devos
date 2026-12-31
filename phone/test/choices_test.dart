@@ -247,7 +247,7 @@ void main() {
       await _open(tester, ListenableBuilder(listenable: s, builder: (_, _) => _timeline(s)));
       expect(find.widgetWithText(BusyButton, 'Stop'), findsOneWidget);
       await _tap(tester, 'Stop');
-      expect(find.textContaining('Stop is waiting for your Mac'), findsOneWidget);   // kept until the Mac has it
+      expect(find.textContaining('Stop is waiting for $theOther'), findsOneWidget);   // kept until the Mac has it
       expect(s.stopState, {'c1/m2': 'pending'});
       reachable = true;
       await s.stop('c1/m2');   // what a reconnect does

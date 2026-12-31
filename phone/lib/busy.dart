@@ -5,6 +5,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'store.dart' show onMac, theOther, theOtherUp;
+
 enum BusyKind { filled, tonal, outlined, text }
 
 /// A button whose action is async: busy while it runs, a message if it fails.
@@ -124,7 +126,7 @@ class _Spinner extends StatelessWidget {
 /// What went wrong, in words: the Mac's own message, or that it didn't answer in time.
 String busyError(Object e, [String? prefix]) {
   var s = '$e'.replaceFirst('Exception: ', '');
-  if (s.startsWith('TimeoutException')) s = "The Mac didn't answer in time. It may still be doing it: check again in a moment.";
-  if (s.contains('SocketException') || s.contains('Connection refused') || s.contains('ClientException')) s = "Couldn't reach your Mac.";
+  if (s.startsWith('TimeoutException')) s = "${onMac ? theOtherUp : 'The Mac'} didn't answer in time. It may still be doing it: check again in a moment.";
+  if (s.contains('SocketException') || s.contains('Connection refused') || s.contains('ClientException')) s = "Couldn't reach $theOther.";
   return prefix == null ? s : '$prefix: $s';
 }

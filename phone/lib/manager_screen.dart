@@ -300,7 +300,7 @@ class _ManagerScreenState extends State<ManagerScreen> with TickerProviderStateM
           Text(
             read
                 ? p == general ? 'What belongs to no project' : 'The manager of $p'
-                : !store.live ? 'Waiting for your Mac…' : _error != null ? "Couldn't load this" : 'Syncing with your Mac…',
+                : !store.live ? 'Waiting for $theOther…' : _error != null ? "Couldn't load this" : 'Syncing with $theOther…',
             textAlign: TextAlign.center,
             style: theme.textTheme.titleMedium,
           ),
@@ -326,7 +326,7 @@ class _ManagerScreenState extends State<ManagerScreen> with TickerProviderStateM
             child: Padding(
               padding: const EdgeInsets.all(24),
               child: Column(mainAxisSize: MainAxisSize.min, children: [
-                Text(store.synced ? 'No projects yet' : store.live ? 'Syncing with your Mac…' : 'Waiting for your Mac…', style: Theme.of(context).textTheme.titleMedium),
+                Text(store.synced ? 'No projects yet' : store.live ? 'Syncing with $theOther…' : 'Waiting for $theOther…', style: Theme.of(context).textTheme.titleMedium),
                 if (store.synced)
                   TextButton(
                     onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ProjectsListScreen(store: store))),
@@ -348,7 +348,7 @@ class _ManagerScreenState extends State<ManagerScreen> with TickerProviderStateM
         child: ListView(padding: const EdgeInsets.all(32), children: [
           Text(
             s == null
-                ? _error ?? (store.live ? 'Syncing with your Mac…' : 'Waiting for your Mac…')
+                ? _error ?? (store.live ? 'Syncing with $theOther…' : 'Waiting for $theOther…')
                 : switch (key) {
                     'not_started' => 'Nothing is waiting to be started.',
                     'in_progress' => 'Nothing is in progress.',

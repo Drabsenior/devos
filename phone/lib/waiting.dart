@@ -196,7 +196,7 @@ class _WaitingScreenState extends State<WaitingScreen> {
                             ),
                         ])
                       : ListView(key: const PageStorageKey('waiting-builds'), padding: const EdgeInsets.fromLTRB(16, 4, 16, 32), children: [
-                          if (store.waits == null) nothing(store.live ? 'Your Mac runs an older DevOS that has no such list yet.' : 'Waiting for your Mac…'),
+                          if (store.waits == null) nothing(store.live ? 'Your Mac runs an older DevOS that has no such list yet.' : 'Waiting for $theOther…'),
                           if (onMac && macAttention.denied)
                             const Card(
                               child: ListTile(

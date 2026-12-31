@@ -208,6 +208,50 @@ class BuildBar extends StatelessWidget {
   }
 }
 
+/// The bar on top as a thin line, while you choose an answer: a tap brings the whole bar back.
+class BuildStrip extends StatelessWidget {
+  const BuildStrip({super.key, required this.store, required this.taskId, required this.onTap});
+  final Store store;
+  final String taskId;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context), t = store.tasks[taskId];
+    final name = t?['project'] == null ? 'Task' : taskProjects(t!);
+    final canPop = ModalRoute.of(context)?.impliesAppBarDismissal ?? false;
+    return Material(
+      color: theme.colorScheme.surface,
+      child: SafeArea(
+        bottom: false,
+        child: Semantics(
+          button: true,
+          expanded: false,
+          child: InkWell(
+            onTap: onTap,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 36),
+              child: Row(children: [
+                if (canPop)
+                  BackButton(style: IconButton.styleFrom(padding: EdgeInsets.zero, minimumSize: const Size(44, 36), tapTargetSize: MaterialTapTargetSize.shrinkWrap))
+                else
+                  const SizedBox(width: 16),
+                Expanded(
+                  child: Text([name, if (t != null) statusLabel(t)].join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.labelLarge),
+                ),
+                if (!store.live) Icon(Icons.cloud_off, size: 18, color: store.lostSince != null ? Colors.red : Colors.amber),
+                const SizedBox(width: 8),
+                Icon(Icons.expand_more, size: 20, color: theme.colorScheme.outline),
+                const SizedBox(width: 12),
+              ]),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Under the bar, when asked for: all of the request, where it works and what it runs on.
 class BuildDetails extends StatelessWidget {
   const BuildDetails({super.key, required this.store, required this.task});
@@ -273,7 +317,7 @@ class AsksBar extends StatelessWidget {
           child: InkWell(
             onTap: onTap,
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              padding: EdgeInsets.symmetric(horizontal: 12, vertical: open ? 6 : 10),
               child: Row(children: [
                 Icon(waits ? Icons.help_outline : Icons.check, size: 18, color: on),
                 const SizedBox(width: 8),

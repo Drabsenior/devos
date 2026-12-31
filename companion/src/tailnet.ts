@@ -30,7 +30,14 @@ function set(p: Partial<Tailnet>) {
 }
 
 let backoff = 2000, openedAt = 0, pushedLogin = false;
-type Ev = { kind: string; state?: string; ip?: string; dns?: string; auth_url?: string; msg?: string; id?: string; local?: string };
+type Ev = { kind: string; state?: string; ip?: string; dns?: string; auth_url?: string; msg?: string; id?: string; local?: string; guests?: GuestDevice[]; open?: boolean };
+
+/** Phones of people the developer helps (guest.ts), on the tailnet now. `open`: Tailscale's access rules would let them
+ *  reach this Mac (the helper refuses them all the same). Null: not known yet, or by an older helper. */
+export type GuestDevice = { host: string; ip: string; online: boolean };
+let guests: { devices: GuestDevice[]; open: boolean } | null = null, guestsChanged: () => void = () => {};
+export const tailnetGuests = () => guests;
+export const onGuests = (f: () => void) => { guestsChanged = f; };
 
 // Links out to devices on the tailnet (ADR 0017: adb to the phone for flutter run): the helper listens on
 // 127.0.0.1 and pipes each connection to the device. Lost when the helper restarts: callers dial again.
@@ -48,6 +55,7 @@ export function undial(id: string) { helper?.stdin?.write(JSON.stringify({ cmd: 
 
 function on(e: Ev) {
   if (e.kind === 'dial') { dialWaits.get(e.id ?? '')?.(e); return; }
+  if (e.kind === 'guests') { guests = { devices: e.guests ?? [], open: !!e.open }; guestsChanged(); return; }
   if (e.kind === 'error') { console.log(`[tailnet] ${e.msg}`); set({ error: e.msg ?? 'error' }); return; }
   if (e.kind === 'log') { if (!/^tsnet (running state path|starting with hostname)|^To start this tsnet server/.test(e.msg ?? '')) console.log(`[tailnet] ${e.msg}`); return; }
   if (e.kind !== 'state' || !e.state) return;
@@ -79,7 +87,7 @@ function run() {
   createInterface({ input: c.stderr! }).on('line', l => { if (l.trim()) console.log(`[tailnet] ${l.slice(0, 300)}`); });
   c.on('error', err => console.log(`[tailnet] could not start ${TAILNET_BIN}: ${err.message}`));
   c.on('exit', (code, sig) => {
-    set({ state: 'Stopped', error: `helper exited (${code ?? sig})` });
+    set({ state: 'Stopped', error: `helper exited (${code ?? sig})` }); guests = null;
     console.log(`[tailnet] helper exited (${code ?? sig}); restarting in ${backoff / 1000} s`);
     setTimeout(run, backoff); backoff = Math.min(backoff * 2, 60_000);
   });

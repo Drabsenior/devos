@@ -41,7 +41,7 @@ export function tailscaleAddress(): string | null {
 }
 
 /** The companion's own Tailscale machine (ADR 0014): built by `npm run build:tailnet`. */
-export const TAILNET_BIN = new URL('../bin/devos-tailnet', import.meta.url).pathname;
+export const TAILNET_BIN = process.env.DEVOS_TAILNET_BIN ?? new URL('../bin/devos-tailnet', import.meta.url).pathname;
 /** Built-in Tailscale is used when its helper is built, unless DEVOS_HOST picks an address (tests, the old setup). */
 export const embeddedTailnet = () => process.env.DEVOS_HOST === undefined && existsSync(TAILNET_BIN);
 

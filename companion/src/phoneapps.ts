@@ -7,12 +7,12 @@ import { join } from 'node:path';
 import { DIR, PHONE_APP, flutterBuild, phoneAbi } from './apps.ts';
 import { now } from './db.ts';
 import { notify } from './push.ts';
-import { flutterFolder, packageOf, phoneRun } from './phonerun.ts';
+import { MINE, device, flutterFolder, packageOf, phoneRun } from './phonerun.ts';
 import { linkedAbi, putOnPhone } from './phoneput.ts';
 
 /** queued, building, installing, then: done, ready (the phone can fetch it; `message` says why the Mac couldn't), failed. */
 export type AppInstall = { id: string; project: string | null; task_id: string | null; folder: string; package: string; state: 'queued' | 'building' | 'installing' | 'done' | 'ready' | 'failed';
-  message: string | null; size: number | null; at: string };
+  message: string | null; size: number | null; at: string; guest?: string | null };   // guest: onto somebody else's phone (guest.ts), whose
 type Job = AppInstall & { sha256?: string };
 let jobs: Job[] = [], working = false;   // the newest first; one for each folder
 const KEEP = 5;
@@ -24,17 +24,18 @@ export const appInstalls = (): AppInstall[] => jobs.map(({ sha256: _, ...j }) =>
 try { for (const f of readdirSync(DIR)) if (/^app-[0-9a-f]{8}\.apk$/.test(f)) rmSync(join(DIR, f), { force: true }); } catch {}
 
 /** Build it and put it on the phone. Returns at once: `appInstalls` says how it goes. */
-export function installApp(o: { project?: string; task_id?: string; folder?: string }): AppInstall {
+export function installApp(o: { project?: string; task_id?: string; folder?: string; guest?: boolean }): AppInstall {
+  const guest = o.guest ? device(true).name : null;
   const { folder, project, task_id } = flutterFolder(o);
   const pkg = packageOf(folder);
   if (!pkg) throw new Error("DevOS can't tell which app that is: its build.gradle has no applicationId");
   if (pkg === PHONE_APP) throw new Error("that's DevOS's own phone app: it's installed from Waiting for you");
   const run = phoneRun();
-  if (run?.package === pkg && !['stopped', 'failed'].includes(run.state)) throw new Error('it runs from here with hot reload now: stop it first');
-  const was = jobs.find(j => j.folder === folder);
+  if (run?.package === pkg && !!run.guest === !!guest && !['stopped', 'failed'].includes(run.state)) throw new Error('it runs from here with hot reload now: stop it first');
+  const was = jobs.find(j => j.folder === folder && !!j.guest === !!guest);
   if (was?.state === 'queued') return was;   // its turn is still to come, with the code as it is then
   if (was && over(was)) drop(was);
-  const j: Job = { id: randomBytes(4).toString('hex'), project, task_id, folder, package: pkg, state: 'queued', message: null, size: null, at: now() };
+  const j: Job = { id: randomBytes(4).toString('hex'), project, task_id, folder, package: pkg, state: 'queued', message: null, size: null, at: now(), guest };
   jobs = [j, ...jobs];
   for (const old of jobs.filter(over).slice(KEEP)) drop(old);
   void work();
@@ -51,11 +52,11 @@ async function work() {
 async function one(j: Job) {
   const name = j.project ?? 'app';
   const set = (state: Job['state'], message: string | null = null) => { j.state = state; j.message = message; j.at = now(); };
-  for (const old of jobs.filter(x => x !== j && x.folder === j.folder && over(x))) drop(old);
+  for (const old of jobs.filter(x => x !== j && x.folder === j.folder && !!x.guest === !!j.guest && over(x))) drop(old);
   try {
     set('building');
     mkdirSync(DIR, { recursive: true, mode: 0o700 });
-    const abi = await linkedAbi() ?? phoneAbi(), from = Date.now();
+    const abi = j.guest ? await linkedAbi(device(true)) : await linkedAbi() ?? phoneAbi(), from = Date.now();
     await flutterBuild(j.folder, ['build', 'apk', '--release', ...(abi ? [`--target-platform=${abi}`] : [])], `${DIR}app.log`, l => { j.message = l; });
     const made = join(j.folder, 'build/app/outputs/flutter-apk/app-release.apk');
     // Not one left from an earlier build: this one may have made another file (flavours).
@@ -70,9 +71,11 @@ async function one(j: Job) {
 async function put(j: Job) {
   const name = j.project ?? 'app';
   j.state = 'installing'; j.message = null;
-  const r = await putOnPhone({ path: fileOf(j), size: j.size!, sha256: j.sha256! }, j.package, line => { j.message = line; });
+  let on = MINE; if (j.guest) try { on = device(true); } catch (e) { j.state = 'failed'; j.message = (e as Error).message; return; }
+  const r = await putOnPhone({ path: fileOf(j), size: j.size!, sha256: j.sha256! }, j.package, line => { j.message = line; }, on);
   j.at = now();
-  if (r.ok) { j.state = 'done'; j.message = null; rmSync(fileOf(j), { force: true }); return tell(`The new ${name} is on your phone.`); }
+  if (r.ok) { j.state = 'done'; j.message = null; rmSync(fileOf(j), { force: true }); return tell(`The new ${name} is on ${on.name}.`); }
+  if (j.guest) { j.state = 'failed'; j.message = `Built, but not installed: ${r.why}`; return tell(`${name} isn't on ${on.name}: ${r.why}.`, true); }
   j.state = r.download ? 'ready' : 'failed'; j.message = r.why;
   tell(r.download ? `The new ${name} is ready: get it in Run on phone (${r.why}).` : `The new ${name} isn't on your phone: ${r.why}.`, true);
 }

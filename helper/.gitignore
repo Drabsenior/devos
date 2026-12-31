@@ -1,0 +1,6 @@
+.gradle/
+build/
+.kotlin/
+local.properties
+# The program inside it (companion/tailnet/guest), built by companion/scripts/build-helper.sh
+app/src/main/jniLibs/

@@ -66,8 +66,18 @@ export async function reachPhone(): Promise<string | null> {
   return link.state === 'linked' ? null : off ? 'it is off on your phone' : link.error ?? 'not linked';
 }
 
-async function adbState(): Promise<string> {
-  try { return (await run(ADB, ['-s', SERIAL, 'get-state'], { timeout: 8000 })).stdout.trim(); } catch { return 'gone'; }
+/** A phone adb reaches: yours, or the one of somebody you help (guest.ts sets that one while it's linked). */
+export type Device = { serial: string; name: string; reach: () => Promise<string | null>; off: () => boolean };
+export const MINE: Device = { serial: SERIAL, name: 'your phone', reach: reachPhone, off: debuggingOff };
+let theirs: Device | null = null;
+export const setGuestDevice = (d: Device | null) => { theirs = d; };
+export function device(guest = false): Device {
+  if (guest && !theirs) throw new Error("no one else's phone is connected");
+  return guest ? theirs! : MINE;
+}
+
+async function adbState(serial = SERIAL): Promise<string> {
+  try { return (await run(ADB, ['-s', serial, 'get-state'], { timeout: 8000 })).stdout.trim(); } catch { return 'gone'; }
 }
 
 /** Link (or re-link) to the phone. host: its Tailscale address; port: its wireless-debugging port. Both come from
@@ -148,6 +158,7 @@ export function flutterProjects(): FlutterApp[] {
 type Line = { n: number; at: string; kind: 'app' | 'tool' | 'error'; text: string };
 type State = 'starting' | 'building' | 'installing' | 'running' | 'reloading' | 'reconnecting' | 'stopped' | 'failed';
 type Run = { id: string; project: string | null; task_id: string | null; folder: string; package: string | null;
+  guest?: string | null;   // on somebody else's phone: whose
   state: State; message: string | null; mode: 'run' | 'attach'; started_at: string; ready_at: string | null;
   reload_on_save: boolean; last_reload: { full: boolean; ok: boolean; ms: number; message: string; at: string } | null };
 let cur: Run | null = null;
@@ -171,8 +182,8 @@ function set(state: State, message: string | null = null) {
   // Kept while it runs, so a companion restart re-attaches instead of losing the app (restoreRun).
   try {
     if (state === 'stopped' || state === 'failed') rmSync(RUN_FILE, { force: true });
-    else { const { id, project, task_id, folder, package: pkg, reload_on_save, started_at } = cur;
-      writeFileSync(RUN_FILE, JSON.stringify({ id, project, task_id, folder, package: pkg, reload_on_save, started_at }) + '\n', { mode: 0o600 }); }
+    else { const { id, project, task_id, folder, package: pkg, guest, reload_on_save, started_at } = cur;
+      writeFileSync(RUN_FILE, JSON.stringify({ id, project, task_id, folder, package: pkg, guest, reload_on_save, started_at }) + '\n', { mode: 0o600 }); }
   } catch {}
 }
 
@@ -197,18 +208,19 @@ export function flutterFolder(o: { project?: string; task_id?: string; folder?: 
 }
 
 /** Start the app on the phone: a project's folder, or a task's copy of it. */
-export async function startRun(o: { project?: string; task_id?: string; folder?: string }) {
-  const { folder, project, task_id } = flutterFolder(o);
+export async function startRun(o: { project?: string; task_id?: string; folder?: string; guest?: boolean }) {
+  const { folder, project, task_id } = flutterFolder(o), on = device(o.guest);
   const pkg = packageOf(folder);
   // flutter run replaces an app signed differently by uninstalling it: here, the DevOS app you're using.
   if (pkg === 'dev.devos.devos_phone') throw new Error("that's DevOS's own phone app: running it from DevOS would replace the app you're using");
   if (!FLUTTER()) throw new Error("Flutter isn't installed where DevOS can find it");
   await stopRun();
-  if (link.state !== 'linked' || await adbState() !== 'device') { await linkPhone(); if (link.state !== 'linked') throw new Error(link.error ?? 'not linked'); }
+  if (o.guest) { const no = await on.reach(); if (no) throw new Error(no); }
+  else if (link.state !== 'linked' || await adbState() !== 'device') { await linkPhone(); if (link.state !== 'linked') throw new Error(link.error ?? 'not linked'); }
   log.length = 0;
-  cur = { id: Math.random().toString(16).slice(2, 10), project, task_id, folder, package: pkg, state: 'starting', message: null, mode: 'run',
+  cur = { id: Math.random().toString(16).slice(2, 10), project, task_id, folder, package: pkg, guest: o.guest ? on.name : null, state: 'starting', message: null, mode: 'run',
     started_at: new Date().toISOString(), ready_at: null, reload_on_save: cur?.reload_on_save ?? true, last_reload: null };
-  add('tool', `$ flutter run -d ${SERIAL}  (in ${short(folder)}${task_id ? ", the task's copy" : ''})`);
+  add('tool', `$ flutter run -d ${on.serial}  (in ${short(folder)}${task_id ? ", the task's copy" : ''}${o.guest ? `, on ${on.name}` : ''})`);
   launch('run');
   watchFiles();
   return phoneRun()!;
@@ -222,7 +234,7 @@ function launch(mode: 'run' | 'attach') {
   env.PATH = [...new Set([dirname(fl), dirname(process.execPath), SDK ? `${SDK}/platform-tools` : '', '/usr/bin', '/bin', '/usr/sbin', '/sbin'])].filter(Boolean).join(':') + `:${env.PATH ?? ''}`;
   if (SDK) env.ANDROID_HOME ??= SDK;
   cur.mode = mode; stopRequested = false; appId = '';
-  const p = spawn(fl, [mode, '--machine', '-d', SERIAL], { cwd: cur.folder, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  const p = spawn(fl, [mode, '--machine', '-d', runsOn()?.serial ?? SERIAL], { cwd: cur.folder, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
   proc = p;
   createInterface({ input: p.stdout! }).on('line', line => { if (proc === p) onLine(line); });
   createInterface({ input: p.stderr! }).on('line', l => { if (proc === p && l.trim() && !/retrieving device properties|adb: device .* not found|^$/.test(l)) add('error', l); });
@@ -281,14 +293,18 @@ async function ended(code: number | null) {
   await reattach();
 }
 
+/** The phone the run is on. Null: somebody else's, and that session is over. */
+const runsOn = () => { try { return device(!!cur?.guest); } catch { return null; } };
+
 /** Link again and attach to the app still running on the phone (no build, no install). */
 async function reattach() {
   if (!cur) return;
   const runId = cur.id;
   for (let i = 0; i < 24 && cur?.id === runId && !stopRequested; i++) {
-    if (await adbState() !== 'device') await linkPhone();
-    if (await adbState() === 'device') {
-      const alive = cur.package ? (await run(ADB, ['-s', SERIAL, 'shell', 'pidof', cur.package]).then(r => r.stdout.trim(), () => '')) : 'unknown';
+    const on = runsOn(); if (!on) { set('stopped', `${cur.guest} isn't connected any more`); return; }
+    if (await adbState(on.serial) !== 'device') await (cur.guest ? on.reach() : linkPhone());
+    if (await adbState(on.serial) === 'device') {
+      const alive = cur.package ? (await run(ADB, ['-s', on.serial, 'shell', 'pidof', cur.package]).then(r => r.stdout.trim(), () => '')) : 'unknown';
       if (!alive) { set('stopped', 'The app was closed on the phone'); add('tool', 'DevOS: the app is no longer running on the phone'); return; }
       if (cur?.id !== runId || cur.state !== 'reconnecting') return;   // stopped meanwhile
       add('tool', 'DevOS: linked again; re-attaching to the running app (no reinstall)');
@@ -363,7 +379,7 @@ export async function stopRun() {
   if (!cur || !proc) { if (cur && !['stopped', 'failed'].includes(cur.state)) { stopRequested = true; set('stopped', 'Stopped'); } return; }
   stopRequested = true;
   if (appId) await call(cur.mode === 'run' ? 'app.stop' : 'app.detach', { appId }, 15_000).catch(() => {});
-  if (cur.mode === 'attach' && cur.package) await run(ADB, ['-s', SERIAL, 'shell', 'am', 'force-stop', cur.package]).catch(() => {});
+  if (cur.mode === 'attach' && cur.package) await run(ADB, ['-s', runsOn()?.serial ?? SERIAL, 'shell', 'am', 'force-stop', cur.package]).catch(() => {});
   await sleep(500); killGroup(); set('stopped', 'Stopped');
 }
 

@@ -44,21 +44,24 @@ void main() {
     expect(find.text('NOTES'), findsOneWidget);
     expect(tester.getTopLeft(find.text('Newer note')).dy, lessThan(tester.getTopLeft(find.text('Older note')).dy));
     expect(find.text('demo'), findsOneWidget);   // listed on the left, not opened
-    expect(find.textContaining('New chat in'), findsNothing);
+    expect(find.textContaining('New note in'), findsNothing);
     await tester.enterText(find.widgetWithText(TextField, 'Type or talk…'), 'remember this');
     await tester.pump();
     expect(tester.widget<FilledButton>(find.ancestor(of: find.text('Send'), matching: find.bySubtype<FilledButton>())).enabled, isTrue);
 
     await tester.tap(find.text('demo'));
     await tester.pumpAndSettle();
-    expect(find.text('New chat in demo'), findsOneWidget);
-    expect(find.byType(NoteBox), findsNothing);
+    // Still the note box, now for that project, with what you typed (asked 2026-12-31: no new chat here).
+    expect(find.text('New note in demo'), findsOneWidget);
+    expect(find.byType(NoteBox), findsOneWidget);
+    expect(find.text('remember this'), findsOneWidget);
+    expect(find.textContaining('New chat'), findsNothing);
     expect(find.text('Older note'), findsOneWidget);   // the picked project's notes only
     expect(find.text('Newer note'), findsNothing);
 
     key.currentState!.home();   // Workspace on the rail, clicked again
     await tester.pumpAndSettle();
-    expect(find.byType(NoteBox), findsOneWidget);
+    expect(find.textContaining('New note in'), findsNothing);
     expect(find.text('remember this'), findsOneWidget);   // what you typed is still there
     expect(tester.takeException(), isNull);
   });
@@ -142,7 +145,7 @@ void main() {
     expect(find.text('Stuck build'), findsOneWidget);
     await tester.tap(find.text('demo'));   // a project open
     await tester.pumpAndSettle();
-    expect(find.text('New chat in demo'), findsOneWidget);
+    expect(find.text('New note in demo'), findsOneWidget);
     shown();
     // The smallest window, less the icon bar: two rows, nothing hidden.
     tester.view.physicalSize = const Size(938, 640);
@@ -163,7 +166,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: Workspace(store: _Mac()..synced = true))));
     await tester.pumpAndSettle();
     expect(find.byIcon(Icons.web), findsNothing);
-    expect(find.byTooltip('New chat (⌘L)'), findsOneWidget);   // the one over the chats
+    expect(find.byTooltip('New note (⌘L)'), findsOneWidget);   // the one over the chats
     final middle = tester.getRect(find.byKey(const ValueKey('middle')));
     final side = tester.getRect(find.byTooltip('Hide the side panel'));
     expect(side.top, greaterThanOrEqualTo(middle.bottom));   // covers nothing

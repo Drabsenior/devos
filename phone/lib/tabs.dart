@@ -1,14 +1,16 @@
 // Tabs in the middle of the Mac's workspace, as in an editor (asked 2026-12-29: "like we have on editors like Cursor or
 // Visual Studio Code... so I can switch between different builds and see what's going on", ADR 0037). A tab is a build,
 // a conversation, an investigation or a Claude Code session; its key is the one its own window would have (windows.dart).
-// Running builds get one by themselves. The first tab is the note box (or a new chat) and can't be closed.
+// Running builds get one by themselves. The first tab is the note box and can't be closed. A tab is tinted with how it
+// is doing (asked 2026-12-31): needs you, running, or finished, failed or stopped until you've looked.
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import 'activities_screen.dart' show ActivityScreen;
-import 'live_screen.dart' show LiveSessionScreen;
+import 'live_screen.dart' show LiveSessionScreen, liveActive;
 import 'note_screen.dart' show NoteScreen;
+import 'sessions.dart' show sessionWord;
 import 'screens.dart' show TaskScreen;
 import 'store.dart';
 import 'windows.dart' show windowName, windowPage;
@@ -25,6 +27,55 @@ String? tabKeyOf(Widget page) => switch (page) {
       _ => null,
     };
 
+/// How a tab is doing, as its colour says it. The last three are over: their colour goes once you've looked.
+enum TabState {
+  needsYou('needs_you'),
+  running('running'),
+  finished('merged'),
+  failed('failed'),
+  stopped('interrupted');
+
+  const TabState(this.status);
+  /// The build status whose colour it shares, so a colour means the same here as in the lists (sessions.dart; [stopped]
+  /// is grey, see [TabStrip]).
+  final String status;
+  bool get over => index >= finished.index;
+}
+
+/// Null: nothing to say (queued, paused, a conversation that isn't waiting for you).
+TabState? tabState(Store store, String key) {
+  final id = key.substring(key.indexOf(':') + 1);
+  switch (key.substring(0, key.indexOf(':'))) {
+    case 'task':
+      final status = store.tasks[id]?['status'];
+      if (const {'waiting_approval', 'waiting_you', 'needs_you'}.contains(status) ||
+          store.pending(id).isNotEmpty ||
+          store.openNeeds.any((n) => n['task_id'] == id)) {
+        return TabState.needsYou;
+      }
+      return switch (status) {
+        'running' => TabState.running,
+        'done' || 'merged' => TabState.finished,
+        'failed' => TabState.failed,
+        'interrupted' => TabState.stopped,
+        _ => null,
+      };
+    case 'activity':
+      final a = store.activities[id];
+      if (store.pendingChat(a?['chat_id'] as String?).isNotEmpty) return TabState.needsYou;
+      return switch (a?['investigate']) { 'running' => TabState.running, 'done' => TabState.finished, 'failed' => TabState.failed, _ => null };
+    case 'note':
+      final waits = store.pendingChat(store.ideas[id]?['chat_id'] as String?).isNotEmpty ||
+          store.approvals.values.any((a) => a['status'] == 'pending' && a['idea_id'] == id);
+      return waits ? TabState.needsYou : null;
+    default:
+      final l = store.liveSessions.where((x) => x['id'] == id).firstOrNull ?? store.recentSessions?.where((x) => x['id'] == id).firstOrNull;
+      if (l?['status'] == 'waiting' && liveActive(l)) return TabState.needsYou;
+      if (liveActive(l)) return TabState.running;
+      return l?['status'] == 'replied' ? TabState.finished : null;
+  }
+}
+
 class WorkTab {
   WorkTab(this.key, {Widget? page, this.project}) : _page = page;
   String key;
@@ -35,6 +86,8 @@ class WorkTab {
   GlobalKey<NavigatorState> nav = GlobalKey();
   /// Built the first time you look at it, then kept as you left it.
   bool seen = false;
+  /// You've had it in front of you since it was over.
+  bool looked = false;
 
   Widget page(Store store) => _page ??= windowPage(store, key);
 }
@@ -43,7 +96,7 @@ class WorkTabs {
   WorkTabs(this.store);
   final Store store;
   final List<WorkTab> tabs = [];
-  /// The tab you're on; null: the first one (the note box, or a new chat).
+  /// The tab you're on; null: the first one (the note box).
   String? selected;
   /// Running builds whose tab you closed: not opened again while they go on.
   final _closed = <String>{};
@@ -77,6 +130,18 @@ class WorkTabs {
     return added;
   }
 
+  /// Keeps what you've looked at: the tab in front, while [watching]. One that goes again is news when it ends.
+  void look({required bool watching}) {
+    for (final t in tabs) {
+      final state = tabState(store, t.key);
+      if (state == null || !state.over) {
+        t.looked = false;
+      } else if (watching && t.key == selected) {
+        t.looked = true;
+      }
+    }
+  }
+
   /// Goes to its tab, making one beside the tab you're on if there is none.
   WorkTab open(String key, {Widget? page, String? project}) {
     var t = tab(key);
@@ -102,6 +167,7 @@ class WorkTabs {
     }
     _closed.add(from.key);
     from
+      ..looked = false
       ..key = key
       .._page = page
       ..project = null
@@ -167,12 +233,11 @@ class _TabNavigatorState extends NavigatorState {
 const _icons = {'task': Icons.play_circle_outline, 'note': Icons.forum_outlined, 'activity': Icons.manage_search, 'live': Icons.terminal};
 
 /// The row of tabs above the middle. Each title starts with how it is doing, as its own window's would: ● working,
-/// ✋ waiting for you, ✓ finished, ■ stopped, ✕ failed. Close with ×, a middle click or ⌘W; ⌃Tab goes round them.
+/// ✋ waiting for you, ✓ finished, ■ stopped, ✕ failed, and the whole tab is tinted to match ([TabState]). Close with ×, a
+/// middle click or ⌘W; ⌃Tab goes round them.
 class TabStrip extends StatefulWidget {
-  const TabStrip({super.key, required this.tabs, required this.first, required this.firstIcon, required this.onPick, required this.onClose});
+  const TabStrip({super.key, required this.tabs, required this.onPick, required this.onClose});
   final WorkTabs tabs;
-  final String first;
-  final IconData firstIcon;
   final void Function(String? key) onPick;
   final void Function(String key) onClose;
 
@@ -210,16 +275,18 @@ class _TabStripState extends State<TabStrip> {
     _reveal();
     final theme = Theme.of(context);
     final store = widget.tabs.store;
-    Widget one(String? key, IconData icon, String label, String tip) {
+    Widget one(String? key, IconData icon, String label, String tip, [Color? tint]) {
       final on = key == widget.tabs.selected;
-      final color = on ? theme.colorScheme.onSurface : theme.colorScheme.onSurfaceVariant;
+      final color = on || tint != null ? theme.colorScheme.onSurface : theme.colorScheme.onSurfaceVariant;
+      // The one you're on keeps its line on top, and a stronger tint.
+      final ground = on ? theme.colorScheme.surface : theme.colorScheme.surfaceContainerLow;
       return GestureDetector(
         key: _keys.putIfAbsent(key, GlobalKey.new),
         onTertiaryTapUp: key == null ? null : (_) => widget.onClose(key),
         child: Container(
           constraints: const BoxConstraints(maxWidth: 230),
           decoration: BoxDecoration(
-            color: on ? theme.colorScheme.surface : null,
+            color: tint == null ? (on ? ground : null) : Color.alphaBlend(tint.withValues(alpha: on ? 0.34 : 0.24), ground),
             border: Border(
               top: BorderSide(color: on ? theme.colorScheme.primary : Colors.transparent, width: 2),
               right: BorderSide(color: theme.colorScheme.outlineVariant),
@@ -228,7 +295,9 @@ class _TabStripState extends State<TabStrip> {
           child: Tooltip(
             message: tip,
             waitDuration: const Duration(milliseconds: 600),
-            child: InkWell(
+            child: Material(
+              type: MaterialType.transparency,
+              child: InkWell(
               onTap: () => widget.onPick(key),
               child: Padding(
                 padding: EdgeInsets.only(left: 12, right: key == null ? 14 : 4),
@@ -255,10 +324,18 @@ class _TabStripState extends State<TabStrip> {
                   ],
                 ]),
               ),
+              ),
             ),
           ),
         ),
       );
+    }
+
+    Color? tintOf(WorkTab t) {
+      final state = tabState(store, t.key);
+      if (state == null || (state.over && t.looked)) return null;
+      // Stopped is amber in the lists, beside the word: here there is only the colour, and amber has to mean you.
+      return state == TabState.stopped ? theme.colorScheme.onSurfaceVariant : sessionWord(context, {'status': state.status}).$2;
     }
 
     return Container(
@@ -274,11 +351,11 @@ class _TabStripState extends State<TabStrip> {
           controller: _scroll,
           scrollDirection: Axis.horizontal,
           child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            one(null, widget.firstIcon, widget.first, widget.first),
+            one(null, Icons.edit_note, 'New note', 'New note'),
             for (final t in widget.tabs.tabs)
               () {
                 final (title, subtitle) = windowName(store, t.key);
-                return one(t.key, _icons[t.key.substring(0, t.key.indexOf(':'))]!, title, subtitle.isEmpty ? title : '$title\n$subtitle');
+                return one(t.key, _icons[t.key.substring(0, t.key.indexOf(':'))]!, title, subtitle.isEmpty ? title : '$title\n$subtitle', tintOf(t));
               }(),
           ]),
         ),

@@ -1,20 +1,17 @@
 // The desktop workspace, laid out like an editor (asked 2026-12-23: "like Cursor"): your projects and a project's
-// chats on the left; in the middle a note box (no project is opened by itself, asked 2026-12-28), or the chat, Ask (talk it through, nothing changes) or Agent (Claude Code in the
-// project's folder, as in your terminal), with tabs above it for the builds, chats and sessions you have open (tabs.dart);
+// chats on the left; in the middle a note box, also with a project picked (a new chat until 2026-12-31; no project is
+// opened by itself, asked 2026-12-28), with tabs above it for the builds, chats and sessions you have open (tabs.dart);
 // on the right your notes (the picked project's), the project's threads and due dates, what changed, and what's running
 // everywhere; a terminal in the project's folder at the bottom (⌃`). Over all of it, always, the stats (stats_bar.dart). The
 // buttons for the terminal and the side panel are in the middle's bottom right corner (asked 2026-12-30).
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import 'activities_screen.dart' show ActivityScreen, ActivitiesScreen;
 import 'compose.dart' show NoteBox;
 import 'ideas_screen.dart' show DoneScreen, addedLabel, byRecent, inDone, lastActive, onList, priorityIcons, projectLabel, statusLabel;
 import 'jobs_screen.dart' show investigationQueue;
-import 'kept.dart' show Sent;
-import 'memo.dart';
-import 'phone_notes.dart' show WaitingLines, tellSent;
+import 'phone_notes.dart' show WaitingLines;
 import 'live_screen.dart' show liveActive, liveStatus;
 import 'needs_card.dart';
 import 'next_step.dart' show nextStepLine, nextStepOf;
@@ -24,7 +21,6 @@ import 'files.dart';
 import 'folded.dart';
 import 'look.dart';
 import 'note_screen.dart' show NoteScreen;
-import 'send_key.dart';
 import 'notices.dart' show openAsker;
 import 'prompts_screen.dart' show ago;
 import 'screens.dart' as screens show statusLabel;
@@ -35,7 +31,6 @@ import 'tabs.dart';
 import 'terminal_panel.dart';
 import 'threads_screen.dart' show showThread;
 import 'waiting.dart' show WaitingBanner, WaitingScreen;
-import 'run_status.dart' show ClaudeChip;
 import 'windows.dart';
 
 class Workspace extends StatefulWidget {
@@ -46,13 +41,14 @@ class Workspace extends StatefulWidget {
   State<Workspace> createState() => WorkspaceState();
 }
 
-class WorkspaceState extends State<Workspace> {
+class WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   Store get store => widget.store;
   List<Json> _projects = const [];
   String _filter = '';
-  /// The project the first tab is for; null: it is the note box.
-  String? _home;
-  GlobalKey<NavigatorState> _homeNav = GlobalKey();
+  /// The project picked for the first tab, the note box; null: none.
+  final _picked = ValueNotifier<String?>(null);
+  String? get _home => _picked.value;
+  final _homeNav = GlobalKey<NavigatorState>();
   late final _tabs = WorkTabs(store);
   final _focus = FocusNode(debugLabel: 'workspace', skipTraversal: true);
   String? _notesKept;
@@ -76,6 +72,7 @@ class WorkspaceState extends State<Workspace> {
     super.initState();
     _tabs.sync();
     store.addListener(_sync);
+    WidgetsBinding.instance.addObserver(this);
     _loadProjects();
     store.refreshSessions().catchError((_) {});
     store.refreshDue().catchError((_) {});
@@ -84,6 +81,8 @@ class WorkspaceState extends State<Workspace> {
   @override
   void dispose() {
     store.removeListener(_sync);
+    WidgetsBinding.instance.removeObserver(this);
+    _picked.dispose();
     _focus.dispose();
     _rightScroll.dispose();
     super.dispose();
@@ -92,6 +91,12 @@ class WorkspaceState extends State<Workspace> {
   /// A build that started running gets its tab (without taking you off what you're doing).
   void _sync() {
     if (_tabs.sync() && mounted) setState(() {});
+  }
+
+  /// Back in front of you: a build that finished meanwhile counts as looked at now, if its tab is the one in front.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) setState(() {});
   }
 
   /// From the stats, there or on the left bar: the side panel at its top, with "Needs you" unfolded.
@@ -113,6 +118,7 @@ class WorkspaceState extends State<Workspace> {
 
   // ---- what the shell's shortcuts call ----
   void toggleTerminal() => setState(() => _terminal = !_terminal);
+  /// ⌘L and the + over the chats: to the note box, for this project (a note can be made a chat).
   void newChat() {
     if (_project == null && _open == null) return;   // the note box is there already
     _goHome(_project);
@@ -144,14 +150,10 @@ class WorkspaceState extends State<Workspace> {
 
   void _close(String key) => _open == key ? _move(() => _tabs.close(key)) : setState(() => _tabs.close(key));
 
-  /// The first tab, for [project]. Kept as it was if that's what it showed already: a rebuild would end a recording.
+  /// The first tab, for [project]. The box stays as it was: a rebuild would end a recording.
   void _goHome(String? project) => _move(() {
-        if (project != _home) {
-          _home = project;
-          _homeNav = GlobalKey();
-        } else {
-          _homeNav.currentState?.popUntil((r) => r.isFirst);
-        }
+        _picked.value = project;
+        _homeNav.currentState?.popUntil((r) => r.isFirst);
         _tabs.selected = null;
       });
 
@@ -243,20 +245,6 @@ class WorkspaceState extends State<Workspace> {
 
   /// The first tab and each one you've looked at, all kept as you left them; only the one in front is live.
   Widget _center() {
-    final home = _home;
-    final Widget first = home == null
-        ? NoteBox(store: store)
-        : _NewChat(
-            key: ValueKey('new-$home'),
-            store: store,
-            project: home,
-            folder: _projectNamed(home)?['folder'] as String?,
-            canAgent: _projectNamed(home)?['folder'] != null,
-            // Sent, then off to another tab before Claude answered: it's in the chats, and you stay where you are.
-            onStarted: (open) {
-              if (_open == null) _select(open, project: home);
-            },
-          );
     final current = _tabs.tab(_open);
     current?.seen = true;
     Widget place(Key key, bool front, Widget child) =>
@@ -268,7 +256,7 @@ class WorkspaceState extends State<Workspace> {
         place(
           const ValueKey('first'),
           current == null,
-          TabNavigator(key: _homeNav, take: (page, replacing) => _take(null, page, replacing), onGenerateRoute: (_) => MaterialPageRoute(builder: (_) => first)),
+          TabNavigator(key: _homeNav, take: (page, replacing) => _take(null, page, replacing), onGenerateRoute: (_) => MaterialPageRoute(builder: (_) => NoteBox(store: store, project: _picked))),
         ),
         for (final t in _tabs.tabs)
           place(
@@ -293,6 +281,9 @@ class WorkspaceState extends State<Workspace> {
         builder: (context, _) {
           final theme = Theme.of(context);
           final p = _project;
+          // Looked at: the workspace is the page shown, and DevOS is the app you're in.
+          final app = WidgetsBinding.instance.lifecycleState;
+          _tabs.look(watching: Visibility.of(context) && (app == null || app == AppLifecycleState.resumed));
           final panes = Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             SizedBox(width: 264, child: _left(theme)),
             const VerticalDivider(width: 1),
@@ -300,13 +291,7 @@ class WorkspaceState extends State<Workspace> {
               child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                 WaitingBanner(store: store, open: () => _push(WaitingScreen(store: store))),
                 if (_tabs.tabs.isNotEmpty) ...[
-                  TabStrip(
-                    tabs: _tabs,
-                    first: _home == null ? 'New note' : 'New chat',
-                    firstIcon: _home == null ? Icons.edit_note : Icons.add_comment_outlined,
-                    onPick: _show,
-                    onClose: _close,
-                  ),
+                  TabStrip(tabs: _tabs, onPick: _show, onClose: _close),
                   const Divider(height: 1),
                 ],
                 Expanded(key: const ValueKey('middle'), child: _center()),
@@ -401,7 +386,7 @@ class WorkspaceState extends State<Workspace> {
         const Divider(height: 1),
         _Head(
           _project == null ? 'CHATS' : 'CHATS · ${projectLabel(_project)}',
-          trailing: IconButton(tooltip: 'New chat (⌘L)', iconSize: 16, visualDensity: VisualDensity.compact, icon: const Icon(Icons.add), onPressed: _project == null ? null : newChat),
+          trailing: IconButton(tooltip: 'New note (⌘L)', iconSize: 16, visualDensity: VisualDensity.compact, icon: const Icon(Icons.add), onPressed: _project == null ? null : newChat),
         ),
         Expanded(
           flex: 5,
@@ -581,163 +566,6 @@ class _Chat {
   final String key, title, sub;
   final String? at;
   final Widget icon;
-}
-
-/// A new chat in the project: Ask (talk it through; nothing is changed) or Agent (Claude Code in the folder).
-class _NewChat extends StatefulWidget {
-  const _NewChat({
-    super.key,
-    required this.store,
-    required this.project,
-    required this.folder,
-    required this.canAgent,
-    required this.onStarted,
-  });
-  final Store store;
-  final String project;
-  final String? folder;
-  final bool canAgent;   // the project has code: Claude can build it
-  final void Function(String open) onStarted;
-
-  @override
-  State<_NewChat> createState() => _NewChatState();
-}
-
-class _NewChatState extends State<_NewChat> {
-  late final _text = widget.store.draftText('new-chat:${widget.project}');   // kept as you type
-  late final _rec = MemoRecorder(widget.store);
-  bool _busy = false, _recording = false, _hearing = false;
-  Json _pick = const {};   // the model and effort for this chat
-
-  @override
-  void dispose() {
-    // Left while recording: what you said still ends up in the box, there when you come back.
-    _rec.recording ? _heard().whenComplete(_rec.dispose).ignore() : _rec.dispose();
-    _text.dispose();
-    super.dispose();
-  }
-
-  Future<String?> _heard() async {
-    final store = widget.store, box = _text, path = await _rec.stop();
-    if (mounted) {
-      setState(() {
-        _recording = false;
-        _hearing = path != null;
-      });
-    }
-    return path == null ? null : dictate(store, path, () => box, cut: _rec.cut);
-  }
-
-  /// Say it instead of typing (asked 2026-12-23: "an option for an audio memo on the Claude chat on the PC"): click to
-  /// record, click again (or ⌘⇧D) to stop; the Mac turns it into words in the box, to read over and send.
-  Future<void> _mic() async {
-    final m = ScaffoldMessenger.of(context);
-    if (_hearing) return;
-    try {
-      if (_recording) {
-        final said = await _heard();
-        if (said != null) m.showSnackBar(SnackBar(content: Text(said)));
-        return;
-      }
-      if (!await _rec.hasPermission()) throw Exception('DevOS needs the microphone: allow it in System Settings → Privacy & Security → Microphone.');
-      await _rec.start();
-      if (!mounted) return _rec.cancel();
-      setState(() => _recording = true);
-    } catch (e) {
-      m.showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))));
-    } finally {
-      if (mounted) setState(() => _hearing = false);
-    }
-  }
-
-  Future<void> _send() async {
-    final words = _text.all.trim(), p = widget.project;
-    if (words.isEmpty || _busy) return;
-    final m = ScaffoldMessenger.of(context);
-    try {
-      // No Ask/Agent switch (asked 2026-12-23): Claude answers a question, and starts the build when told to build.
-      final Sent s = widget.store.chatSay(null, words, project: p, pick: _pick);
-      _pick = const {};   // the next new chat starts from the default
-      _text.done();
-      setState(() => _busy = true);
-      final reply = await tellSent(context, widget.store, s);
-      final note = (reply?['chat'] as Json?)?['idea_id'] as String?;
-      if (note != null && mounted) widget.onStarted('note:$note');
-    } catch (e) {
-      m.showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))));
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final p = widget.project;
-    final folder = widget.folder?.replaceFirst(RegExp(r'^/Users/[^/]+'), '~');
-    return Scaffold(
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 720),
-          child: ListView(shrinkWrap: true, padding: const EdgeInsets.all(28), children: [
-            Text('New chat in ${projectLabel(p)}', style: theme.textTheme.headlineSmall),
-            const SizedBox(height: 16),
-            Text(
-              widget.canAgent
-                  ? 'Ask anything, or tell Claude what to build or fix: it answers, or starts the build itself. It works as at your Mac, in ${folder ?? 'the project'}; deploys and pushes ask you first.'
-                  : 'Ask anything about ${projectLabel(p)}. This project has no code on this Mac, so nothing is built from here.',
-              style: theme.textTheme.bodySmall,
-            ),
-            const SizedBox(height: 14),
-            SendKey(onSend: _busy || _recording || _hearing ? null : _send, child: CallbackShortcuts(
-              bindings: {
-                const SingleActivator(LogicalKeyboardKey.keyD, meta: true, shift: true): _mic,
-              },
-              child: WithFiles(store: widget.store, box: _text, child: TextField(
-                controller: _text,
-                autofocus: true,
-                enabled: !_busy,
-                minLines: 4,
-                maxLines: 12,
-                decoration: InputDecoration(
-                  hintText: _recording
-                      ? 'Listening… click stop (or ⌘⇧D) when done'
-                      : _hearing
-                          ? 'Turning it into text…'
-                          : 'Ask, or say what to build…',
-                  border: OutlineInputBorder(borderRadius: rounded(context, 14)),
-                  contentPadding: const EdgeInsets.all(16),
-                  suffixIcon: AttachButton(store: widget.store, box: _text, enabled: !_busy),
-                ),
-              )),
-            )),
-            WaitingLines(store: widget.store, to: 'new-chat'),
-            const SizedBox(height: 10),
-            Row(children: [
-              ClaudeChip(store: widget.store, chat: true, project: p, draft: _pick, onDraft: (x) => setState(() => _pick = x)),
-              const SizedBox(width: 10),
-              Text('⇧↵ to send · ⌘⇧D to talk', style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.outline)),
-              const Spacer(),
-              IconButton(
-                tooltip: _recording ? 'Stop and turn it into text (⌘⇧D)' : 'Say it (⌘⇧D)',
-                onPressed: _busy || _hearing ? null : _mic,
-                style: _recording ? IconButton.styleFrom(backgroundColor: theme.colorScheme.errorContainer) : null,
-                icon: _hearing
-                    ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                    : Icon(_recording ? Icons.stop : Icons.mic_none),
-              ),
-              const SizedBox(width: 6),
-              FilledButton.icon(
-                onPressed: _busy || _recording || _hearing ? null : _send,
-                icon: _busy ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.send),
-                label: const Text('Send'),
-              ),
-            ]),
-          ]),
-        ),
-      ),
-    );
-  }
 }
 
 /// What changed: for a build in its own copy, its branch; otherwise what's uncommitted in the project's folder.

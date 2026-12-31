@@ -73,7 +73,114 @@ Future<void> _settle(WidgetTester t) async {
   }
 }
 
+/// The colour a tab is tinted with; null: none.
+Color? _tint(WidgetTester t, String title) =>
+    (t.widget<Container>(find.ancestor(of: _tab(title), matching: find.byType(Container)).first).decoration as BoxDecoration).color;
+
 void main() {
+  testWidgets('a tab is tinted with how it is doing; what is over stays so until you look', (t) async {
+    final (store, key) = await _open(t, (s) {
+      s.task('a1', 'running', prompt: 'One');
+      s.task('a2', 'running', prompt: 'Two');
+      s.task('a3', 'running', prompt: 'Three');
+      s.task('a4', 'waiting_you', prompt: 'Asks');
+    });
+    final running = _tint(t, '● One'), needs = _tint(t, '✋ Asks');
+    expect(running, isNotNull);
+    expect(needs, isNotNull);
+    expect(needs, isNot(running));
+
+    store.task('a1', 'done');
+    store.task('a2', 'failed');
+    store.task('a3', 'interrupted');
+    await _settle(t);
+    final finished = _tint(t, '✓ One'), failed = _tint(t, '✕ Two'), stopped = _tint(t, '■ Three');
+    expect({running, needs, finished, failed}, hasLength(4));
+    expect(stopped, isNotNull);
+    expect(stopped, isNot(needs));
+
+    // Looked at, then left: no colour any more. The others keep theirs.
+    await t.tap(_tab('✓ One'));
+    await _settle(t);
+    await t.tap(_tab('New note'));
+    await _settle(t);
+    expect(_tint(t, '✓ One'), isNull);
+    expect(_tint(t, '✕ Two'), failed);
+
+    // It runs again and finishes while you're elsewhere: news again.
+    store.task('a1', 'running');
+    await _settle(t);
+    expect(_tint(t, '● One'), running);
+    store.task('a1', 'done');
+    await _settle(t);
+    expect(_tint(t, '✓ One'), finished);
+
+    // Waiting for you isn't looked away.
+    await t.tap(_tab('✋ Asks'));
+    await _settle(t);
+    await t.tap(_tab('New note'));
+    await _settle(t);
+    expect(_tint(t, '✋ Asks'), needs);
+
+    // A running build that asks you something (a request DevOS holds) needs you too.
+    store.task('a1', 'running');
+    store.needs['r1'] = {'id': 'r1', 'task_id': 'a1', 'status': 'open', 'kind': 'info', 'title': 'Which account?', 'created_at': '2026-12-28T10:00:00Z'};
+    store.task('a1', 'running');
+    await _settle(t);
+    expect(_tint(t, '● One'), needs);
+    key.currentState!.nextTab(1);
+    await _settle(t);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('a build that finishes while you are on another page or in another app has not been looked at', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1500, 900);
+    addTearDown(t.view.reset);
+    addTearDown(() => t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+    final store = _Mac()..synced = true;
+    store.task('a1', 'running', prompt: 'One');
+    final shown = ValueNotifier(0);
+    await t.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: ValueListenableBuilder(
+          valueListenable: shown,
+          builder: (context, at, _) => IndexedStack(index: at, children: [Workspace(store: store), const SizedBox()]),
+        ),
+      ),
+    ));
+    await _settle(t);
+    await t.tap(_tab('● One'));
+    await _settle(t);
+
+    shown.value = 1;   // another page of the app, the tab still in front on the workspace
+    await _settle(t);
+    store.task('a1', 'done');
+    await _settle(t);
+    Color? tint() => (t
+            .widget<Container>(find.ancestor(of: find.text('✓ One', skipOffstage: false), matching: find.byType(Container, skipOffstage: false)).first)
+            .decoration as BoxDecoration)
+        .color;
+    final plain = Theme.of(t.element(find.byType(Workspace, skipOffstage: false))).colorScheme.surface;
+    expect(tint(), isNot(plain));
+    shown.value = 0;   // back: you're looking at it
+    await _settle(t);
+    expect(tint(), plain);
+
+    // The same with another app in front.
+    store.task('a1', 'running');
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await _settle(t);
+    store.task('a1', 'done');
+    await _settle(t);
+    expect(tint(), isNot(plain));
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await _settle(t);
+    expect(tint(), plain);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('running builds get tabs by themselves, without taking you off the note box', (t) async {
     final (store, _) = await _open(t, (s) {
       s.task('a1', 'running', prompt: 'Fix the total');
@@ -188,12 +295,14 @@ void main() {
 
     await t.tap(find.text('demo').first);
     await _settle(t);
-    expect(find.text('New chat in demo'), findsOneWidget);
+    expect(find.text('New note in demo'), findsOneWidget);
     await t.tap(find.text('Old work'));   // the project's chats on the left
     await _settle(t);
     expect(_front(t), 'a1');
     expect(_tab('✓ Old work'), findsOneWidget);
-    await t.tap(_tab('New chat'));
+    await t.tap(_tab('New note'));
+    await _settle(t);
+    expect(find.text('New note in demo'), findsOneWidget);
     await _settle(t);
     await t.tap(find.text('Old work').first);
     await _settle(t);

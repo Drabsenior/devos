@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -89,31 +90,38 @@ Future<void> showCompose(BuildContext context, Store store) => showModalBottomSh
       ),
     );
 
-/// The same box on a page instead of a sheet: the middle of the desktop workspace while no project is open (2026-12-28).
+/// The same box on a page instead of a sheet: the first tab of the desktop workspace (2026-12-28). [project]: the one
+/// picked there, if any; what you write is then for it. It changes while the box stays, with its words and its recording.
 class NoteBox extends StatelessWidget {
-  const NoteBox({super.key, required this.store});
+  const NoteBox({super.key, required this.store, this.project});
   final Store store;
+  final ValueListenable<String?>? project;
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-        body: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 720),
-            child: ListView(shrinkWrap: true, padding: const EdgeInsets.symmetric(vertical: 28), children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-                child: Text('New note', style: Theme.of(context).textTheme.headlineSmall),
-              ),
-              _Compose(store: store, inline: true),
-            ]),
+  Widget build(BuildContext context) => ValueListenableBuilder<String?>(
+        valueListenable: project ?? const AlwaysStoppedAnimation<String?>(null),
+        builder: (context, picked, _) => Scaffold(
+          body: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 720),
+              child: ListView(shrinkWrap: true, padding: const EdgeInsets.symmetric(vertical: 28), children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                  child: Text(picked == null ? 'New note' : 'New note in ${projectLabel(picked)}', style: Theme.of(context).textTheme.headlineSmall),
+                ),
+                _Compose(store: store, inline: true, project: picked),
+              ]),
+            ),
           ),
         ),
       );
 }
 
 class _Compose extends StatefulWidget {
-  const _Compose({required this.store, this.inline = false});
+  const _Compose({required this.store, this.inline = false, this.project});
   final Store store;
+  /// Picked beside the box: what you choose for the note happens there, whatever DevOS guessed.
+  final String? project;
   /// On a page, not in a sheet: there is nothing to close, so it empties for the next note.
   final bool inline;
   @override
@@ -541,15 +549,17 @@ class _ComposeState extends State<_Compose> {
     final adding = _talk.recordingFor(moreKey) || _talk.hearing(moreKey);
     // The button for what it looks like comes first and filled; the others follow.
     final taskLabel = kind == 'fix' ? 'Fix it' : 'Start task';
-    // A sure guess starts there; otherwise Start asks where (2026-12-25).
-    final sure = !unsureWhere(s) && widget.store.projects.contains(project);
-    final onProject = sure ? ' · ${projectLabel(project!)}' : '…';
-    // Kept with the project it's about, also when it reads like work to start now.
-    Json keep(String action) => {'action': action, if (decision != 'idea' && widget.store.allProjects.contains(project)) 'project': project};
+    // The project picked beside the box, else a sure guess; otherwise Start asks where (2026-12-25).
+    final picked = widget.project;
+    final target = picked ?? project;
+    final sure = (picked != null || !unsureWhere(s)) && widget.store.projects.contains(target);
+    final onProject = sure ? ' · ${projectLabel(target!)}' : '…';
+    // Kept with the project picked, else the one it's about, also when it reads like work to start now.
+    Json keep(String action) => {'action': action, if (picked != null || (decision != 'idea' && widget.store.allProjects.contains(project))) 'project': target};
     Future<void> start() async {
       final c = sure
-          ? <String, dynamic>{'action': 'start', 'project': project}
-          : await askWhere(context, widget.store, guess: project, newName: newNameOf(s), basedOn: basedOnOf(s));
+          ? <String, dynamic>{'action': 'start', 'project': target}
+          : await askWhere(context, widget.store, guess: target, newName: newNameOf(s), basedOn: basedOnOf(s));
       if (c != null && mounted) await _act(c);
     }
     Future<void> startNew() async {

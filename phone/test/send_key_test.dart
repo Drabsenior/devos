@@ -105,7 +105,7 @@ void main() {
     expect(s.said, ['note: from the phone']);
   });
 
-  testWidgets('the note box and a new chat on the desktop', (t) async {
+  testWidgets('the note box on the desktop, also with a project picked', (t) async {
     final s = await _open(t, (s) => NoteBox(store: s));
     await t.enterText(find.byType(TextField), 'a thought');
     await _press(t, LogicalKeyboardKey.enter);
@@ -117,12 +117,11 @@ void main() {
     final w = await _open(t, (s) => Workspace(store: s));
     await t.tap(find.text('demo'));
     await t.pump(const Duration(milliseconds: 500));
-    expect(find.textContaining('⇧↵ to send'), findsOneWidget);
-    await t.enterText(find.widgetWithText(TextField, 'Ask, or say what to build…'), 'why is it slow?');
+    await t.enterText(find.widgetWithText(TextField, 'Type or talk…'), 'why is it slow?');
     await _press(t, LogicalKeyboardKey.enter, holding: LogicalKeyboardKey.metaLeft);
     expect(w.said, isEmpty);
     await _shiftEnter(t);
-    expect(w.said, ['chat: why is it slow?']);
+    expect(w.said, ['note: why is it slow?']);
   });
 
   testWidgets('New task: starts it, not queued', (t) async {

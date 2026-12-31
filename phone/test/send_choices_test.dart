@@ -57,7 +57,7 @@ Future<void> _settle(WidgetTester tester) async {
   }
 }
 
-Future<_Mac> _open(WidgetTester tester, {bool sheet = false}) async {
+Future<_Mac> _open(WidgetTester tester, {bool sheet = false, ValueNotifier<String?>? picked}) async {
   SharedPreferences.setMockInitialValues({});
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(1000, 800);
@@ -66,7 +66,7 @@ Future<_Mac> _open(WidgetTester tester, {bool sheet = false}) async {
     ..synced = true
     ..projects = ['demo']
     ..projectDetails = [{'name': 'demo'}, {'name': 'general'}];
-  await tester.pumpWidget(MaterialApp(home: sheet ? Scaffold(floatingActionButton: AddFab(store: s)) : NoteBox(store: s)));
+  await tester.pumpWidget(MaterialApp(home: sheet ? Scaffold(floatingActionButton: AddFab(store: s)) : NoteBox(store: s, project: picked)));
   if (sheet) {
     await tester.tap(find.byTooltip('Add'));
     await tester.pumpAndSettle();
@@ -84,6 +84,26 @@ Future<void> _send(WidgetTester tester, String text) async {
 }
 
 void main() {
+  testWidgets('a project picked beside the box: the note is for it, whatever DevOS guessed', (tester) async {
+    final picked = ValueNotifier<String?>('shop');
+    final s = await _open(tester, picked: picked);
+    s.projects = ['demo', 'shop'];
+    expect(find.text('New note in shop'), findsOneWidget);
+    await _send(tester, 'a dark mode');
+    s.sorted('idea');
+    await _settle(tester);
+    await tester.tap(find.text('Other…'));
+    await _settle(tester);
+    expect(find.text('Start task · shop'), findsOneWidget);
+    await tester.tap(find.text('Keep as note'));
+    await _settle(tester);
+    expect(s.did, [{'action': 'idea', 'project': 'shop'}]);
+    // Unpicked, DevOS's guess again.
+    picked.value = null;
+    await _settle(tester);
+    expect(find.text('New note'), findsOneWidget);
+  });
+
   testWidgets("the Mac's note box: the words stay, then the buttons; Keep as note says where, and opens it", (tester) async {
     final s = await _open(tester);
     await _send(tester, 'a dark mode');

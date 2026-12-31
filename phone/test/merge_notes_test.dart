@@ -118,6 +118,44 @@ void main() {
     expect(find.text('Notes'), findsOneWidget);
   });
 
+  testWidgets("narrow the notes being ticked to one project: what's ticked stays ticked", (tester) async {
+    final store = _with();
+    await _open(tester, NotesScreen(store: store));
+    expect(find.byType(DropdownButton<String>), findsNothing);   // only while picking
+    await tester.tap(find.byTooltip('Merge or build several notes'));
+    await tester.pumpAndSettle();
+    Future<void> choose(String project) async {
+      await tester.tap(find.byType(DropdownButton<String>));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(project).last);
+      await tester.pumpAndSettle();
+    }
+
+    await tester.tap(find.text('Note a'));
+    await tester.pump();
+    await choose('shop-app');
+    expect(find.text('Note a'), findsNothing);
+    expect(find.text('Note b'), findsOneWidget);
+    expect(find.text('Note c'), findsOneWidget);
+    await tester.tap(find.text('Note b'));
+    await tester.pump();
+    expect(find.text('2 notes from 2 projects'), findsOneWidget);   // the hidden one counts
+    await choose('shop-web');
+    expect(find.text('Note a'), findsOneWidget);
+    expect(find.text('Note b'), findsNothing);
+    await choose('All projects');
+    expect(find.text('Note c'), findsOneWidget);
+    expect(store.picking, {'a', 'b'});
+
+    // Closing the picking leaves the Notes page as it was.
+    await choose('shop-app');
+    await tester.tap(find.byType(CloseButton));
+    await tester.pumpAndSettle();
+    expect(find.byType(DropdownButton<String>), findsNothing);
+    expect(find.text('Note a'), findsOneWidget);
+    expect(find.textContaining('Filtered'), findsNothing);
+  });
+
   testWidgets('a merged note shows both projects, and is under each', (tester) async {
     final store = _with();
     store.ideas['m'] = _note('m', 'shop-web', more: {'also_projects': ['shop-app']});

@@ -314,6 +314,7 @@ class _NotesScreenState extends State<NotesScreen> {
   final _q = TextEditingController();
   late String _when = widget.when; // today (on by default), yesterday, week (7 days), month (30 days), any
   String? _proj;
+  bool _projForPicking = false;   // [_proj] was chosen over the notes being ticked: it goes when the picking ends
   bool _voice = false;
   bool _datePicked = false;
   /// Today is only what it opens on: unless you picked the date, a search, a project, Voice or picking notes for a
@@ -432,6 +433,38 @@ class _NotesScreenState extends State<NotesScreen> {
     _when = 'any';
     _proj = null;
     _voice = false;
+  }
+
+  /// Over the notes being ticked to merge: only one project's. The same filter as "View and filter" has, so what you
+  /// ticked stays ticked whatever it shows.
+  Widget _projectDropdown(BuildContext context, List<Json> all) {
+    // The chosen one stays listed when its last note has gone, so that the menu can still show it.
+    final projects = {for (final i in all) ...projectsOf(i), ?_proj}.toList()..sort((a, b) => projectLabel(a).compareTo(projectLabel(b)));
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      child: InputDecorator(
+        decoration: InputDecoration(
+          isDense: true,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+          prefixIcon: const Icon(Icons.folder_outlined, size: 20),
+          border: OutlineInputBorder(borderRadius: rounded(context, 24)),
+        ),
+        child: DropdownButtonHideUnderline(
+          child: DropdownButton<String>(
+            value: _proj ?? '',
+            isExpanded: true,
+            items: [
+              const DropdownMenuItem(value: '', child: Text('All projects')),
+              for (final p in projects) DropdownMenuItem(value: p, child: Text(projectLabel(p), overflow: TextOverflow.ellipsis)),
+            ],
+            onChanged: (v) => setState(() {
+              _proj = v == null || v.isEmpty ? null : v;
+              _projForPicking = _proj != null;
+            }),
+          ),
+        ),
+      ),
+    );
   }
 
   /// The other views and the filters, from the bottom of the screen: the page itself starts with your notes.
@@ -613,6 +646,10 @@ class _NotesScreenState extends State<NotesScreen> {
         final theme = Theme.of(context);
         final picking = store.picking != null;   // notes for a batch or a merge: only those that can still be built
         if (picking && _tab == 'projects') _tab = 'recent';
+        if (!picking && _projForPicking) {
+          _proj = null;
+          _projForPicking = false;
+        }
         final merging = store.pickingToMerge;
         final all = store.ideas.values.where((i) => !inDone(i) && (!picking || (merging ? i['status'] == 'idea' : pickable(store, i)))).toList();
         // A search or a filter still finds what's in Done, apart from the rest.
@@ -686,6 +723,7 @@ class _NotesScreenState extends State<NotesScreen> {
           }(),
           body: Column(
             children: [
+              if (picking && !justPicking(context)) _projectDropdown(context, all),
               Expanded(
                 child: RefreshIndicator(
                   onRefresh: () async {

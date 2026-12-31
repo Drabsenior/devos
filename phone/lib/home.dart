@@ -7,7 +7,7 @@ import 'batch_screen.dart' show BatchCard, BatchScreen, batchLine;
 import 'compose.dart';
 import 'reminders_screen.dart';
 import 'ideas_screen.dart'
-    show NotesScreen, NoteTile, addedLabel, addedText, ProjectsListScreen, noteRank, projectLabel, swipeNote, priorityIcons, onList;
+    show NotesScreen, NoteTile, addedLabel, ProjectsListScreen, byRecent, lastActive, projectLabel, swipeNote, priorityIcons, onList;
 import 'note_screen.dart' show showNote;
 import 'phone_notes.dart';
 import 'phone_run_screen.dart';
@@ -143,8 +143,7 @@ class HomeScreen extends StatelessWidget {
       final onWaiting = {for (final w in (store.waits?['steps'] as List?) ?? const []) (w as Json)['task_id']};
       final dueNotes = store.ideas.values
           .where((i) => i['due'] == true && !(onWaiting.contains(i['task_id']) && '${nextStepOf(i)?['ask'] ?? ''}'.isEmpty))
-          .toList()
-        ..sort((a, b) => noteRank(a).compareTo(noteRank(b)));
+          .toList();
       final dueReminders = store.reminders.values.where((r) => r['due'] == true).toList();
       final decide = store.inboxItems.where((i) => ['new', 'note'].contains(i['status'])).length;
       final kept = keptOnPhone(store).where((k) => k.$1 > 0).toList();
@@ -262,7 +261,8 @@ class HomeScreen extends StatelessWidget {
                   ),
               ]);
       // Notes and reminders that came back, by name, each saying where it stands: the first few, the rest behind Show more.
-      final back = dueReminders.length + dueNotes.length;
+      final cameBack = [...dueReminders, ...dueNotes]..sort(byRecent);
+      final back = cameBack.length;
       final reminders = back == 0
           ? const SizedBox.shrink()
           : FoldedSection(
@@ -270,15 +270,15 @@ class HomeScreen extends StatelessWidget {
               builder: (open) => [
                 section('Reminders', back, 'Things you wrote down that DevOS brings back until they are done.'),
                 ...[
-                  for (final r in dueReminders)
-                    _DueCard(
-                      icon: Icons.notifications_active_outlined,
-                      title: '${r['title']}',
-                      sub: ['Your reminder', if (r['due_at'] != null) dueWhen(daysUntil(r['due_at'] as String)).toLowerCase() else addedText(r['created_at'] as String?)].join(' · '),
-                      onTap: () => go(RemindersScreen(store: store)),
-                    ),
-                  for (final i in dueNotes)
-                    Padding(
+                  for (final i in cameBack)
+                    if (store.reminders.containsKey(i['id']))
+                      _DueCard(
+                        icon: Icons.notifications_active_outlined,
+                        title: '${i['title']}',
+                        sub: ['Your reminder', if (i['due_at'] != null) dueWhen(daysUntil(i['due_at'] as String)).toLowerCase(), addedLabel(lastActive(i))].join(' · '),
+                        onTap: () => go(RemindersScreen(store: store)),
+                      )
+                    else Padding(
                       padding: spaced(context, const EdgeInsets.only(bottom: 8)),
                       // One whose build has ended says what it needs you for, with the buttons for it (asked 2026-12-28).
                       child: swipeNote(context, store, i, radius: 20, nextStepOf(i) != null ? NextStepCard(store: store, idea: i, onHome: true) : Card(
@@ -298,7 +298,7 @@ class HomeScreen extends StatelessWidget {
       final ready = store.ideas.values
           .where((i) => const {'task', 'fix'}.contains(i['kind']) && i['status'] == 'idea' && i['has_code'] == true && i['due'] != true)
           .toList()
-        ..sort((a, b) => noteRank(a).compareTo(noteRank(b)));
+        ..sort(byRecent);
       final readyToStart = ready.isEmpty
           ? const <Widget>[]
           : [
@@ -314,7 +314,7 @@ class HomeScreen extends StatelessWidget {
                   child: ListTile(
                     leading: Icon(i['kind'] == 'fix' ? Icons.build_outlined : Icons.task_alt, color: theme.colorScheme.primary),
                     title: Text('${i['title']}', maxLines: 2, overflow: TextOverflow.ellipsis),
-                    subtitle: Text([addedLabel(i['created_at'] as String?), projectLabel(i['project']), 'open to start it'].where((x) => x.isNotEmpty).join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis),
+                    subtitle: Text([addedLabel(lastActive(i)), projectLabel(i['project']), 'open to start it'].where((x) => x.isNotEmpty).join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () => showNote(context, store, i['id'] as String),
                   ),

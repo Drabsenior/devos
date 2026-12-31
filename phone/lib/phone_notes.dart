@@ -11,6 +11,7 @@ import 'clock.dart';
 import 'busy.dart';
 import 'kept.dart';
 import 'look.dart';
+import 'send_key.dart';
 import 'start_where.dart' show offerCopy;
 import 'store.dart';
 
@@ -113,14 +114,14 @@ class _PhoneNotesScreenState extends State<PhoneNotesScreen> {
     final c = store.draftText('memo:${k.cid}', original: heard);
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => SendKey(onSend: () => Navigator.pop(ctx, true), child: AlertDialog(
         title: const Text('What you said'),
         content: TextField(controller: c, minLines: 3, maxLines: 10, autofocus: true, decoration: const InputDecoration(border: OutlineInputBorder())),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save')),
         ],
-      ),
+      )),
     );
     if (ok == true && c.text.trim().isNotEmpty) store.setPhoneText(k, c.text, edited: k.edited || c.text.trim() != heard.trim());
     if (ok != null) c.done();

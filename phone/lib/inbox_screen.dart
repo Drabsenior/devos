@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import 'ideas_screen.dart';
 import 'screens.dart';
+import 'send_key.dart';
 import 'note_screen.dart' show showNote, NoteScreen;
 import 'busy.dart';
 import 'choices.dart' show confirmTakeBack;
@@ -118,7 +119,7 @@ class _CaptureBarState extends State<CaptureBar> {
   }
 
   @override
-  Widget build(BuildContext context) => MicShown(talk: _talk, owner: _key, child: ListenableBuilder(listenable: _talk, builder: (context, _) => _bar(context)));
+  Widget build(BuildContext context) => SendKey(onSend: _add, child: MicShown(talk: _talk, owner: _key, child: ListenableBuilder(listenable: _talk, builder: (context, _) => _bar(context))));
 
   Widget _bar(BuildContext context) {
     final typing = _typing(context);
@@ -155,8 +156,8 @@ class _CaptureBarState extends State<CaptureBar> {
                       focusNode: _focus,
                       minLines: 1,
                       maxLines: 4,
-                      keyboardType: TextInputType.text,   // wraps long lines; Enter sends
-                      textInputAction: TextInputAction.send,
+                      keyboardType: writingKeyboard,   // wraps long lines; Enter sends on the phone, Shift+Enter on the Mac
+                      textInputAction: writingAction(TextInputAction.send),
                       onSubmitted: (_) => _add(),
                       textCapitalization: TextCapitalization.sentences,
                       decoration: InputDecoration(hintText: widget.hint),
@@ -229,7 +230,7 @@ class _ThoughtCardState extends State<ThoughtCard> {
     final heard = widget.item['transcript'] as String?;
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => SendKey(onSend: () => Navigator.pop(ctx, true), child: AlertDialog(
         title: const Text('Edit'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -246,7 +247,7 @@ class _ThoughtCardState extends State<ThoughtCard> {
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save and sort again')),
         ],
-      ),
+      )),
     );
     final text = c.text.trim(), changed = text.isNotEmpty && text != c.original.trim();
     if (ok == true && changed && mounted) {

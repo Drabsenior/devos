@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import 'ideas_screen.dart' show projectLabel;
 import 'screens.dart' show WhereChoice;
+import 'send_key.dart';
 import 'store.dart';
 
 /// Under this DevOS asks instead of using its guess (the Mac's SURE, ADR 0012).
@@ -116,7 +117,8 @@ class _NewProjectState extends State<_NewProject> {
     final name = _name.text.trim();
     final taken = widget.store.projects.contains(name);
     final ok = !taken && RegExp(r'^[a-z0-9][a-z0-9-]{1,39}$').hasMatch(name);
-    return AlertDialog(
+    void create() => Navigator.pop(context, {'action': 'new_project', 'project': name, if (_from.isNotEmpty) 'based_on': _from});
+    return SendKey(onSend: ok ? create : null, child: AlertDialog(
       title: const Text('New project'),
       content: SingleChildScrollView(
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -146,10 +148,10 @@ class _NewProjectState extends State<_NewProject> {
       actions: [
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
         FilledButton(
-          onPressed: ok ? () => Navigator.pop(context, {'action': 'new_project', 'project': name, if (_from.isNotEmpty) 'based_on': _from}) : null,
+          onPressed: ok ? create : null,
           child: const Text('Create and start'),
         ),
       ],
-    );
+    ));
   }
 }

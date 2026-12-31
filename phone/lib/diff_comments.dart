@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'busy.dart';
 import 'memo.dart';
 import 'phone_notes.dart' show tellSent;
+import 'send_key.dart';
 import 'store.dart';
 
 /// One line of a file's diff, with its number in the old and the new version of the file.
@@ -350,7 +351,7 @@ class _CommentBoxState extends State<CommentBox> {
             const SizedBox(height: 12),
             Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
               Expanded(
-                child: TextField(
+                child: SendKey(onSend: busy ? null : () => _close(_text.text), child: TextField(
                   controller: _text,
                   autofocus: !_had,
                   minLines: 1,
@@ -361,7 +362,7 @@ class _CommentBoxState extends State<CommentBox> {
                     border: const OutlineInputBorder(),
                     hintText: _recording ? 'Listening… tap stop when done' : _hearing ? 'Turning it into text…' : "What's wrong here?",
                   ),
-                ),
+                )),
               ),
               const SizedBox(width: 4),
               IconButton(

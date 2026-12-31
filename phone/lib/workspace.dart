@@ -9,7 +9,7 @@ import 'package:flutter/services.dart';
 
 import 'activities_screen.dart' show ActivityScreen, ActivitiesScreen;
 import 'compose.dart' show NoteBox;
-import 'ideas_screen.dart' show DoneScreen, addedLabel, inDone, onList, priorityIcons, projectLabel, statusLabel;
+import 'ideas_screen.dart' show DoneScreen, addedLabel, byRecent, inDone, lastActive, onList, priorityIcons, projectLabel, statusLabel;
 import 'jobs_screen.dart' show investigationQueue;
 import 'kept.dart' show Sent;
 import 'memo.dart';
@@ -22,6 +22,7 @@ import 'diff_comments.dart';
 import 'folded.dart';
 import 'look.dart';
 import 'note_screen.dart' show NoteScreen;
+import 'send_key.dart';
 import 'notices.dart' show openAsker;
 import 'preview_screen.dart';
 import 'prompts_screen.dart' show ago;
@@ -437,20 +438,19 @@ class WorkspaceState extends State<Workspace> {
   Widget _rightPanel(ThemeData theme) {
     final p = _project, np = _notesProject;
     final needs = store.openNeeds, approvals = store.pending();
-    final stuck = store.tasks.values.where((t) => t['status'] == 'needs_you').toList();
+    final stuck = store.sortedTasks.where((t) => t['status'] == 'needs_you').toList();
     final threads = p == null ? const <Json>[] : store.threads.where((t) => t['project'] == p && t['status'] == 'open').toList();
-    // Every open note, or the picked project's: due reminders first, then the newest.
-    final notes = store.ideas.values.where((i) => (np == null || i['project'] == np) && (i['due'] == true || onList(i))).toList()
-      ..sort((a, b) {
-        final due = (b['due'] == true ? 1 : 0) - (a['due'] == true ? 1 : 0);
-        return due != 0 ? due : '${b['created_at']}'.compareTo('${a['created_at']}');
-      });
+    // Every open note, or the picked project's.
+    final notes = store.ideas.values.where((i) => (np == null || i['project'] == np) && (i['due'] == true || onList(i))).toList();
     // Written, but not a note yet: being sorted, or waiting for your pick (2026-12-30: DevOS closed before the pick, and the
     // note was nowhere here).
     final unfiled = store.inboxItems.where((i) => _unfiled.containsKey(i['status']) && (np == null || _guess(i) == np)).toList();
+    // In one list, the most recent on top whatever it is (asked 2026-12-30): neither those nor due reminders are moved up.
+    final rows = [...unfiled, ...notes]..sort(byRecent);
+    final waitsHere = {for (final i in unfiled) i['id']};
     final doneNotes = store.ideas.values.where((i) => (np == null || i['project'] == np) && inDone(i)).length;
     final due = p == null ? const <Json>[] : ((store.due?['items'] as List?) ?? const []).cast<Json>().where((i) => i['project'] == p).toList();
-    final running = store.tasks.values.where((t) => runningStatuses.contains(t['status'])).toList();
+    final running = store.sortedTasks.where((t) => runningStatuses.contains(t['status'])).toList();
     final investigating = store.activities.values.where((a) => a['investigate'] == 'running').toList(), inLine = investigationQueue(store);
     final openTask = _open != null && _open!.startsWith('task:') ? store.tasks[_open!.substring(5)] : null;
     final taskStates = store.tasks.values.where((t) => t['project'] == p).map((t) => '${t['id']}${t['status']}').join();
@@ -489,11 +489,12 @@ class WorkspaceState extends State<Workspace> {
       ),
       _Fold(
         title: 'Notes',
-        count: notes.length + unfiled.length,
+        count: rows.length,
         children: [
           Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: WaitingLines(store: store, to: 'notes')),
-          for (final i in unfiled)
-            _Line(
+          if (rows.isEmpty) const _Quiet('No open notes.'),
+          for (final i in rows)
+            if (waitsHere.contains(i['id'])) _Line(
               i['source'] == 'voice' ? Icons.mic_none : Icons.edit_note,
               '${i['text'] ?? ''}'.trim().isEmpty ? 'Voice memo' : (i['text'] as String).trim(),
               [
@@ -502,16 +503,14 @@ class WorkspaceState extends State<Workspace> {
                 addedLabel(i['created_at'] as String?),
               ].where((x) => x.isNotEmpty).join(' · '),
               () => _push(NoteScreen(store: store, inboxId: i['id'] as String)),
-            ),
-          if (notes.isEmpty && unfiled.isEmpty) const _Quiet('No open notes.'),
-          for (final i in notes)
-            _Line(
+            )
+            else _Line(
               i['due'] == true ? Icons.notifications_active_outlined : priorityIcons[i['priority']] ?? Icons.notes,
               i['title'] as String? ?? 'Note',
               [
                 if (np == null) projectLabel(i['project']),
                 if (nextStepOf(i) case final n?) nextStepLine(n) else if (i['due'] == true) 'reminder' else if (i['status'] != 'idea') statusLabel(i),
-                if (i['created_at'] != null) addedLabel(i['created_at'] as String),
+                if (addedLabel(lastActive(i)) case final at when at.isNotEmpty) at,
               ].join(' · '),
               () => _select('note:${i['id']}'),
             ),
@@ -702,9 +701,8 @@ class _NewChatState extends State<_NewChat> {
               style: theme.textTheme.bodySmall,
             ),
             const SizedBox(height: 14),
-            CallbackShortcuts(
+            SendKey(onSend: _busy || _recording || _hearing ? null : _send, child: CallbackShortcuts(
               bindings: {
-                const SingleActivator(LogicalKeyboardKey.enter, meta: true): _send,
                 const SingleActivator(LogicalKeyboardKey.keyD, meta: true, shift: true): _mic,
               },
               child: TextField(
@@ -723,13 +721,13 @@ class _NewChatState extends State<_NewChat> {
                   contentPadding: const EdgeInsets.all(16),
                 ),
               ),
-            ),
+            )),
             WaitingLines(store: widget.store, to: 'new-chat'),
             const SizedBox(height: 10),
             Row(children: [
               ClaudeChip(store: widget.store, chat: true, project: p, draft: _pick, onDraft: (x) => setState(() => _pick = x)),
               const SizedBox(width: 10),
-              Text('⌘↵ to send · ⌘⇧D to talk', style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.outline)),
+              Text('⇧↵ to send · ⌘⇧D to talk', style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.outline)),
               const Spacer(),
               IconButton(
                 tooltip: _recording ? 'Stop and turn it into text (⌘⇧D)' : 'Say it (⌘⇧D)',

@@ -19,6 +19,7 @@ import 'note_screen.dart' show showNote;
 import 'project_picker.dart' show pickProject;
 import 'project_screen.dart' show showProject;
 import 'screens.dart' show ApprovalCard, ClaudeAsksCard, ConnectionChip, TaskScreen;
+import 'send_key.dart';
 import 'store.dart';
 
 // ---- In a few words, for Home and the menu ----
@@ -913,20 +914,26 @@ class _SaySheetState extends State<_SaySheet> {
   @override
   Widget build(BuildContext context) => MicShown(talk: _talk, owner: _key, child: _sheet(context));
 
+  void _done() {
+    final t = _text.text.trim();
+    _text.done();   // it's in the question's own box now, which keeps it
+    Navigator.pop(context, t);
+  }
+
   Widget _sheet(BuildContext context) => Padding(
         padding: EdgeInsets.fromLTRB(20, 0, 20, 16 + MediaQuery.viewInsetsOf(context).bottom),
         child: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             Text(widget.question, style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 12),
-            TextField(
+            SendKey(onSend: _talk.recordingFor(_key) || _talk.hearing(_key) ? null : _done, child: TextField(
               controller: _text,
               autofocus: true,
               minLines: 2,
               maxLines: 6,
               textCapitalization: TextCapitalization.sentences,
               decoration: const InputDecoration(border: OutlineInputBorder(), hintText: 'Write it, or tap the microphone'),
-            ),
+            )),
             if (_error != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error))),
             const SizedBox(height: 12),
             Row(children: [
@@ -943,11 +950,7 @@ class _SaySheetState extends State<_SaySheet> {
               FilledButton(
                 onPressed: _talk.recordingFor(_key) || _talk.hearing(_key)
                     ? null
-                    : () {
-                        final t = _text.text.trim();
-                        _text.done();   // it's in the question's own box now, which keeps it
-                        Navigator.pop(context, t);
-                      },
+                    : _done,
                 child: const Text('Done'),
               ),
             ]),

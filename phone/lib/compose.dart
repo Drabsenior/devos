@@ -12,6 +12,7 @@ import 'memo.dart' show dictate, kCutShort;
 import 'run_status.dart' show ClaudeChip;
 import 'screens.dart' show TaskScreen, WhereChoice;
 import 'note_screen.dart';
+import 'send_key.dart';
 import 'start_where.dart';
 import 'look.dart';
 import 'talking.dart';
@@ -564,7 +565,9 @@ class _ComposeState extends State<_Compose> {
       if (!labels.contains('Chat')) ('Chat', Icons.forum_outlined, () => _act(keep('chat'))),
       if (!labels.contains('Keep as note')) ('Keep as note', Icons.sticky_note_2_outlined, () => _act(keep('idea'))),
     ];
-    return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+    // In the words' box, Shift+Enter is the first button.
+    final first = [...buttons, ...more].firstOrNull?.$3;
+    return SendKey(onSend: waiting || adding || _busy || words.isEmpty ? null : first, child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
       if (item?['partial'] == 1)
         Padding(
           padding: const EdgeInsets.only(bottom: 6),
@@ -628,7 +631,7 @@ class _ComposeState extends State<_Compose> {
         ],
       ],
       if (_error != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_error!, style: TextStyle(color: theme.colorScheme.error))),
-    ]);
+    ]));
   }
 
   /// The words as they come while you talk.
@@ -668,8 +671,8 @@ class _ComposeState extends State<_Compose> {
             readOnly: rec,
             minLines: 4,
             maxLines: 12,
-            keyboardType: TextInputType.text,   // wraps long lines; Enter sends instead of a new line
-            textInputAction: TextInputAction.send,
+            keyboardType: writingKeyboard,   // wraps long lines; Enter sends on the phone, Shift+Enter on the Mac
+            textInputAction: writingAction(TextInputAction.send),
             onSubmitted: (_) => rec ? null : _send(),
             textCapitalization: TextCapitalization.sentences,
             decoration: InputDecoration(
@@ -735,7 +738,7 @@ class _ComposeState extends State<_Compose> {
     _showing((ModalRoute.isCurrentOf(context) ?? true) && _offline == null && _sent == null && _held == null);
     final typing = (_focus.hasFocus && MediaQuery.viewInsetsOf(context).bottom > 0) || _text.text.trim().isNotEmpty;
     if (_offline != null) {
-      return Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 16), child: SafeArea(top: false, child: _offlineView(theme)));
+      return Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 16), child: SafeArea(top: false, child: SendKey(onSend: _transcribingHere || (_words?.text.trim() ?? '').isEmpty ? null : _saveOffline, child: _offlineView(theme))));
     }
     if (_sent != null) {
       return Padding(
@@ -764,9 +767,9 @@ class _ComposeState extends State<_Compose> {
         ),
       );
     }
-    if (widget.inline) return _pageBox(theme, rec, d);
+    if (widget.inline) return SendKey(onSend: _busy || rec ? null : _send, child: _pageBox(theme, rec, d));
     if (rec) return _listening(theme);
-    return Padding(
+    return SendKey(onSend: _busy ? null : _send, child: Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
       child: SafeArea(
         top: false,
@@ -778,8 +781,8 @@ class _ComposeState extends State<_Compose> {
                       focusNode: _focus,
                       minLines: 1,
                       maxLines: 6,
-                      keyboardType: TextInputType.text,   // wraps long lines; Enter sends instead of a new line
-                      textInputAction: TextInputAction.send,
+                      keyboardType: writingKeyboard,   // wraps long lines; Enter sends on the phone, Shift+Enter on the Mac
+                      textInputAction: writingAction(TextInputAction.send),
                       onSubmitted: (_) => _send(),
                       textCapitalization: TextCapitalization.sentences,
                       decoration: const InputDecoration(hintText: 'Type or talk…'),
@@ -812,7 +815,7 @@ class _ComposeState extends State<_Compose> {
           if (_error != null) Padding(padding: const EdgeInsets.only(top: 8, left: 8), child: Text(_error!, style: TextStyle(color: theme.colorScheme.error))),
         ]),
       ),
-    );
+    ));
   }
 }
 

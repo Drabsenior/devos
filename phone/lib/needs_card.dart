@@ -9,6 +9,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'busy.dart';
 import 'choices.dart';
 import 'phone_notes.dart' show WaitingLines;
+import 'send_key.dart';
 import 'store.dart';
 
 /// Typing in a card scrolls its buttons into view too, not only the line you're on: send without closing the keyboard.
@@ -70,14 +71,14 @@ class _NeedCardState extends State<NeedCard> with AutomaticKeepAliveClientMixin 
     if (why.text.isEmpty) why.text = _draft?.text ?? '';
     final ok = await showDialog<bool>(
       context: context,
-      builder: (c) => AlertDialog(
+      builder: (c) => SendKey(onSend: () => Navigator.pop(c, true), child: AlertDialog(
         title: const Text("Can't do this one?"),
         content: TextField(controller: why, autofocus: true, maxLines: 3, decoration: const InputDecoration(hintText: 'Why, or what to do instead (optional)')),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Back')),
           FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text("Tell Claude")),
         ],
-      ),
+      )),
     );
     final note = why.text.trim();
     try {
@@ -115,7 +116,18 @@ class _NeedCardState extends State<NeedCard> with AutomaticKeepAliveClientMixin 
       );
     }
     final steps = (n['steps'] as String? ?? '').trim();
-    return Card(
+    Future<void> save() async {
+      if (_text.text.trim().isEmpty) throw Exception('Type the value first');
+      await _answer('value', value: _text.text.trim());
+    }
+    Future<void> send() async {
+      // What's picked, then anything typed beside it.
+      final said = [if (_picked.isNotEmpty) pickedAnswers(_options, _picked), if (_text.text.trim().isNotEmpty) _text.text.trim()].join('\n');
+      if (said.isEmpty) throw Exception(_options.isEmpty ? 'Type your answer first' : 'Pick an answer first, or type your own');
+      await _answer('answer', note: said);
+    }
+    Future<void> done() => _answer('done', note: _text.text.trim().isEmpty ? null : _text.text.trim());
+    return SendKey(onSend: kind == 'env' ? save : kind == 'info' ? send : done, child: Card(
       margin: const EdgeInsets.fromLTRB(12, 6, 12, 6),
       color: theme.colorScheme.secondaryContainer.withValues(alpha: 0.5),
       child: Padding(
@@ -168,32 +180,24 @@ class _NeedCardState extends State<NeedCard> with AutomaticKeepAliveClientMixin 
           Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
             if (kind == 'env') ...[
               BusyButton(
-                onPressed: () async {
-                  if (_text.text.trim().isEmpty) throw Exception('Type the value first');
-                  await _answer('value', value: _text.text.trim());
-                },
+                onPressed: save,
                 icon: Icons.save_outlined,
                 label: Text('Save to $file'),
               ),
               BusyButton.text(onPressed: () => _answer('added'), label: const Text('I added it myself')),
             ] else if (kind == 'info')
               BusyButton(
-                onPressed: () async {
-                  // What's picked, then anything typed beside it.
-                  final said = [if (_picked.isNotEmpty) pickedAnswers(_options, _picked), if (_text.text.trim().isNotEmpty) _text.text.trim()].join('\n');
-                  if (said.isEmpty) throw Exception(_options.isEmpty ? 'Type your answer first' : 'Pick an answer first, or type your own');
-                  await _answer('answer', note: said);
-                },
+                onPressed: send,
                 icon: Icons.send,
                 label: const Text('Send'),
               )
             else
-              BusyButton(onPressed: () => _answer('done', note: _text.text.trim().isEmpty ? null : _text.text.trim()), icon: Icons.check, label: const Text('Done')),
+              BusyButton(onPressed: done, icon: Icons.check, label: const Text('Done')),
             BusyButton.text(onPressed: _cant, label: const Text("Can't")),
           ]),
           WaitingLines(store: widget.store, to: 'need:$_id'),
         ]),
       ),
-    );
+    ));
   }
 }

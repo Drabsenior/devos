@@ -2,7 +2,7 @@
 // stand. Finished and dropped things are folded away.
 import 'package:flutter/material.dart';
 
-import 'ideas_screen.dart' show NoteTile, noteRank, projectLabel, projectsOf, statusLabels, general, swipeNote, inDone, onList, bringBackButton;
+import 'ideas_screen.dart' show NoteTile, byRecent, projectLabel, projectsOf, statusLabels, general, swipeNote, inDone, onList, bringBackButton;
 import 'screens.dart' as s show TaskScreen, statusLabel, taskTrailing, taskWorksIn, newTask, ConnectionChip, DontAskSwitch, EnvSwitch;
 import 'activities_screen.dart';
 import 'done.dart' show taskOpen;
@@ -33,7 +33,7 @@ class ProjectScreen extends StatelessWidget {
           final theme = Theme.of(context);
           final tasks = store.sortedTasks.where((t) => s.taskWorksIn(t, project)).toList();
           final notes = store.ideas.values.where((i) => projectsOf(i).contains(project)).toList()
-            ..sort((a, b) => noteRank(a).compareTo(noteRank(b)));
+            ..sort(byRecent);
           final finished = tasks.where((t) => !taskOpen(t)).toList();
           final hasCode = store.projects.contains(project);
           final detail = store.projectDetails.where((p) => p['name'] == project).firstOrNull;

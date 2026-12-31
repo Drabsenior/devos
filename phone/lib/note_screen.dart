@@ -23,6 +23,7 @@ import 'next_step.dart' show NextStepCard;
 import 'phone_notes.dart' show tellSent;
 import 'project_picker.dart';
 import 'scroll_down.dart';
+import 'send_key.dart';
 import 'start_where.dart' show askWhere;
 import 'checked.dart' show CheckCard;
 import 'run_status.dart' show ClaudeChips, StopControl;
@@ -137,7 +138,7 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
     final text = store.draftText('edit:$id', original: idea['text'] as String);
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => SendKey(onSend: () => Navigator.pop(ctx, true), child: AlertDialog(
         title: const Text('Edit note'),
         content: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -150,7 +151,7 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save')),
         ],
-      ),
+      )),
     );
     if (ok == true && mounted) {
       await _do(() async {
@@ -983,17 +984,17 @@ class _ChatPrefsSheetState extends State<ChatPrefsSheet> {
           ),
       ]),
       const SizedBox(height: 8),
-      TextField(
+      SendKey(onSend: () => _save({'scope': scope, 'presets': on, 'text': words.text}), child: TextField(
         controller: words,
         minLines: 1,
         maxLines: 3,
-        textInputAction: TextInputAction.done,
+        textInputAction: writingAction(TextInputAction.done),
         decoration: const InputDecoration(hintText: 'In your own words, e.g. "use birr for money examples"', isDense: true),
         onSubmitted: (t) => _save({'scope': scope, 'presets': on, 'text': t}),
         onTapOutside: (_) {
           if (words.text != '${s?['text'] ?? ''}') _save({'scope': scope, 'presets': on, 'text': words.text});
         },
-      ),
+      )),
     ]);
   }
 

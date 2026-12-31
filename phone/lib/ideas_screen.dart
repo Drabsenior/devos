@@ -12,6 +12,7 @@ import 'compose.dart' show AddFab;
 import 'inbox_screen.dart' show ThoughtCard, showError;
 import 'look.dart';
 import 'screens.dart';
+import 'send_key.dart';
 import 'store.dart';
 import 'checked.dart' show CheckLine;
 import 'swipe.dart';
@@ -281,6 +282,14 @@ String dateLabel(String? iso) {
   return '${days[t.weekday - 1]} ${t.day} ${months[t.month - 1]}, ${clock(t)}';
 }
 
+/// When you last did something with a note: added it, changed it, or wrote in its conversation. Not a build ending or a
+/// reminder going off: those don't move it.
+String? lastActive(Json i) => (i['touched_at'] ?? i['created_at']) as String?;
+
+/// How every list of notes is sorted (asked 2026-12-30: the top one said 5 days, the next 36 minutes): the most recent on
+/// top, by the time shown on it. A due reminder isn't moved up. Only Today, Next and Planning are in your own order.
+int byRecent(Json a, Json b) => (lastActive(b) ?? '').compareTo(lastActive(a) ?? '');
+
 class NotesScreen extends StatefulWidget {
   const NotesScreen({super.key, required this.store, this.bottomBar, this.when = 'today', this.tab = 'recent'});
 
@@ -337,12 +346,12 @@ class _NotesScreenState extends State<NotesScreen> {
     return all.where((i) {
       if (_proj != null && !projectsOf(i).contains(_proj)) return false;
       if (_voice && (i['transcript'] == null || '${i['transcript']}'.isEmpty)) return false;
-      final at = DateTime.tryParse('${i['created_at'] ?? ''}')?.toLocal();
+      final at = DateTime.tryParse(lastActive(i) ?? '')?.toLocal();   // the time it's listed under
       if (from != null && (at == null || at.isBefore(from))) return false;
       if (to != null && !at!.isBefore(to)) return false;
       if (q.isNotEmpty && !'${i['title']} ${i['text']} ${projectsLabel(i)}'.toLowerCase().contains(q)) return false;
       return true;
-    }).toList()..sort((a, b) => '${b['created_at']}'.compareTo('${a['created_at']}'));
+    }).toList()..sort(byRecent);
   }
 
   Widget _filters(BuildContext context, List<Json> all, void Function(VoidCallback) change) {
@@ -489,7 +498,7 @@ class _NotesScreenState extends State<NotesScreen> {
     List<Json> inList(String p) =>
         open.where((i) => i['priority'] == p).toList()
           ..sort((a, b) => ((a['priority_rank'] as num?) ?? 1e9).compareTo((b['priority_rank'] as num?) ?? 1e9));
-    final unsorted = open.where((i) => i['priority'] == null).toList()..sort((a, b) => noteRank(a).compareTo(noteRank(b)));
+    final unsorted = open.where((i) => i['priority'] == null).toList()..sort(byRecent);
     const empty = {
       'today': 'Nothing for today yet. Tap the flag on a note below (or long-press any note) to put it here.',
       'next': 'Ready to do, after today.',
@@ -552,12 +561,12 @@ class _NotesScreenState extends State<NotesScreen> {
     ];
   }
 
-  /// Newest first, under the day they were added.
+  /// Newest first, under the day of each one's last activity.
   List<Widget> _byDay(List<Json> notes, Widget Function(String, [int?]) header) {
     String? day;
     return [
       for (final i in notes) ...[
-        if (DateTime.tryParse('${i['created_at']}')?.toLocal() case final t? when dayName(t) != day) header(day = dayName(t)),
+        if (DateTime.tryParse('${lastActive(i)}')?.toLocal() case final t? when dayName(t) != day) header(day = dayName(t)),
         NoteTile(store: widget.store, idea: i, showProject: true, underDay: true),
       ],
     ];
@@ -615,18 +624,18 @@ class _NotesScreenState extends State<NotesScreen> {
             byProject.putIfAbsent(p, () => []).add(i);
           }
         }
-        // Projects with something due or urgent first, then by name; "Unclassified" last.
+        // The project with the most recent note first; "Unclassified" last.
         final names = byProject.keys.toList()
           ..sort((a, b) {
             if ((a == general) != (b == general)) return a == general ? 1 : -1;
-            int best(String p) => byProject[p]!.where((i) => openStatuses.contains(i['status'])).map(noteRank).fold(99, (x, y) => x < y ? x : y);
-            final c = best(a).compareTo(best(b));
+            String last(String p) => byProject[p]!.where((i) => openStatuses.contains(i['status'])).map((i) => lastActive(i) ?? '').fold('', (x, y) => x.compareTo(y) > 0 ? x : y);
+            final c = last(b).compareTo(last(a));
             return c != 0 ? c : a.compareTo(b);
           });
-        final due = all.where((i) => i['due'] == true).toList()..sort((a, b) => noteRank(a).compareTo(noteRank(b)));
+        final due = all.where((i) => i['due'] == true).toList()..sort(byRecent);
         final dayAgo = DateTime.now().subtract(const Duration(hours: 24)).toUtc().toIso8601String();
         final added = all.where((i) => i['due'] != true && (i['created_at'] as String? ?? '').compareTo(dayAgo) > 0).toList()
-          ..sort((a, b) => (b['created_at'] as String).compareTo(a['created_at'] as String));
+          ..sort(byRecent);
         final decide = store.inboxItems.where((i) => ['new', 'note'].contains(i['status'])).toList();
         final onTheWay = store.inboxItems.where((i) => ['recording', 'transcribing', 'routing'].contains(i['status'])).toList();
         // The view it opens on leaves out dropped notes, as Recent does; a filter you set shows any state.
@@ -838,8 +847,6 @@ class _MergeBarState extends State<MergeBar> {
   }
 }
 
-int noteRank(Json i) => (i['due'] == true ? 0 : 10) + urgencies.indexOf(i['urgency'] as String? ?? 'someday');
-
 IconData _projectIcon(Store store, String p) {
   if (p == general) return Icons.inbox_outlined;
   final code = store.projectDetails.firstWhere((x) => x['name'] == p, orElse: () => {})['has_code'] == true;
@@ -881,7 +888,7 @@ class _ProjectNotesScreenState extends State<ProjectNotesScreen> {
     builder: (context, _) {
       final store = widget.store;
       final ideas = store.ideas.values.where((i) => projectsOf(i).contains(widget.project)).toList();
-      final shown = ideas.where(_shown).toList()..sort((a, b) => noteRank(a).compareTo(noteRank(b)));
+      final shown = ideas.where(_shown).toList()..sort(byRecent);
       final filters = [
         'open',
         ...(widget.project == general ? const ['done', 'dropped'] : statuses.where((s) => s != 'idea')),
@@ -965,13 +972,16 @@ bool isImportant(Json i) =>
     openStatuses.contains(i['status']) && !inDone(i) && (const {'today', 'next'}.contains(i['priority']) || (i['priority'] == null && i['urgency'] == 'today' && i['urgency_by'] != 'ai'));
 
 class NoteTile extends StatelessWidget {
-  const NoteTile({super.key, required this.store, required this.idea, this.showProject = false, this.swipe = true, this.number, this.trailing, this.underDay = false});
+  const NoteTile({super.key, required this.store, required this.idea, this.showProject = false, this.swipe = true, this.number, this.trailing, this.underDay = false, this.at});
   final Store store;
   final Json idea;
   final bool showProject;
 
-  /// It's listed under the day it was added: only the time then.
+  /// It's listed under the day of its last activity: only the time then.
   final bool underDay;
+
+  /// The time it shows, in a list sorted by something else than its last activity (Done: when it got there).
+  final String? at;
 
   /// Its place in a priority list (shown instead of the urgency dot).
   final int? number;
@@ -988,6 +998,8 @@ class NoteTile extends StatelessWidget {
     final theme = Theme.of(context);
     final u = idea['urgency'] as String?;
     final status = idea['status'] as String;
+    final added = idea['created_at'] as String?, time = at ?? lastActive(idea);
+    DateTime? day(String? iso) => switch (DateTime.tryParse(iso ?? '')?.toLocal()) { final t? => DateTime(t.year, t.month, t.day), _ => null };
     // Picking notes for a batch, on the Notes page: a tap ticks it.
     final pick = store.picking != null && context.findAncestorWidgetOfExactType<NotesScreen>() != null;
     final id = idea['id'] as String;
@@ -1040,12 +1052,13 @@ class NoteTile extends StatelessWidget {
         ),
         horizontalTitleGap: 4,
         minLeadingWidth: 12,
-        // When it was added, on a line of its own above the title (asked 2026-12-29: it was lost among the rest below).
+        // When you last worked on it, which is what lists are sorted by, on a line of its own above the title (asked
+        // 2026-12-29: it was lost among the rest below). Added on another day: that's below.
         title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
             Flexible(
               child: Text(
-                addedLine(idea['created_at'] as String?, underDay: underDay),
+                addedLine(time, underDay: underDay),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.labelMedium?.copyWith(color: theme.colorScheme.primary, fontWeight: FontWeight.w700),
@@ -1066,6 +1079,7 @@ class NoteTile extends StatelessWidget {
         ]),
         subtitle: _under(_subtitle([
             if (showProject) projectsLabel(idea),
+            if (day(added) != day(time)) addedText(added),
             if (idea['kind'] == 'plan') 'Plan',
             if (idea['due_at'] != null && openStatuses.contains(status) && !inDone(idea))
               '${daysUntil(idea['due_at'] as String) < 0 ? 'late, ' : ''}due ${dueDay(idea['due_at'] as String?)}${idea['due_sure'] == true ? '' : '?'}',
@@ -1152,7 +1166,7 @@ class DoneScreen extends StatelessWidget {
                   child: Text('Nothing here yet. A note moves here once its build finishes.', textAlign: TextAlign.center),
                 ),
               for (final i in done)
-                NoteTile(store: store, idea: i, showProject: project == null, trailing: bringBackButton(store, i)),
+                NoteTile(store: store, idea: i, showProject: project == null, at: i['updated_at'] as String?, trailing: bringBackButton(store, i)),
             ],
           ),
         ),
@@ -1171,7 +1185,7 @@ class ProjectsListScreen extends StatelessWidget {
     final desc = TextEditingController();
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => SendKey(onSend: () => Navigator.pop(ctx, true), child: AlertDialog(
         title: const Text('Add a project'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1193,7 +1207,7 @@ class ProjectsListScreen extends StatelessWidget {
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Add')),
         ],
-      ),
+      )),
     );
     if (ok == true && name.text.trim().isNotEmpty) {
       try {
@@ -1210,7 +1224,7 @@ class ProjectsListScreen extends StatelessWidget {
     final c = TextEditingController(text: p['own'] == true ? p['description'] as String : '');
     final text = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => SendKey(onSend: () => Navigator.pop(ctx, c.text), child: AlertDialog(
         title: Text(p['name'] as String),
         content: TextField(
           controller: c,
@@ -1223,7 +1237,7 @@ class ProjectsListScreen extends StatelessWidget {
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(ctx, c.text), child: const Text('Save')),
         ],
-      ),
+      )),
     );
     c.dispose();
     if (text == null || text.trim().isEmpty) return;

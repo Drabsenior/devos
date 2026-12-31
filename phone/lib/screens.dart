@@ -23,6 +23,7 @@ import 'run_status.dart';
 import 'session.dart' show showSessionSettings;
 import 'phone_run_screen.dart';
 import 'project_picker.dart' show ProjectButton, pickProject;
+import 'send_key.dart';
 import 'preview_screen.dart';
 import 'start_where.dart' show offerCopy;
 import 'inbox_screen.dart' show PickedLine, pickedThought;
@@ -460,11 +461,14 @@ class _NewTaskSheetState extends State<NewTaskSheet> {
             const SizedBox(height: 12),
             WhereChoice(onChanged: () => setState(() {})),
             const SizedBox(height: 12),
-            TextField(
-              controller: _prompt,
-              minLines: 3,
-              maxLines: 8,
-              decoration: InputDecoration(labelText: 'What should the agent do?', errorText: _error),
+            SendKey(
+              onSend: _busy || _project == null ? null : _start,
+              child: TextField(
+                controller: _prompt,
+                minLines: 3,
+                maxLines: 8,
+                decoration: InputDecoration(labelText: 'What should the agent do?', errorText: _error),
+              ),
             ),
             const SizedBox(height: 8),
             Align(alignment: Alignment.centerLeft, child: ClaudeChip(store: widget.store, draft: _pick, onDraft: (p) => setState(() => _pick = p))),
@@ -1079,7 +1083,7 @@ class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAlive
     // Answered, and that answer is still on its way to the Mac: shown below, not to be answered twice.
     final answered = widget.store.waiting(_place).any((k) => !k.refused), busy = _busy || answered;
     final ready = qs.isNotEmpty && (widget.partial ? qs.any((q) => _answerOf(q) != null) : qs.every((q) => _answerOf(q) != null));
-    return SafeArea(
+    return SendKey(onSend: busy || !ready ? null : () => _send(true), child: SafeArea(
       top: false,
       child: Card(
         margin: const EdgeInsets.all(12),
@@ -1135,7 +1139,7 @@ class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAlive
           ]),
         ),
       ),
-    );
+    ));
   }
 
   Widget _option(Json q, Json o, bool multi) {
@@ -1776,6 +1780,16 @@ class _TaskActionsState extends State<_TaskActions> {
     }
   }
 
+  /// What's in the box, to the build; nothing written: go on with a stopped one.
+  Future<void> _followUp(String status, bool finished) => _do(() async {
+        final text = _msg.text.trim(), id = widget.task['id'] as String;
+        if (text.isEmpty && finished) throw Exception(status == 'merged' ? "Say what's still wrong or what to do next." : 'Type a follow-up first.');
+        Sent? s;
+        text.isEmpty ? await widget.store.resume(id) : s = widget.store.taskSay(id, text);
+        _msg.done(s);
+        FocusManager.instance.primaryFocus?.unfocus(); // close the keyboard so the log has room
+      });
+
   Future<void> _do(Future<void> Function() f) async {
     setState(() => _busy = true);
     try {
@@ -1954,7 +1968,7 @@ class _TaskActionsState extends State<_TaskActions> {
               padding: const EdgeInsets.only(top: 4),
               child: Row(children: [
                 Expanded(
-                  child: TextField(
+                  child: SendKey(onSend: _busy || _recording || _hearing ? null : () => _followUp(status, finished), child: TextField(
                     controller: _msg,
                     minLines: 1,
                     maxLines: 4,
@@ -1965,7 +1979,7 @@ class _TaskActionsState extends State<_TaskActions> {
                           : status == 'done' ? 'Ask for a follow-up…' : 'Resume (sends "continue")',
                       helperText: status == 'merged' ? 'Continues this conversation in a fresh copy of your merged code' : null,
                     ),
-                  ),
+                  )),
                 ),
                 const SizedBox(width: 4),
                 IconButton(
@@ -1980,14 +1994,7 @@ class _TaskActionsState extends State<_TaskActions> {
                   filled: true,
                   onPressed: _busy || _recording || _hearing
                       ? null
-                      : () => _do(() async {
-                            final text = _msg.text.trim();
-                            if (text.isEmpty && finished) throw Exception(status == 'merged' ? "Say what's still wrong or what to do next." : 'Type a follow-up first.');
-                            Sent? s;
-                            text.isEmpty ? await widget.store.resume(id) : s = widget.store.taskSay(id, text);
-                            _msg.done(s);
-                            FocusManager.instance.primaryFocus?.unfocus(); // close the keyboard so the log has room
-                          }),
+                      : () => _followUp(status, finished),
                   tooltip: finished ? 'Send follow-up' : 'Resume',
                   icon: Icon(finished ? Icons.send : Icons.play_arrow),
                 ),

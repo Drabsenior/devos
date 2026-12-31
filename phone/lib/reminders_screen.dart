@@ -6,9 +6,10 @@ import 'package:flutter/material.dart';
 import 'busy.dart';
 import 'checked.dart' show CheckCard, CheckLine, closedByCheck;
 import 'due_screen.dart';
-import 'ideas_screen.dart' show addedLabel, addedText;
+import 'ideas_screen.dart' show addedLabel, addedText, byRecent;
 import 'inbox_screen.dart' show showError;
 import 'phone_notes.dart' show WaitingLines, closeSheet, tellSent;
+import 'send_key.dart';
 import 'store.dart';
 
 /// How often one comes back, by the note's urgency (ideas.ts).
@@ -120,7 +121,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
               if (x != null || y != null) return x != null ? -1 : 1;
               return '${b['created_at']}'.compareTo('${a['created_at']}');
             });
-          final done = all.where((r) => const {'deployed', 'done'}.contains(r['status'])).toList();
+          final done = all.where((r) => const {'deployed', 'done'}.contains(r['status'])).toList()..sort(byRecent);
           final found = done.where((r) => r['done_why'] != null).length;
           final foundInWork = (store.due?['checked'] as List? ?? const []).cast<Json>().where((i) => i['kind'] != 'reminder').length;
           final work = (store.due?['items'] as List? ?? const [])
@@ -134,18 +135,18 @@ class _RemindersScreenState extends State<RemindersScreen> {
           return Scaffold(
             appBar: AppBar(title: const Text('Reminders')),
             body: ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 32), children: [
-              TextField(
+              SendKey(onSend: _add, child: TextField(
                 controller: _text,
                 minLines: 1,
                 maxLines: 4,
-                textInputAction: TextInputAction.done,
+                textInputAction: writingAction(TextInputAction.done),
                 onSubmitted: (_) => _add(),
                 decoration: InputDecoration(
                   labelText: 'Remind me to…',
                   border: const OutlineInputBorder(),
                   suffixIcon: IconButton(tooltip: 'Add reminder', icon: const Icon(Icons.add), onPressed: _add),
                 ),
-              ),
+              )),
               WaitingLines(store: store, to: 'reminder'),
               Align(
                 alignment: Alignment.centerLeft,
@@ -223,10 +224,20 @@ class _ReminderSheetState extends State<_ReminderSheet> {
             }
           }
 
+          Future<void> save() async {
+            final t = _text.text.trim();
+            if (t.isNotEmpty && t != r['text']) {
+              final s = store.editNote(r, title: t.split('\n').first, text: t);
+              _text.done();
+              await tellSent(context, store, s);
+            }
+            if (context.mounted) closeSheet(context);
+          }
+
           return SingleChildScrollView(
             padding: EdgeInsets.fromLTRB(16, 0, 16, 16 + bottom),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              TextField(controller: _text, minLines: 2, maxLines: 8, decoration: const InputDecoration(border: OutlineInputBorder())),
+              SendKey(onSend: save, child: TextField(controller: _text, minLines: 2, maxLines: 8, decoration: const InputDecoration(border: OutlineInputBorder()))),
               if (r['created_at'] != null)
                 Padding(
                   padding: const EdgeInsets.only(top: 6),
@@ -260,18 +271,7 @@ class _ReminderSheetState extends State<_ReminderSheet> {
                   label: const Text('Delete'),
                 ),
                 const Spacer(),
-                BusyButton(
-                  onPressed: () async {
-                    final t = _text.text.trim();
-                    if (t.isNotEmpty && t != r['text']) {
-                      final s = store.editNote(r, title: t.split('\n').first, text: t);
-                      _text.done();
-                      await tellSent(context, store, s);
-                    }
-                    if (context.mounted) closeSheet(context);
-                  },
-                  label: const Text('Save'),
-                ),
+                BusyButton(onPressed: save, label: const Text('Save')),
               ]),
             ]),
           );

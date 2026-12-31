@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'clock.dart';
 import 'busy.dart';
-import 'ideas_screen.dart' show addedLabel, noteRank, urgencyColor, urgencyLabels;
+import 'ideas_screen.dart' show addedLabel, byRecent, lastActive, urgencyColor, urgencyLabels;
 import 'inbox_screen.dart' show showError;
 import 'note_screen.dart' show pickAutoList;
 import 'screens.dart';
@@ -209,7 +209,7 @@ class _AddSheet extends StatelessWidget {
         .where((t) => t['done_at'] == null && unfinished.contains(t['status']) && t['auto_run'] != 1 && !waitsForRoom(t) && (t['status'] == 'queued' || t['session_id'] != null))
         .toList();
     final notes = store.ideas.values.where((i) => i['status'] == 'idea' && i['has_code'] == true).toList()
-      ..sort((a, b) => noteRank(a).compareTo(noteRank(b)));
+      ..sort(byRecent);
     String taskState(Json t) => switch (t['status']) {
       'queued' => 'queued',
       'interrupted' => 'stopped, continues where it left off',
@@ -249,7 +249,7 @@ class _AddSheet extends StatelessWidget {
               leading: CircleAvatar(radius: 6, backgroundColor: urgencyColor(n['urgency'] as String?)),
               minLeadingWidth: 12,
               title: Text(n['title'] as String, maxLines: 2, overflow: TextOverflow.ellipsis),
-              subtitle: Text([addedLabel(n['created_at'] as String?), '${n['project']}', urgencyLabels[n['urgency']] ?? '', 'becomes a task'].where((x) => x.isNotEmpty).join(' · ')),
+              subtitle: Text([addedLabel(lastActive(n)), '${n['project']}', urgencyLabels[n['urgency']] ?? '', 'becomes a task'].where((x) => x.isNotEmpty).join(' · ')),
               onTap: () => Navigator.pop(context, ('note', n['id'] as String)),
             ),
         ],

@@ -15,6 +15,7 @@ import 'due_screen.dart' show DoneWhy, DueEditor, dueDay, daysUntil;
 import 'look.dart';
 import 'phone_notes.dart' show WaitingLines, closeSheet, tellSent;
 import 'project_picker.dart';
+import 'send_key.dart';
 import 'checked.dart' show CheckCard, CheckLine, StepCard, checkLine, checkOf;
 import 'store.dart';
 
@@ -160,7 +161,7 @@ class _ThreadSheetState extends State<_ThreadSheet> {
     final id = widget.thread['id'] as String, words = widget.store.draftText('thread:$id/build');
     final go = await showDialog<bool>(
       context: context,
-      builder: (d) => AlertDialog(
+      builder: (d) => SendKey(onSend: () => Navigator.pop(d, true), child: AlertDialog(
         title: const Text('Build it now?'),
         content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text('A build starts in ${projectLabel(widget.thread['project'])}, told where this stands and what\'s left.'),
@@ -171,7 +172,7 @@ class _ThreadSheetState extends State<_ThreadSheet> {
           TextButton(onPressed: () => Navigator.pop(d, false), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(d, true), child: const Text('Build')),
         ],
-      ),
+      )),
     );
     if (go == false) words.done();   // Cancel; closed any other way, the words stay for next time
     if (go != true || !mounted || !widget.outer.mounted) return words.dispose();
@@ -630,7 +631,7 @@ class _QuestionCardState extends State<QuestionCard> {
           else if (_other)
             Row(children: [
               Expanded(
-                child: TextField(
+                child: SendKey(onSend: () => _answer('other'), child: TextField(
                   controller: _words,
                   autofocus: true,
                   minLines: 1,
@@ -638,7 +639,7 @@ class _QuestionCardState extends State<QuestionCard> {
                   textCapitalization: TextCapitalization.sentences,
                   decoration: const InputDecoration(hintText: 'Where does it stand?', isDense: true),
                   onSubmitted: (_) => _answer('other'),
-                ),
+                )),
               ),
               IconButton(icon: const Icon(Icons.send), tooltip: 'Send', onPressed: () => _answer('other')),
               // Changed your mind: back to Yes / Not yet.

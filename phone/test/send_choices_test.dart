@@ -8,6 +8,7 @@ import 'package:devos_phone/kept.dart';
 import 'package:devos_phone/note_screen.dart';
 import 'package:devos_phone/store.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -75,7 +76,10 @@ Future<_Mac> _open(WidgetTester tester, {bool sheet = false}) async {
 
 Future<void> _send(WidgetTester tester, String text) async {
   await tester.enterText(find.byType(TextField), text);
-  await tester.testTextInput.receiveAction(TextInputAction.send);
+  // Shift+Enter, as at the Mac.
+  await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+  await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+  await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
   await _settle(tester);
 }
 

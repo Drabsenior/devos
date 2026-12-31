@@ -30,6 +30,9 @@ type event struct {
 	Msg     string `json:"msg,omitempty"`
 	ID      string `json:"id,omitempty"`    // dial: the request it answers
 	Local   string `json:"local,omitempty"` // dial: where on 127.0.0.1 the link listens
+	// guests: other people's phones on the tailnet now (guests.go), and whether the access rules let them reach this Mac.
+	Guests []guest `json:"guests,omitempty"`
+	Open   bool    `json:"open,omitempty"`
 }
 
 var outMu sync.Mutex
@@ -150,9 +153,12 @@ func main() {
 						e.DNS = strings.TrimSuffix(st.Self.DNSName, ".")
 					}
 				}
-				if e != last {
+				if e.State != last.State || e.IP != last.IP || e.DNS != last.DNS || e.AuthURL != last.AuthURL {
 					emit(e)
 					last = e
+				}
+				if st.BackendState == "Running" {
+					tellGuests(lc, st)
 				}
 				// The other devices it sees, logged when that changes (2026-12-23: the phone was stuck on
 				// "Connecting" and there was no way to tell from the Mac whether the tailnet saw it at all).
@@ -196,7 +202,7 @@ func main() {
 				if err != nil {
 					return
 				}
-				go forward(c, t)
+				go forward(s, c, t)
 			}
 		}(xl, "127.0.0.1:"+p)
 	}
@@ -207,7 +213,7 @@ func main() {
 			emit(event{Kind: "error", Msg: "accept: " + err.Error()})
 			os.Exit(1)
 		}
-		go forward(c, target)
+		go forward(s, c, target)
 	}
 }
 
@@ -263,8 +269,14 @@ func dialOut(s *tsnet.Server, id, remote string, port int) {
 	}
 }
 
-// forward pipes one tailnet connection to the companion, both ways, until either side closes.
-func forward(c net.Conn, target string) {
+// forward pipes one tailnet connection to the companion, both ways, until either side closes. Never one from somebody
+// else's phone (guests.go).
+func forward(s *tsnet.Server, c net.Conn, target string) {
+	if isGuest(s, c) {
+		emit(event{Kind: "log", Msg: "refused a connection from " + c.RemoteAddr().String() + ": somebody else's phone"})
+		c.Close()
+		return
+	}
 	t, err := net.DialTimeout("tcp", target, 5*time.Second)
 	if err != nil {
 		c.Close()

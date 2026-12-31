@@ -134,6 +134,15 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     } catch (_) {}
   }
 
+  /// DevOS is on your phone's screen, so its alerts weren't missed: a "needs you" one rings twice more otherwise (push.ts).
+  Future<void> _sawAlerts() async {
+    final state = WidgetsBinding.instance.lifecycleState;
+    if (onMac || pairing == null || (state != null && state != AppLifecycleState.resumed)) return;
+    try {
+      await _post('/api/notices/seen');
+    } catch (_) {}   // said again when the connection is back
+  }
+
   /// Tasks flagged as possibly stuck (no activity for minutes while the Mac was awake and online).
   final Map<String, int> stuck = {};
 
@@ -406,6 +415,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       _failures = 0;   // back in the app: try now, not after the backoff
       _connect();
     }
+    if (state == AppLifecycleState.resumed) _sawAlerts();
     // Which Claude Code sessions are open is only sent when it changes: a change while the app slept may be missed.
     if (state == AppLifecycleState.resumed && _open && pairing != null) {
       refreshLive().catchError((_) {});
@@ -432,6 +442,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       final last = (m['last_event_id'] as num?)?.toInt() ?? 0;
       if (last > lastId) lastId = last;   // after a cold start (no replay): later reconnects replay only what's missed
       _sendPendingStops();
+      _sawAlerts();
       _hydrate();
       notifyListeners();
       return;
@@ -645,6 +656,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
         final n = data as Json;
         if (!notices.any((x) => x['id'] == n['id'])) notices = [n, ...notices].take(100).toList();
         if (!_replaying) popup.value = n;
+        if (!_replaying) _sawAlerts();
       case 'activity':
         if (data is Json && data['id'] is String) activities[data['id'] as String] = data;
         _dueSoon();

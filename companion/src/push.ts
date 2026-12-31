@@ -50,14 +50,21 @@ async function accessToken(sa: Account): Promise<string> {
 
 /** How it sounds on the phone (an Android channel each): DevOS's chime, then a voice (asked 2026-12-26). 'quiet' (Updates:
  *  "DevOS"), 'loud' (Needs you, pops up: "DevOS needs you"), 'done' (Task finished, pops up: "DevOS, task update"),
- *  'silent' (At night: no sound). The app makes the channels (Sounds.kt): a new id there is a new number and id here. */
+ *  'silent' (At night: no sound). 'loud' rings long before its words (asked 2026-12-31). The app makes the channels
+ *  (Sounds.kt): a new id there is a new number and id here. */
 export type Sound = 'quiet' | 'loud' | 'done' | 'silent';
 const CHANNELS: Record<Sound, string>[] = [
   { quiet: 'updates', loud: 'reminders', done: 'task_done', silent: 'updates' },
   { quiet: 'devos_updates_1', loud: 'devos_needs_you_1', done: 'devos_task_1', silent: 'devos_silent_1' },
+  { quiet: 'devos_updates_1', loud: 'devos_needs_you_2', done: 'devos_task_1', silent: 'devos_silent_1' },
 ];
 export const channelFor = (sound: Sound, channels: number) => (CHANNELS[channels] ?? CHANNELS.at(-1)!)[sound];
 const pops = (sound: Sound) => sound === 'loud' || sound === 'done';
+
+db.exec('create table if not exists rings (about text primary key, tag text not null, notice_id integer not null, rung integer not null, next_at text not null)');
+const RING_AGAIN_MS = [3, 10].map(m => m * 60_000);   // after the first ring
+// Lists DevOS sends again by itself: what's due, unfinished work, what waits for a merge or an install.
+const COMES_BACK = new Set(['due', 'work', 'waiting']);
 
 /** Keep it for the bell, then send to every registered phone. `tag` collapses notifications for the same task into one.
  *  Returns sends that worked. `loud`: true for 'loud' (older callers), or the sound by name. */
@@ -69,8 +76,15 @@ export async function notify(title: string, body: string, data: Record<string, s
   // After the event that caused it has gone out (emit runs listeners in turn: sent from inside one, this would reach the
   // phone first, numbered higher).
   setImmediate(() => emit(null, 'notice', { id, title, body, data, sound, at }));
+  if (sound === 'loud' && !COMES_BACK.has(data.screen)) db.prepare('insert or replace into rings (about, tag, notice_id, rung, next_at) values (?, ?, ?, 0, ?)')
+    .run(data.task_id ?? data.chat_id ?? tag ?? 'devos', tag ?? 'devos', id, new Date(Date.parse(at) + RING_AGAIN_MS[0]).toISOString());
+  return send(title, body, data, tag, sound, id);
+}
+
+/** To every phone with the app, or only those from a set of channels on. Returns sends that worked. */
+async function send(title: string, body: string, data: Record<string, string>, tag: string | undefined, sound: Sound, id: number, from = 0): Promise<number> {
   const sa = account(); if (!sa) return 0;
-  const tokens = db.prepare('select token, channels from push_tokens').all() as { token: string; channels: number }[];
+  const tokens = db.prepare('select token, channels from push_tokens where channels >= ?').all(from) as { token: string; channels: number }[];
   if (!tokens.length) return 0;
   const bearer = await accessToken(sa); let ok = 0;
   for (const { token, channels } of tokens) {
@@ -90,8 +104,44 @@ export async function notify(title: string, body: string, data: Record<string, s
   return ok;
 }
 
+// ---- A "needs you" alert you missed rings twice more (asked 2026-12-31) ----
+// Missed: you haven't opened DevOS on your phone since it rang (the app says when you do), and what it asked is still
+// open; a reminder has nothing to answer. One schedule for each build or chat: its newest alert. Only phones whose app
+// says when it's opened (channels 2 on) hear it again.
+
+/** Has it been answered? What has nothing to answer stays until you open DevOS. */
+function stillOpen(d: Record<string, string>): boolean {
+  const has = (sql: string, id: string) => !!db.prepare(sql).get(id);
+  if (d.need_id) return has("select 1 from task_needs where id = ? and status = 'open'", d.need_id);
+  if (d.chat_id) return has("select 1 from approvals where chat_id = ? and status = 'pending'", d.chat_id);
+  if (d.task_id) return has("select 1 from approvals where task_id = ? and status = 'pending'", d.task_id)
+    || has("select 1 from tasks where id = ? and status in ('waiting_you', 'needs_you')", d.task_id);
+  return true;
+}
+
+/** You opened DevOS on your phone: nothing that rang so far was missed. */
+export function alertsSeen() { db.prepare('delete from rings').run(); }
+
+/** Ring again what's due. Returns how many rang. */
+export async function ringAgain(nowMs = Date.now()): Promise<number> {
+  const due = db.prepare(`select r.about, r.tag, r.rung, r.notice_id, n.title, n.body, n.data from rings r
+    left join notices n on n.id = r.notice_id where r.next_at <= ? order by r.notice_id`).all(new Date(nowMs).toISOString()) as
+    { about: string; tag: string; rung: number; notice_id: number; title: string | null; body: string; data: string }[];
+  let rang = 0;
+  for (const r of due) {
+    const data = r.title === null ? null : JSON.parse(r.data) as Record<string, string>;   // null: swiped off the bell
+    const open = !!data && stillOpen(data), last = r.rung + 1 >= RING_AGAIN_MS.length;
+    if (open && !last) db.prepare('update rings set rung = ?, next_at = ? where about = ?').run(r.rung + 1, new Date(nowMs + RING_AGAIN_MS[r.rung + 1] - RING_AGAIN_MS[r.rung]).toISOString(), r.about);
+    else db.prepare('delete from rings where about = ?').run(r.about);
+    // Counted before it's sent: a send that fails isn't tried over and over.
+    if (open && await send(r.title!, r.body, data, r.tag, 'loud', r.notice_id, 2)) rang++;
+  }
+  return rang;
+}
+
 /** What deserves a notification: things that need you, and things you are waiting for. */
 export function startPush() {
+  setInterval(() => void ringAgain().catch(err => console.error(`push: ${(err as Error).message}`)), 20_000).unref();
   subscribe(e => {
     const d = e.data as any; if (e.kind === 'task' && d?.quiet) return;
     const project = e.task_id ? getTask(e.task_id)?.project ?? 'DevOS' : 'DevOS';

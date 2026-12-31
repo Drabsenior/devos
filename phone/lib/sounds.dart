@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 /// The set of notification channels this version of the app has (push.ts sends to the matching ones).
-const kSoundChannels = 1;
+const kSoundChannels = 2;
 
 class NoticeSound {
   static const _channel = MethodChannel('devos/sounds');

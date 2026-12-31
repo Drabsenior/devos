@@ -4,6 +4,7 @@
 // not built, building, built but not deployed, deployed, or dropped. Notes about no project go under "general".
 // A project can be "notes only": a name and a line, no code on this Mac, so real projects can be tracked here
 // without DevOS touching their repositories.
+import { splitFiles } from './files.ts';
 import { refsText, projectFolder, type Ref } from './context.ts';
 import { randomBytes } from 'node:crypto';
 import { db, now, getTask } from './db.ts';
@@ -170,7 +171,8 @@ const at = (ms: number) => new Date(ms).toISOString();
 /** How long a note may be. Longer is refused, never cut: the phone then still has all of it. */
 export const NOTE_MAX = 20_000;
 const fits = (text: string) => { if (text.length > NOTE_MAX) throw new Error(`that makes the note too long (${NOTE_MAX.toLocaleString('en')} characters at most): put it in a new note`); return text; };
-const titleOf = (text: string) => { const l = text.trim().split('\n')[0].replace(/^[-*]\s*/, ''); return l.length > 80 ? `${l.slice(0, 79)}…` : l; };
+/** Its first words; only files: their names. */
+const titleOf = (text: string) => { const f = splitFiles(text), l = (f.words || f.names.join(', ')).trim().split('\n')[0].replace(/^[-*]\s*/, ''); return l.length > 80 ? `${l.slice(0, 79)}…` : l; };
 
 /** `by`: who chose the project and urgency: DevOS ('ai', shown as guessed) or the developer ('you'). */
 export function createIdea(o: { project: string; text: string; title?: string; transcript?: string | null; urgency: unknown; inbox_id?: string;

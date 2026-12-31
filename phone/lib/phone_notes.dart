@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 
 import 'clock.dart';
 import 'busy.dart';
+import 'files.dart';
 import 'kept.dart';
 import 'look.dart';
 import 'send_key.dart';
@@ -17,7 +18,9 @@ import 'store.dart';
 
 /// Where something you sent is, in words.
 String keptState(Kept k) => k.sending
-    ? 'Saved on $thisDevice · sending to $theOther…'
+    ? k.bringing == null
+        ? 'Saved on $thisDevice · sending to $theOther…'
+        : 'Saved on $thisDevice · sending ${k.bringing!.$1} to $theOther… ${(k.bringing!.$2 * 100).floor()}%'
     : k.refused
         ? "Still on $thisDevice. $theOtherUp didn't take it: ${k.error}"
         : 'Saved on $thisDevice · goes to $theOther when it answers${k.tries > 1 && k.error != null ? '. Last try: ${k.error}' : ''}';
@@ -49,7 +52,7 @@ class WaitingLines extends StatelessWidget {
                       const SizedBox(width: 10),
                       Expanded(
                         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          Text(k.text.isEmpty ? 'What you recorded' : k.text, maxLines: 2, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodyMedium),
+                          Text(k.text.isEmpty ? 'What you recorded' : plainFiles(k.text), maxLines: 2, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodyMedium),
                           Text(keptState(k), style: theme.textTheme.bodySmall?.copyWith(color: k.refused ? theme.colorScheme.error : null)),
                         ]),
                       ),
@@ -116,14 +119,18 @@ class _PhoneNotesScreenState extends State<PhoneNotesScreen> {
       context: context,
       builder: (ctx) => SendKey(onSend: () => Navigator.pop(ctx, true), child: AlertDialog(
         title: const Text('What you said'),
-        content: TextField(controller: c, minLines: 3, maxLines: 10, autofocus: true, decoration: const InputDecoration(border: OutlineInputBorder())),
+        content: WithFiles(
+          store: store,
+          box: c,
+          child: TextField(controller: c, minLines: 3, maxLines: 10, autofocus: true, decoration: InputDecoration(border: const OutlineInputBorder(), suffixIcon: AttachButton(store: store, box: c))),
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save')),
         ],
       )),
     );
-    if (ok == true && c.text.trim().isNotEmpty) store.setPhoneText(k, c.text, edited: k.edited || c.text.trim() != heard.trim());
+    if (ok == true && c.all.trim().isNotEmpty) store.setPhoneText(k, c.all, edited: k.edited || c.changed);
     if (ok != null) c.done();
     c.dispose();
   }
@@ -185,7 +192,7 @@ class _PhoneNotesScreenState extends State<PhoneNotesScreen> {
         theme,
         key: ValueKey('kept-${k.cid}'),
         head: '${k.where} · ${_when(k.at)}',
-        text: k.text,
+        text: plainFiles(k.text),
         none: 'A recording, not turned into words yet: your Mac does that, or this phone can.',
         state: Text(keptState(k), style: theme.textTheme.bodySmall?.copyWith(color: k.refused ? theme.colorScheme.error : theme.colorScheme.primary)),
         buttons: [
@@ -233,7 +240,7 @@ class _PhoneNotesScreenState extends State<PhoneNotesScreen> {
       theme,
       key: ValueKey('draft-${d.key}'),
       head: '${d.where} · ${_when(d.at)}',
-      text: d.text.trim(),
+      text: plainFiles(d.text.trim()),
       none: 'You said this into the box, and its words are no longer there. The $it stay${n == 1 ? 's' : ''} until your Mac has the words, or you delete ${n == 1 ? 'it' : 'them'}.',
       state: typed && n > 0 ? Text('With what you said ($n $it), until your Mac has the words', style: theme.textTheme.bodySmall) : null,
       buttons: [

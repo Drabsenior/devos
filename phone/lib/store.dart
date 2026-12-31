@@ -20,6 +20,7 @@ import 'clock.dart';
 import 'app_update.dart';
 import 'diff_comments.dart';
 import 'kept.dart';
+import 'files.dart';
 import 'talking.dart';
 import 'offline_stt.dart';
 import 'sounds.dart';
@@ -225,6 +226,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     }
     _loadBatchDrafts(prefs);
     diffComments.load(prefs);
+    keeper.sweepFiles([for (final k in prefs.getKeys()) '${prefs.get(k)}'].join('\n'));   // other boxes keep their words there
     loaded = true;
     notifyListeners();
     if (pairing != null) _start();
@@ -845,6 +847,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<Json> _post(String path, [Json? body]) async {
+    await _filesFirst(body);
     final r = await http
         .post(Uri.parse('${pairing!.base}$path'), headers: _headers, body: jsonEncode(body ?? {}))
         .timeout(const Duration(seconds: 30));
@@ -981,6 +984,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       _runChannel.invokeMethod('notify', {'show': show, 'title': title, 'text': text});
 
   Future<Json> _postLong(String path, Json body, int seconds) async {
+    await _filesFirst(body);
     final r = await http.post(Uri.parse('${pairing!.base}$path'), headers: _headers, body: jsonEncode(body)).timeout(Duration(seconds: seconds));
     final j = jsonDecode(r.body) as Json;
     if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
@@ -1142,6 +1146,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       k.tries++;
       if (mac?['receipts'] != true) await refreshMac();
       if (mac?['receipts'] != true) throw Exception('DevOS on your Mac is older than this app: restart it there, and this goes by itself.');
+      await _bringFiles(p, '${k.text}\n${jsonEncode(k.body)}', client, k: k);
       final audio = keeper.audioOf(k);
       if (audio != null && !k.upload && k.text.isEmpty) {   // its words first; saved, so they're made once
         k.text = await transcribe(audio.path);
@@ -1184,6 +1189,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     } finally {
       client.close();
       k.sending = false;
+      k.bringing = null;
     }
     k.refused = refused != null;
     k.folderBusy = folderBusy;
@@ -1192,6 +1198,64 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     } catch (_) {}   // it's still there as it was
     return Went(refused: refused);
   }
+
+  /// The files a message names go first (files.dart), in pieces: after a drop the Mac says how much it has, and the rest
+  /// follows. One that is there already isn't sent again.
+  Future<void> _bringFiles(Pairing p, String message, http.Client client, {Kept? k}) async {
+    final files = filesToBring(message).where((f) => !keeper.onMacAlready(f)).toList();
+    if (files.isEmpty) return;
+    if (mac?['files'] != true) await refreshMac();
+    if (mac?['files'] != true) throw Exception("DevOS on your Mac is older than this app and can't take files yet: restart it there, and this goes by itself.");
+    for (final f in files) {
+      final file = keeper.fileOf(f);
+      if (file == null) throw _Refused('"${f.name}" is no longer on $thisDevice. Copy the words and attach it again.');
+      final size = file.lengthSync(), open = await file.open();
+      try {
+        var at = 0, again = 0, ask = k != null && k.tries > 1;   // a second try first asks how much is there
+        for (;;) {
+          k?.bringing = (f.name, size == 0 ? 1 : at / size);
+          notifyListeners();
+          await open.setPosition(at);
+          final piece = ask ? Uint8List(0) : await open.read(1 << 20);
+          final uri = Uri.parse('${p.base}/api/files/${f.id}/${Uri.encodeComponent(f.name)}?at=$at&size=$size');
+          final r = await client.post(uri, headers: {..._headers, 'content-type': 'application/octet-stream'}, body: piece).timeout(const Duration(minutes: 2));
+          if (r.statusCode == 403) throw Exception(_unpaired);
+          Json? j;
+          try {
+            j = jsonDecode(r.body) as Json;
+          } catch (_) {}
+          if (r.statusCode ~/ 100 == 4 && j?['error'] is String) throw _Refused(j!['error'] as String);
+          if (j?['received'] == f.id) break;
+          final have = j?['have'];
+          if (have is! int || have > size) throw Exception("Your Mac's answer didn't say it has this (HTTP ${r.statusCode})");
+          if (!ask && have <= at && ++again > 3) throw Exception("Your Mac couldn't take \"${f.name}\"");
+          ask = false;
+          at = have;
+        }
+      } finally {
+        await open.close();
+      }
+      keeper.brought(f);
+    }
+    k?.bringing = null;
+    notifyListeners();
+  }
+
+  /// For what goes at once instead of being kept: a changed answer, a batch's answers.
+  Future<void> _filesFirst(Object? body) async {
+    final message = jsonEncode(body);
+    if (filesToBring(message).isEmpty) return;
+    final client = http.Client();
+    try {
+      await _bringFiles(pairing!, message, client);
+    } finally {
+      client.close();
+    }
+  }
+
+  /// Where the Mac has a file, to show it.
+  ({String url, Map<String, String> headers})? fileOnMac(AttachedFile f) =>
+      pairing == null ? null : (url: '${pairing!.base}/api/files/${f.id}/${Uri.encodeComponent(f.name)}', headers: {'authorization': 'Bearer ${pairing!.token}'});
 
   /// What the Mac answered with, shown without waiting for its event.
   void _show(Json j) {
@@ -2246,6 +2310,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
 
   /// `answers`: for Claude's questions (AskUserQuestion), question text → the chosen label(s) or your own words.
   Future<void> answer(String approvalId, String decision, {Map<String, String>? answers}) async {
+    await _filesFirst(answers);
     final r = await http
         .post(Uri.parse('${pairing!.base}/api/approvals/$approvalId'), headers: _headers,
             body: jsonEncode({'decision': decision, 'answers': ?answers}))
@@ -2285,6 +2350,5 @@ List<Json> askedIn(Json approval) {
 }
 /// An answer started on the phone, as it will be sent: your own words, else what you picked.
 String? draftAnswer(Json? d) {
-  final own = '${d?['text'] ?? ''}'.trim(), picked = (d?['picked'] as List?) ?? const [];
-  return own.isNotEmpty ? own : picked.isEmpty ? null : picked.join(', ');
+  return answerWith(((d?['picked'] as List?) ?? const []).join(', '), '${d?['text'] ?? ''}');
 }

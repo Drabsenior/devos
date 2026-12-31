@@ -244,6 +244,8 @@ void main() {
     await t.tap(_tab('● Build it'));
     await _settle(t);
     // A running build stays when you open its conversation; that gets the tab beside it.
+    await t.tap(find.byTooltip('More'));
+    await _settle(t);
     await t.tap(find.text('Open the conversation'));
     await _settle(t);
     expect(_tab('● Build it'), findsOneWidget);

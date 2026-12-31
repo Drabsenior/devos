@@ -48,6 +48,11 @@ dependencies:
   flutter_markdown_plus: ^1.1.0
   xterm: ^4.0.0
   webview_flutter: ^4.14.1
+  image_picker: ^1.2.4
+  # Came with image_picker: named here to choose Android's photo gallery over its file list (files.dart).
+  image_picker_android: ^0.8.13+17
+  image_picker_platform_interface: ^2.11.2
+  file_picker: ^13.6.3
 
 dev_dependencies:
   flutter_test:

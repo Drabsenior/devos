@@ -4,6 +4,11 @@ PODS:
     - FlutterMacOS
   - ffmpeg_kit_flutter_new_min/min (8.1.2):
     - FlutterMacOS
+  - file_picker_darwin (1.0.0):
+    - Flutter
+    - FlutterMacOS
+  - file_selector_macos (0.0.1):
+    - FlutterMacOS
   - Firebase/CoreOnly (12.19.3):
     - FirebaseCore (~> 12.19.3)
   - Firebase/Messaging (12.19.3):
@@ -86,6 +91,8 @@ PODS:
 
 DEPENDENCIES:
   - ffmpeg_kit_flutter_new_min (from `Flutter/ephemeral/.symlinks/plugins/ffmpeg_kit_flutter_new_min/macos`)
+  - file_picker_darwin (from `Flutter/ephemeral/.symlinks/plugins/file_picker_darwin/darwin`)
+  - file_selector_macos (from `Flutter/ephemeral/.symlinks/plugins/file_selector_macos/macos`)
   - firebase_core (from `Flutter/ephemeral/.symlinks/plugins/firebase_core/macos`)
   - firebase_messaging (from `Flutter/ephemeral/.symlinks/plugins/firebase_messaging/macos`)
   - FlutterMacOS (from `Flutter/ephemeral`)
@@ -110,6 +117,10 @@ SPEC REPOS:
 EXTERNAL SOURCES:
   ffmpeg_kit_flutter_new_min:
     :path: Flutter/ephemeral/.symlinks/plugins/ffmpeg_kit_flutter_new_min/macos
+  file_picker_darwin:
+    :path: Flutter/ephemeral/.symlinks/plugins/file_picker_darwin/darwin
+  file_selector_macos:
+    :path: Flutter/ephemeral/.symlinks/plugins/file_selector_macos/macos
   firebase_core:
     :path: Flutter/ephemeral/.symlinks/plugins/firebase_core/macos
   firebase_messaging:
@@ -129,6 +140,8 @@ EXTERNAL SOURCES:
 
 SPEC CHECKSUMS:
   ffmpeg_kit_flutter_new_min: 5eb213c6e89209f8ea9a3a7537d991ed3a4ba5c2
+  file_picker_darwin: 4c2b9a50ea44cb3b071381ea0cf48591bdd80251
+  file_selector_macos: 9e9e068e90ebee155097d00e89ae91edb2374db7
   Firebase: e3c5ab38229ae085490d02398d97b9f5374bbe6e
   firebase_core: 95179027a38e92461ea7ca6046efcac3a00b42eb
   firebase_messaging: e0d515491a89f5688545fc039e028cfb4ff4ceac

@@ -7,6 +7,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'files.dart' show plainFiles;
 import 'activities_screen.dart' show ActivityScreen, activityState;
 import 'ideas_screen.dart' show projectLabel;
 import 'live_screen.dart' show LiveSessionScreen, liveActive, liveStatus;
@@ -118,7 +119,7 @@ List<String> runningWindows(Store store) => [
         'failed' => '✕',
         _ => '',
       };
-      return (name(mark, t['prompt'], 'Task'), '${taskProjects(t)} · ${statusLabel(t)}');
+      return (name(mark, plainFiles('${t['prompt'] ?? ''}'), 'Task'), '${taskProjects(t)} · ${statusLabel(t)}');
     case 'activity':
       final a = store.activities[id];
       if (a == null) return ('Activity', '');

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'busy.dart';
+import 'files.dart';
 import 'ideas_screen.dart' show general, projectLabel;
 import 'inbox_screen.dart' show changePick;
 import 'kept.dart';
@@ -137,7 +138,7 @@ class _ComposeState extends State<_Compose> {
   /// The memo's words, to correct before anything is done with them (asked 2026-12-18): the Mac's transcript of a held
   /// memo, or the phone's own of one the Mac couldn't take. Null until there are any.
   DraftText? _words;
-  bool get _edited => _words != null && _words!.text.trim() != _words!.original.trim();
+  bool get _edited => _words != null && _words!.changed;
   /// The Mac couldn't be reached: the memo waits on the phone, with its words made here.
   Kept? _offline;
   bool _transcribingHere = false, _offlineDone = false;
@@ -197,7 +198,7 @@ class _ComposeState extends State<_Compose> {
   void dispose() {
     _talk.removeListener(_talked);
     final store = widget.store, talk = _talk, page = _page, id = _held, waits = _offline, words = _words;
-    final text = words?.text.trim() ?? '', edited = _edited && text.isNotEmpty, chose = _chose, offlineDone = _offlineDone;
+    final text = words?.all.trim() ?? '', edited = _edited && text.isNotEmpty, chose = _chose, offlineDone = _offlineDone;
     // Closed while recording (Back, a swipe): the + sheet on the phone only minimizes it. Elsewhere what was said is kept
     // and sent, as if Stop. Only Cancel throws it away.
     if (!_stays) {
@@ -285,8 +286,8 @@ class _ComposeState extends State<_Compose> {
   /// Saved on this phone before anything else (2026-12-27: with the Mac off, the words sat in a greyed-out box behind a
   /// spinner; the keyboard went, the sheet moved, the next touch closed it, and they were gone).
   Future<void> _send() async {
-    final t = _text.text.trim();
-    if (t.isEmpty || _sent != null) return;
+    final t = _text.all.trim();
+    if (t.isEmpty || _sent != null || _adding) return;
     final Sent s;
     try {
       s = widget.store.addThought(t, hold: true);
@@ -338,7 +339,7 @@ class _ComposeState extends State<_Compose> {
 
   Future<void> _saveOffline() async {
     final k = _offline!, store = widget.store;
-    store.setPhoneText(k, _words!.text, edited: _edited);
+    store.setPhoneText(k, _words!.all, edited: _edited);
     _words!.done();
     _offlineDone = true;
     _letGo(store, k);
@@ -364,16 +365,21 @@ class _ComposeState extends State<_Compose> {
             Text('Turning speech into text on the phone…', style: theme.textTheme.bodySmall),
           ])
         else ...[
-          TextField(
-            controller: _words,
-            minLines: 2,
-            maxLines: 8,
-            style: theme.textTheme.bodyLarge,
-            decoration: const InputDecoration(border: OutlineInputBorder(), labelText: 'What you said: correct it if needed'),
-          ),
+          if (_words != null)
+            WithFiles(
+              store: widget.store,
+              box: _words!,
+              child: TextField(
+                controller: _words,
+                minLines: 2,
+                maxLines: 8,
+                style: theme.textTheme.bodyLarge,
+                decoration: InputDecoration(border: const OutlineInputBorder(), labelText: 'What you said: correct it if needed', suffixIcon: AttachButton(store: widget.store, box: _words!)),
+              ),
+            ),
           const SizedBox(height: 10),
           Wrap(spacing: 8, children: [
-            BusyButton(onPressed: (_words?.text.trim() ?? '').isEmpty ? null : _saveOffline, icon: Icons.save_alt, label: const Text('Save note')),
+            BusyButton(onPressed: (_words?.all.trim() ?? '').isEmpty ? null : _saveOffline, icon: Icons.save_alt, label: const Text('Save note')),
             BusyButton.text(onPressed: _discardOffline, label: const Text('Discard')),
           ]),
         ],
@@ -382,13 +388,13 @@ class _ComposeState extends State<_Compose> {
 
   /// Your corrections, on the Mac. Kept on this phone either way.
   Future<void> _correct({required bool route}) async {
-    final w = await widget.store.editThought(_held!, _words!.text.trim(), route: route).went;
+    final w = await widget.store.editThought(_held!, _words!.all.trim(), route: route).went;
     if (w.reply == null) throw Exception("Your corrected words are saved on $thisDevice. ${w.refused ?? "$theOtherUp isn't answering: they go there when it does."}");
   }
 
   /// Check again what the memo is, with the corrected words.
   Future<void> _recheck() async {
-    final text = _words!.text.trim();
+    final text = _words!.all.trim();
     if (text.isEmpty) return;
     try {
       await _correct(route: true);
@@ -409,7 +415,7 @@ class _ComposeState extends State<_Compose> {
     setState(() => _busy = true);
     try {
       // Your corrections are what it becomes, whichever button.
-      if (_edited && choice['action'] != 'dismiss' && _words!.text.trim().isNotEmpty) await _correct(route: false);
+      if (_edited && choice['action'] != 'dismiss' && _words!.all.trim().isNotEmpty) await _correct(route: false);
       final send = const {'start', 'queue', 'new_project'}.contains(choice['action'])
           ? {...choice, 'pick': _pick}
           : choice['action'] == 'chat' ? {...choice, 'chat_pick': _chatPick} : choice;
@@ -471,7 +477,7 @@ class _ComposeState extends State<_Compose> {
         here() ? setState(() => _error = said) : messenger?.showSnackBar(SnackBar(content: Text(said!)));
         return;
       }
-      final all = box!.text, sent = store.editThought(id, all, route: here());
+      final all = box!.all, sent = store.editThought(id, all, route: here());
       store.keeper.handOver('memo:$id', sent.kept);
       if (closed != null) {
         closed!.done();
@@ -506,7 +512,7 @@ class _ComposeState extends State<_Compose> {
     // Settled elsewhere while this stood open (on another device, or by itself after 15 minutes).
     if (!_chose && !_busy && (item == null ? _words != null : const {'filed', 'sent'}.contains(status))) {
       return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-        if (words.isNotEmpty) Text(words, maxLines: 6, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodyLarge),
+        if (words.isNotEmpty) Text(plainFiles(words), maxLines: 6, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodyLarge),
         const SizedBox(height: 10),
         Text(item == null ? 'This was already sorted or discarded.' : whereIs(widget.store, item), style: theme.textTheme.bodySmall),
         const SizedBox(height: 10),
@@ -574,18 +580,24 @@ class _ComposeState extends State<_Compose> {
           child: Text('Only part of this memo reached the Mac: the end may be missing.', style: small?.copyWith(color: theme.colorScheme.error)),
         ),
       if (words.isNotEmpty) ...[
-        TextField(
-          controller: _words,
-          readOnly: adding,
-          minLines: 1,
-          maxLines: 8,
-          style: theme.textTheme.bodyLarge,
-          decoration: InputDecoration(
-            isDense: true,
-            border: const OutlineInputBorder(),
-            helperText: _edited ? 'Your corrected words are what it becomes' : typed ? 'Tap to change anything' : 'Tap to correct anything misheard',
+        if (_words != null)
+          WithFiles(
+            store: widget.store,
+            box: _words!,
+            child: TextField(
+              controller: _words,
+              readOnly: adding,
+              minLines: 1,
+              maxLines: 8,
+              style: theme.textTheme.bodyLarge,
+              decoration: InputDecoration(
+                isDense: true,
+                border: const OutlineInputBorder(),
+                suffixIcon: AttachButton(store: widget.store, box: _words!, enabled: !adding && !_busy),
+                helperText: _edited ? 'Your corrected words are what it becomes' : typed ? 'Tap to change anything' : 'Tap to correct anything misheard',
+              ),
+            ),
           ),
-        ),
         if (_edited && !waiting && !adding)
           Align(
             alignment: Alignment.centerLeft,
@@ -596,7 +608,7 @@ class _ComposeState extends State<_Compose> {
         ContinueByVoice(
           talk: _talk,
           owner: moreKey,
-          heard: _more(_held!, _words!.text),
+          heard: _more(_held!, _words!.all),
           onError: (e) => setState(() => _error = e),
         ),
       const SizedBox(height: 10),
@@ -634,6 +646,19 @@ class _ComposeState extends State<_Compose> {
     ]));
   }
 
+  String get _sayKey => 'words:${_text.key}';
+  /// What you say about the files is on its way into the box.
+  bool get _adding => _talk.recordingFor(_sayKey) || _talk.hearing(_sayKey);
+
+  /// With files attached, what you say goes into the box, to send with them.
+  Widget _sayWords() => ContinueByVoice(
+        talk: _talk,
+        owner: _sayKey,
+        label: 'Say it',
+        heard: sayInto(widget.store, _text.key, () => mounted ? _text : null, ScaffoldMessenger.maybeOf(context)),
+        onError: (e) => setState(() => _error = e),
+      );
+
   /// The words as they come while you talk.
   Widget _liveWords(ThemeData theme) => ListenableBuilder(
         listenable: widget.store,
@@ -657,14 +682,14 @@ class _ComposeState extends State<_Compose> {
   /// Send, both always there (asked 2026-12-28).
   Widget _pageBox(ThemeData theme, bool rec, Duration d) {
     void talk() {
-      if (!_busy) rec ? _stop() : _record();
+      if (!_busy && (rec || _text.files.isEmpty)) rec ? _stop() : _record();
     }
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: CallbackShortcuts(
         bindings: {const SingleActivator(LogicalKeyboardKey.keyD, meta: true, shift: true): talk},
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          TextField(
+          WithFiles(store: widget.store, box: _text, child: TextField(
             controller: _text,
             focusNode: _focus,
             autofocus: true,
@@ -679,8 +704,10 @@ class _ComposeState extends State<_Compose> {
               hintText: rec ? 'Listening… click stop (or ⌘⇧D) when done' : 'Type or talk…',
               border: OutlineInputBorder(borderRadius: rounded(context, 14)),
               contentPadding: const EdgeInsets.all(16),
+              suffixIcon: AttachButton(store: widget.store, box: _text, enabled: !rec && !_busy),
             ),
-          ),
+          )),
+          if (_text.files.isNotEmpty && !rec) _sayWords(),
           if (rec) _liveWords(theme),
           if (_error != null) Padding(padding: const EdgeInsets.only(top: 8, left: 8), child: Text(_error!, style: TextStyle(color: theme.colorScheme.error))),
           const SizedBox(height: 10),
@@ -702,13 +729,13 @@ class _ComposeState extends State<_Compose> {
             ),
             IconButton(
               tooltip: rec ? 'Stop' : 'Record',
-              onPressed: _busy ? null : talk,
+              onPressed: _busy || _text.files.isNotEmpty ? null : talk,   // with files, what you say goes into the box
               style: rec ? IconButton.styleFrom(backgroundColor: theme.colorScheme.errorContainer) : null,
               icon: Icon(rec ? Icons.stop : Icons.mic_none),
             ),
             const SizedBox(width: 6),
             FilledButton.icon(
-              onPressed: _busy || rec || _text.text.trim().isEmpty ? null : _send,
+              onPressed: _busy || rec || _adding || _text.all.trim().isEmpty ? null : _send,
               icon: _busy ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.send),
               label: const Text('Send'),
             ),
@@ -736,9 +763,9 @@ class _ComposeState extends State<_Compose> {
     final rec = _talk.recordingFor(null);   // another box's memo is not this one's
     final d = _talk.length;
     _showing((ModalRoute.isCurrentOf(context) ?? true) && _offline == null && _sent == null && _held == null);
-    final typing = (_focus.hasFocus && MediaQuery.viewInsetsOf(context).bottom > 0) || _text.text.trim().isNotEmpty;
+    final typing = (_focus.hasFocus && MediaQuery.viewInsetsOf(context).bottom > 0) || _text.all.trim().isNotEmpty;
     if (_offline != null) {
-      return Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 16), child: SafeArea(top: false, child: SendKey(onSend: _transcribingHere || (_words?.text.trim() ?? '').isEmpty ? null : _saveOffline, child: _offlineView(theme))));
+      return Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 16), child: SafeArea(top: false, child: SendKey(onSend: _transcribingHere || (_words?.all.trim() ?? '').isEmpty ? null : _saveOffline, child: _offlineView(theme))));
     }
     if (_sent != null) {
       return Padding(
@@ -746,7 +773,7 @@ class _ComposeState extends State<_Compose> {
         child: SafeArea(
           top: false,
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(_sent!, maxLines: 6, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodyLarge),
+            Text(plainFiles(_sent!), maxLines: 6, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodyLarge),
             const SizedBox(height: 12),
             Row(children: [
               Icon(onMac ? Icons.laptop_mac : Icons.phone_android, size: 18, color: theme.colorScheme.primary),
@@ -776,7 +803,7 @@ class _ComposeState extends State<_Compose> {
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
             Expanded(
-              child: TextField(
+              child: WithFiles(store: widget.store, box: _text, child: TextField(
                       controller: _text,
                       focusNode: _focus,
                       minLines: 1,
@@ -785,8 +812,8 @@ class _ComposeState extends State<_Compose> {
                       textInputAction: writingAction(TextInputAction.send),
                       onSubmitted: (_) => _send(),
                       textCapitalization: TextCapitalization.sentences,
-                      decoration: const InputDecoration(hintText: 'Type or talk…'),
-                    ),
+                      decoration: InputDecoration(hintText: 'Type or talk…', suffixIcon: AttachButton(store: widget.store, box: _text)),
+                    )),
             ),
             const SizedBox(width: 8),
             // Mic when idle, Send while typing: the one leaving slides out sideways, the other slides in.
@@ -812,6 +839,7 @@ class _ComposeState extends State<_Compose> {
                     ),
             ),
           ]),
+          if (_text.files.isNotEmpty) _sayWords(),
           if (_error != null) Padding(padding: const EdgeInsets.only(top: 8, left: 8), child: Text(_error!, style: TextStyle(color: theme.colorScheme.error))),
         ]),
       ),

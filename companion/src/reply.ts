@@ -3,6 +3,7 @@
 // 1,000 to 1,900 characters. It is about what they read, never about how thoroughly the work is done.
 // The developer's own answer style (the app's "How answers are written") comes on top and wins, now in builds too.
 import { db } from './db.ts';
+import { FILES_RULE } from './files.ts';
 
 export const REPLY_RULE = `How to write to the developer. They read on a phone, between other things, and found replies too long and too hard to follow:
 - The first sentence is the answer: what they asked, or whether what they wanted works now. No preamble.
@@ -41,5 +42,6 @@ export function readStyle(key: string): Style | null {
 export function replyRule(project: string | null): string {
   const own = [readStyle('chat_style'), project && project !== 'general' ? readStyle(`chat_style:${project}`) : null]
     .flatMap(s => s ? [...s.presets.map(p => STYLES[p]), ...(s.text ? [s.text] : [])] : []);
-  return own.length ? `${REPLY_RULE}\nThey also chose this for how you write; where it differs from the above, it wins:\n${own.map(p => `- ${p}`).join('\n')}` : REPLY_RULE;
+  const rule = `${REPLY_RULE}\n\n${FILES_RULE}`;
+  return own.length ? `${rule}\nThey also chose this for how you write; where it differs from the above, it wins:\n${own.map(p => `- ${p}`).join('\n')}` : rule;
 }

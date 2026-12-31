@@ -14,22 +14,10 @@ import 'store.dart';
   return (activityId: null, ideaId: i?['id'] as String?);
 }
 
-/// On a build's own page: the way back to its conversation (the activity or note page, where chat and build are one
-/// timeline). Null when the build has no conversation.
-PreferredSizeWidget? chatBuildBar(BuildContext context, Store store, {required bool onBuild, String? taskId, String? activityId, String? ideaId}) {
-  if (!onBuild || taskId == null) return null;
+/// From a build's own page, the way back to its conversation: the activity or note page, where chat and build are one
+/// timeline. Only for a build that has one ([chatOf]).
+void openChatOf(BuildContext context, Store store, String taskId) {
   final c = chatOf(store, taskId);
-  if (c.activityId == null && c.ideaId == null) return null;
-  return PreferredSize(
-    preferredSize: const Size.fromHeight(48),
-    child: Padding(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-      child: FilledButton.tonalIcon(
-        onPressed: () => Navigator.of(context).pushReplacement(MaterialPageRoute(
-            builder: (_) => c.activityId != null ? ActivityScreen(store: store, id: c.activityId!) : NoteScreen(store: store, ideaId: c.ideaId))),
-        icon: const Icon(Icons.forum_outlined, size: 18),
-        label: const Text('Open the conversation'),
-      ),
-    ),
-  );
+  Navigator.of(context).pushReplacement(MaterialPageRoute(
+      builder: (_) => c.activityId != null ? ActivityScreen(store: store, id: c.activityId!) : NoteScreen(store: store, ideaId: c.ideaId)));
 }

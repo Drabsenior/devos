@@ -124,7 +124,7 @@ try {
   await step('Mac line shows power state', async () => { await waitFor(/On power|Battery \d+%/); shot('1-task-list'); });
 
   await step('start a task from the phone', async () => { await toTaskList(); await newTask('Create a file PHONE_TEST.md containing the word ok. Then reply done.'); });
-  await step('approval card appears; Allow', async () => { await waitFor(/The agent wants to/, 60_000); shot('2-approval'); await tap(/^Allow$/); });
+  await step('approval card appears; Allow', async () => { await tap(/^Allow this\? /, 60_000); await waitFor(/The agent wants to/); shot('2-approval'); await tap(/^Allow$/); });
   await step('task finishes', async () => { await waitFor(/Finished/, 90_000); shot('3-finished'); });
   await step('review shows the file and a clean merge', async () => {
     await tap(/^Review changes$/); await waitFor(/PHONE_TEST\.md/, 20_000); await waitFor(/Merges cleanly/); shot('4-review');
@@ -167,6 +167,7 @@ try {
     while (Date.now() < end) {
       const s = texts();
       if (s.some(t => /Finished/.test(t))) break;
+      if (s.some(t => /^Allow this\? /.test(t)) && !s.some(t => /The agent wants to/.test(t))) { await tap(/^Allow this\? /); continue; }   // folded into a bar (ADR 0046)
       if (s.some(t => /The agent wants to/.test(t))) { asked++; shot(`9-asked-${asked}`); await tap(/^Allow$/); }
       await sleep(1000);
     }
@@ -559,8 +560,8 @@ try {
       } finally { await api('/api/claude', { model: was.phone_model, effort: was.phone_effort }); }
       for (let i = 0; ; i++) { if ((await api('/api/tasks')).approvals.some((a: any) => a.task_id === id && a.tool === 'AskUserQuestion')) break; if (i > 45) throw new Error('no question came'); await sleep(1000); }
     });
-    await step('its page opens with the first question in view', async () => {
-      if (!onHome()) await toHome(); tapAt(await scrollTo(/^preview-demo needs your permission/, 4)); await sleep(800); await waitFor(/^Claude asks\b(?!:)/); await waitFor(/Where should the switch live/); shot('60-question');
+    await step('its page has the question in a slim bar; a tap opens it', async () => {
+      if (!onHome()) await toHome(); tapAt(await scrollTo(/^preview-demo needs your permission/, 4)); await sleep(800); await tap(/^Claude asks: Where should/); await waitFor(/^Claude asks\b(?!:)/); await waitFor(/Where should the switch live/); shot('60-question');
       if (texts().some(t => /^Needs your permission\n/.test(t))) throw new Error('the banner covers the page that shows the question');
     });
     const said = ['In the side menu under Settings and also on the first screen', 'Whatever the phone itself is set to'];

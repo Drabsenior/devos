@@ -6,13 +6,15 @@
 //   One said into a box belongs to that box once its words are in it, then to what you send from there: it goes when the
 //   Mac has those words, not before (2026-12-29);
 // - what you typed and didn't send ([Keeper.draft]): written as you type, so closing the box, leaving the page or the app
-//   being closed doesn't lose it.
+//   being closed doesn't lose it;
+// - files you attached ([Keeper.takeFile]): copied here when you pick them, and removed once the Mac has them.
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/widgets.dart';
 
+import 'files.dart';
 import 'memo.dart' show repairWav, tooShort;
 
 /// One thing you sent, until the Mac has it.
@@ -68,6 +70,8 @@ class Kept {
   bool done = false;
   // Not stored: being sent now; being corrected now (it waits for that).
   bool sending = false, editing = false;
+  /// Which of its files is going now, and how much of it (0 to 1). Not stored.
+  (String, double)? bringing;
 
   Map<String, dynamic> toJson() => {
         'cid': cid, 'at': at.toIso8601String(), 'to': to, 'where': where, 'path': path, 'body': body, 'text': text, 'text_key': textKey, 'audio': audio, 'heard': heard,
@@ -277,6 +281,58 @@ class Keeper {
     }
   }
 
+  // ---- Files you attached (files.dart): each in a folder named after its id, until the Mac has it ----
+  Directory _attached(String id) => Directory('${_dir('attached').path}/$id');
+
+  /// A copy of what you picked, so it's still there when the message goes. What a picker left in [temporary], the app's own
+  /// scratch folder, is moved instead of copied.
+  Future<AttachedFile> takeFile(String path, String name, {String? temporary}) async {
+    if (home == null) throw Exception(_noFolder);
+    final f = AttachedFile.fresh(newFileId(), fileName(name)), from = File(path), dir = _attached(f.id)..createSync(recursive: true);
+    try {
+      if (temporary != null && path.startsWith('$temporary/')) {
+        try {
+          await from.rename('${dir.path}/${f.name}');
+          return f;
+        } on FileSystemException catch (_) {}   // on another disk: copied
+      }
+      await from.copy('${dir.path}/${f.name}');
+      return f;
+    } on FileSystemException catch (e) {
+      dir.deleteSync(recursive: true);
+      throw Exception("Your phone couldn't save it (${e.osError?.message ?? e.message}).");
+    }
+  }
+
+  /// It, while it's still on this phone.
+  File? fileOf(AttachedFile f) {
+    final x = home == null ? null : File('${_attached(f.id).path}/${f.name}');
+    return x != null && x.existsSync() ? x : null;
+  }
+
+  /// The Mac has it, whichever message brought it there: another one that names it needs nothing more.
+  bool onMacAlready(AttachedFile f) => home != null && File('${_attached(f.id).path}/.sent').existsSync();
+  void brought(AttachedFile f) {
+    try {
+      File('${_attached(f.id).path}/.sent').writeAsStringSync('');
+      fileOf(f)?.deleteSync();
+    } catch (_) {}   // it goes once more, and is there already
+  }
+
+  /// Files nothing names any more (you took them off, or threw the words away): removed after a day. [elsewhere]: words
+  /// kept outside this.
+  void sweepFiles(String elsewhere) {
+    final dir = home == null ? null : _dir('attached');
+    if (dir == null || !dir.existsSync() || unreadable.isNotEmpty) return;
+    final words = [elsewhere, for (final k in items) jsonEncode(k.toJson()), for (final d in _drafts.values) d.text].join('\n');
+    for (final d in dir.listSync().whereType<Directory>()) {
+      try {
+        final id = d.uri.pathSegments.lastWhere((s) => s.isNotEmpty);
+        if (!words.contains('$id/') && DateTime.now().difference(d.statSync().modified) > const Duration(days: 1)) d.deleteSync(recursive: true);
+      } catch (_) {}
+    }
+  }
+
   // ---- What you typed and didn't send ----
   final _drafts = <String, Draft>{};
   final _unsure = <String>{};   // written, but perhaps not on the disk yet
@@ -359,19 +415,24 @@ class Keeper {
 }
 
 /// The words in a box, kept on this phone as you type. [original]: what it starts with (an edit); only a change is kept.
-class DraftText extends TextEditingController {
-  DraftText(this._keeper, this.key, this.where, {this.original = ''}) : super(text: _keeper.draft(key) ?? original) {
-    addListener(() => _keeper.setDraft(key, text == original ? '' : text, where));
+class DraftText extends FileText {
+  DraftText(this._keeper, this.key, this.where, {this.original = ''}) : super(all: _keeper.draft(key) ?? original) {
+    addListener(() => _keeper.setDraft(key, all == _was ? '' : all, where));
   }
   final Keeper _keeper;
   final String key, where, original;
+  /// [original] as this box would write it.
+  late final String _was = joinFiles(splitFiles(original).words, splitFiles(original).files);
   bool _gone = false;
+
+  /// Something else than what it began with.
+  bool get changed => all.trim() != _was.trim();
 
   /// Sent (so it's saved elsewhere: [s]), or thrown away on purpose: the box is as it was at first. What was said into it
   /// goes along with [s]; without one it stays here.
   void done([Sent? s]) {
     if (s != null) _keeper.handOver(key, s.kept);
-    _gone ? _keeper.setDraft(key, '', where) : text = original;
+    _gone ? _keeper.setDraft(key, '', where) : all = original;
   }
 
   /// The recording [add]ed words came from.
@@ -379,10 +440,10 @@ class DraftText extends TextEditingController {
 
   /// Words you said, after what's there. Also once the box is closed: they're in it when you open it again.
   void add(String words) {
-    final now = (_gone ? _keeper.draft(key) ?? original : text).trimRight();
-    final all = [now, words.trim()].where((s) => s.isNotEmpty).join(' ');
-    if (_gone) return _keeper.setDraft(key, all, where);
-    value = TextEditingValue(text: all, selection: TextSelection.collapsed(offset: all.length));
+    final kept = _gone ? splitFiles(_keeper.draft(key) ?? original) : null, now = (kept?.words ?? text).trimRight();
+    final said = [now, words.trim()].where((s) => s.isNotEmpty).join(' ');
+    if (kept != null) return _keeper.setDraft(key, joinFiles(said, kept.files), where);
+    value = TextEditingValue(text: said, selection: TextSelection.collapsed(offset: said.length));
   }
 
   @override

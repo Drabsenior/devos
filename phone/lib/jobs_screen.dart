@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 
 import 'activities_screen.dart';
 import 'choices.dart' show askerTitle;
+import 'files.dart' show plainFiles;
 import 'folded.dart';
 import 'ideas_screen.dart' show projectLabel;
 import 'live_screen.dart';
@@ -98,7 +99,7 @@ class JobsScreen extends StatelessWidget {
                   '${t['updated_at'] ?? t['created_at']}',
                   _Row(
                     icon: Icons.play_circle_outline,
-                    title: '${t['prompt']}',
+                    title: plainFiles('${t['prompt']}'),
                     sub: [
                       projectLabel(t['project']),
                       statusLabel(t),
@@ -195,7 +196,7 @@ class JobsScreen extends StatelessWidget {
               for (final t in stuck)
                 _Row(
                   icon: Icons.report_outlined,
-                  title: '${t['prompt']}',
+                  title: plainFiles('${t['prompt']}'),
                   sub: [projectLabel(t['project']), statusLabel(t), 'open to answer'].join(' · '),
                   trailing: taskStatusIcon(t['status'] as String),
                   onTap: () => task(t['id']),
@@ -219,7 +220,7 @@ class JobsScreen extends StatelessWidget {
               for (final t in builds)
                 _Row(
                   icon: Icons.play_circle_outline,
-                  title: '${t['prompt']}',
+                  title: plainFiles('${t['prompt']}'),
                   sub: [projectLabel(t['project']), statusLabel(t), if (usedLabel(t).isNotEmpty) usedLabel(t)].join(' · '),
                   windowKey: 'task:${t['id']}',
                   trailing: taskStatusIcon(t['status'] as String),
@@ -260,7 +261,7 @@ class JobsScreen extends StatelessWidget {
                     for (final t in open ? stopped : stopped.take(FoldedSection.first))
                       _Row(
                         icon: Icons.play_circle_outline,
-                        title: '${t['prompt']}',
+                        title: plainFiles('${t['prompt']}'),
                         sub: [projectLabel(t['project']), statusLabel(t), ago(t['updated_at'] as String?), 'open to continue'].join(' · '),
                         trailing: taskStatusIcon('interrupted'),
                         onTap: () => task(t['id']),

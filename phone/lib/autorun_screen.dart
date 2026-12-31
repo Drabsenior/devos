@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'clock.dart';
 import 'busy.dart';
+import 'files.dart' show plainFiles;
 import 'ideas_screen.dart' show addedLabel, byRecent, lastActive, urgencyColor, urgencyLabels;
 import 'inbox_screen.dart' show showError;
 import 'note_screen.dart' show pickAutoList;
@@ -232,7 +233,7 @@ class _AddSheet extends StatelessWidget {
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.task_alt),
-              title: Text(t['prompt'] as String, maxLines: 2, overflow: TextOverflow.ellipsis),
+              title: Text(plainFiles(t['prompt'] as String), maxLines: 2, overflow: TextOverflow.ellipsis),
               subtitle: Text('${t['project']} · ${taskState(t)}'),
               onTap: () => Navigator.pop(context, ('task', t['id'] as String)),
             ),
@@ -267,7 +268,7 @@ class _TaskRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ListTile(
     contentPadding: EdgeInsets.zero,
-    title: Text(t['prompt'] as String, maxLines: 2, overflow: TextOverflow.ellipsis),
+    title: Text(plainFiles(t['prompt'] as String), maxLines: 2, overflow: TextOverflow.ellipsis),
     subtitle: Text(t['project'] as String),
     trailing: trailing,
     onTap: () => Navigator.push(

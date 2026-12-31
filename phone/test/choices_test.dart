@@ -4,6 +4,7 @@
 // Stop button.
 import 'dart:convert';
 
+import 'package:devos_phone/build_page.dart';
 import 'package:devos_phone/busy.dart';
 import 'package:devos_phone/choices.dart';
 import 'package:devos_phone/compose.dart' show MemoButton, MemoButtons;
@@ -92,6 +93,12 @@ Future<void> _open(WidgetTester tester, Widget page, {double width = 411}) async
 Widget _timeline(Store s) => Builder(
     builder: (context) => ListView(children: sessionTimeline(context, s, chatId: 'c1', taskId: s.tasks.keys.firstOrNull, onSay: (t, {of}) async => s.noteSay('n1', t, of: of))));
 
+/// The answers are folded into a slim bar on the build's own page: open it.
+Future<void> _unfold(WidgetTester tester) async {
+  await tester.tap(find.byType(AsksBar));
+  await tester.pump();
+}
+
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
@@ -126,6 +133,7 @@ void main() {
     s.log['t1'] = [];
     s.approvals['a1'] = _ask(task: 't1', action: 'Push', command: 'git push origin main');
     await _open(tester, TaskScreen(store: s, taskId: 't1'));
+    await _unfold(tester);
     expect(find.text('Ready to push'), findsOneWidget);
     expect(find.textContaining("don't ask again"), findsNothing);
     expect(find.text('Show the whole command'), findsNothing);
@@ -270,6 +278,7 @@ void main() {
     await _open(tester, TaskScreen(store: s, taskId: 't1'));
     expect(tester.takeException(), isNull);
     expect(find.text('options'), findsNothing, reason: 'the event itself is not a line in the log');
+    await _unfold(tester);
     await _tap(tester, 'Add it');
     s.log['t1']!.add({'id': 9, 'task_id': 't1', 'kind': 'stuck_cleared', 'at': '2026-12-23T19:01:06Z', 'data': <String, dynamic>{}});
     s.notifyListeners();
@@ -282,6 +291,9 @@ void main() {
     s.tasks['t1']!['status'] = 'running';
     s.notifyListeners();
     await tester.pump();
+    expect(find.text('Add it'), findsNothing, reason: 'nothing waits any more: folded again');
+    expect(find.text('Your answers'), findsOneWidget);
+    await _unfold(tester);
     expect(_picked(tester, 'Add it'), isTrue);
     await _tap(tester, 'Leave it');
     expect(s.sent.last, 'build pick: Leave it');
@@ -322,6 +334,7 @@ void main() {
     final said = <String>[];
     s.onAnswers = (a) => said.addAll(a.values);
     await _open(tester, TaskScreen(store: s, taskId: 't1'));
+    await _unfold(tester);
     await tester.tap(find.text('Fix it'));
     await tester.pump();
     await tester.tap(find.text('Build it'));   // one answer: the other is replaced
@@ -351,6 +364,7 @@ void main() {
     s.log['t1']!.add({'id': 2, 'task_id': 't1', 'kind': 'options', 'at': '2026-12-26T19:01:04Z', 'data': {'options': two}});
     s.notifyListeners();
     await tester.pump();
+    await _unfold(tester);
     expect(tester.takeException(), isNull);
     expect(tester.getTopLeft(find.text('Where does the date go?')).dy, lessThan(tester.getTopLeft(find.text('Top')).dy));
     expect(tester.getTopLeft(find.text('Top')).dy, lessThan(tester.getTopLeft(find.text('Old receipts too?')).dy));

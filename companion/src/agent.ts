@@ -11,6 +11,7 @@ import { CLAUDE_BIN, PROJECTS_DIR, WORKTREES_DIR, STUCK_MS, agentEnv } from './c
 import { claudeChoice, checkPick, movePick, setOwnPick, learnModel, modelLabel, AUTO, type Effort } from './claude.ts';
 import { buildPick, deployPick, quickPick, LIGHT_RULE } from './auto.ts';
 import { replyRule } from './reply.ts';
+import { FILES_DIR } from './files.ts';
 import { db, now, getTask, pendingApprovals, updateTask, alsoOf, copiesOf, type Task } from './db.ts';
 import { emit, subscribe } from './events.ts';
 import { beingRemoved, bringIn, changes, checkpoint, currentBranch, FINISHED, snapshot, takeBack, type Point, type startPoint } from './review.ts';
@@ -715,7 +716,7 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
     settingSources: ['user', 'project', 'local'], permissionMode: dontAskOn ? 'auto' : 'default',
     ...(resumeId ? { resume: resumeId } : {}), ...(fork ? { forkSession: true } : {}),
     // This task's pre-approvals, plus edits inside its own worktree (it's on its own branch; nothing merges unreviewed).
-    allowedTools: [...JSON.parse(getTask(task.id)!.allowed_rules ?? '[]'), `Edit(/${dir}/**)`, ...others.map(o => `Edit(/${o.worktree}/**)`), ...NEED_TOOLS,
+    allowedTools: [...JSON.parse(getTask(task.id)!.allowed_rules ?? '[]'), `Edit(/${dir}/**)`, ...others.map(o => `Edit(/${o.worktree}/**)`), ...NEED_TOOLS, `Read(/${FILES_DIR}**)`,   // what the developer attached (files.ts)
       ...(going ? [`Read(/${WORKTREES_DIR}/${task.project}-*/**)`] : [])],   // the batch's other notes in this project, to fit in with (ADR 0025)
     ...(others.length ? { additionalDirectories: others.map(o => o.worktree) } : {}),
     ...(batched ? { disallowedTools: refusedRules(task.id) } : {}),

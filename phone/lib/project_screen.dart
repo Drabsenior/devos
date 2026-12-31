@@ -2,6 +2,7 @@
 // stand. Finished and dropped things are folded away.
 import 'package:flutter/material.dart';
 
+import 'files.dart' show plainFiles;
 import 'ideas_screen.dart' show NoteTile, byRecent, projectLabel, projectsOf, statusLabels, general, swipeNote, inDone, onList, bringBackButton;
 import 'screens.dart' as s show TaskScreen, statusLabel, taskTrailing, taskWorksIn, newTask, ConnectionChip, DontAskSwitch, EnvSwitch;
 import 'activities_screen.dart';
@@ -48,7 +49,7 @@ class ProjectScreen extends StatelessWidget {
           Widget task(Json t) => Card(
                 margin: spaced(context, const EdgeInsets.only(bottom: 8)),
                 child: ListTile(
-                  title: Text(t['prompt'] as String, maxLines: 2, overflow: TextOverflow.ellipsis),
+                  title: Text(plainFiles(t['prompt'] as String), maxLines: 2, overflow: TextOverflow.ellipsis),
                   subtitle: Text(s.statusLabel(t)),
                   trailing: s.taskTrailing(store, t),
                   onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => s.TaskScreen(store: store, taskId: t['id'] as String))),

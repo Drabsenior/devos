@@ -176,7 +176,7 @@ export const isReal = (project: string) => !existsSync(join(PROJECTS_DIR, projec
 /** Secret files: the assessments (which run by themselves) never read them; with "Don't ask" off, a task asks first. */
 export const SECRET = /(^|\/)(\.env[^/]*|[^/]*\.env(\.[^/]*)?|.*\.(pem|key|p12|keystore|jks)|id_(rsa|ed25519)[^/]*|\.npmrc|\.netrc|credentials[^/]*|secrets?[^/]*|[^/]*(service-account|firebase-adminsdk)[^/]*\.json|google-services\.json)$/i;
 
-const DEVOS_DATA = realpathSync(DATA);
+const DEVOS_DATA = realpathSync(DATA), DEVOS_FILES = join(DEVOS_DATA, 'files') + sep;
 /** A path as Claude writes it ("src/a.ts", "~/Code/app", "../api"), from a folder. */
 export const absPath = (from: string, path: string) => resolve(from, path.replace(/^~(?=\/|$)/, HOME));
 const any = (re: RegExp, s: string) => new RegExp(re.source, 'i').test(s);   // the Mac's disk ignores case: ~/library is ~/Library
@@ -187,6 +187,7 @@ const any = (re: RegExp, s: string) => new RegExp(re.source, 'i').test(s);   // 
 export function closedToAssess(from: string, path: string, search = false): string | null {
   const why = (p: string): string | null => {
     if (SECRET.test(p)) return 'secrets (.env, keys) stay unread';
+    if (p.startsWith(DEVOS_FILES)) return null;   // what the developer attached to their own notes (files.ts)
     if (p === DEVOS_DATA || p.startsWith(DEVOS_DATA + sep)) return "DevOS's own data (its token and keys) stays unread";
     if (/^\/(Volumes|System\/Volumes)(\/|$)/i.test(p)) return 'other disks are not read here';
     if (search && (p === '/' || (HOME + sep).startsWith(p + sep))) return "that's too wide to search: name a project's folder";

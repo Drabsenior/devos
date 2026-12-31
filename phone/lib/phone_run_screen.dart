@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'busy.dart';
+import 'files.dart';
 import 'inbox_screen.dart' show showError;
 import 'look.dart';
 import 'phone_notes.dart' show tellSent;
@@ -154,7 +155,11 @@ class _RunOnPhoneScreenState extends State<RunOnPhoneScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Send the log to Claude'),
-        content: TextField(controller: c, maxLines: 4, minLines: 2, decoration: const InputDecoration(hintText: 'What to do (optional): "fix the overflow on the login screen"')),
+        content: WithFiles(
+          store: store,
+          box: c,
+          child: TextField(controller: c, maxLines: 4, minLines: 2, decoration: InputDecoration(hintText: 'What to do (optional): "fix the overflow on the login screen"', suffixIcon: AttachButton(store: store, box: c))),
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Send')),
@@ -164,7 +169,7 @@ class _RunOnPhoneScreenState extends State<RunOnPhoneScreen> {
     if (ok == false) c.done();   // Cancel; closed any other way, the words stay for next time
     if (ok != true || !mounted) return c.dispose();
     try {
-      final s = store.askAboutRun(c.text.trim());
+      final s = store.askAboutRun(c.all.trim());
       c.done();
       if (await tellSent(context, store, s) != null && mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Sent to the task's Claude. Its edits reload here when saved.")));
     } catch (e) {

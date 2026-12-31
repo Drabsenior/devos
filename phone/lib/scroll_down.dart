@@ -4,11 +4,15 @@
 import 'package:flutter/material.dart';
 
 class ScrollDown extends StatefulWidget {
-  const ScrollDown({super.key, required this.controller, this.grows, this.mine, required this.child});
+  const ScrollDown({super.key, required this.controller, this.grows, this.mine, this.atEnd = true, this.near = 500, required this.child});
   final ScrollController controller;
   /// What the end of the page is made of (how many entries, how long the last one is): when it changes, the page goes to
   /// its new end, unless you scrolled up. Null: nothing to follow, it opens at its top.
   final Object? grows;
+  /// Whether a page that grows opens at its end. False: it stays where its controller starts, until you go to the end.
+  final bool atEnd;
+  /// How far from the end the button shows.
+  final double near;
   /// The last thing you said here. A new one goes to the end even if you had scrolled up.
   final Object? mine;
   final Widget child;
@@ -19,7 +23,7 @@ class ScrollDown extends StatefulWidget {
 
 class _ScrollDownState extends State<ScrollDown> {
   bool _show = false;
-  bool _atEnd = true;       // where you left it: false once you scroll up, true again when you're back at the end
+  late bool _atEnd = widget.atEnd;   // where you left it: false once you scroll up, true again when you're back at the end
   bool _going = false;
   double? _height;
 
@@ -37,6 +41,7 @@ class _ScrollDownState extends State<ScrollDown> {
       old.controller.removeListener(_check);
       widget.controller.addListener(_check);
     }
+    if (old.near != widget.near) WidgetsBinding.instance.addPostFrameCallback((_) => mounted ? _check() : null);
     if (widget.grows == null) return;
     if (widget.mine != null && widget.mine != old.mine) _atEnd = true;
     if (widget.grows != old.grows || widget.mine != old.mine) _go();
@@ -96,7 +101,7 @@ class _ScrollDownState extends State<ScrollDown> {
   void _check() {
     final c = widget.controller;
     if (!c.hasClients) return;
-    final show = c.position.maxScrollExtent - c.position.pixels > 500;
+    final show = c.position.maxScrollExtent - c.position.pixels > widget.near;
     if (show != _show) setState(() => _show = show);
   }
 

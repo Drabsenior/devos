@@ -405,7 +405,7 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
               full: _code,
               writing: writing,
               held: store.pendingChat(chatId).isNotEmpty,
-              buildWorking: const ['running', 'waiting_approval', 'queued', 'paused_offline'].contains(store.tasks[idea['task_id']]?['status']),
+              buildWorking: const ['running', 'waiting_approval', 'queued', 'paused_offline', 'paused'].contains(store.tasks[idea['task_id']]?['status']),
               onAsk: (t) => store.noteSay(_ideaId!, t, code: _code),
               onVoice: _voice(store, _ideaId!, _code),
               onBuild: (t) async {

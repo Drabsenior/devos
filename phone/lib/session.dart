@@ -112,7 +112,7 @@ List<Widget> sessionTimeline(BuildContext context, Store store,
       key: ValueKey('options-$taskId'),
       options: choice.options,
       picked: pickedIn(choice.options, choice.pick),
-      workDone: choice.pick != null && !_working.contains(t?['status']),
+      workDone: choice.pick != null && !_working.contains(t?['status']) && t?['status'] != 'paused',
       onSend: (s) async => store.taskSay(taskId!, s, choice: true),
     ));
   }
@@ -188,6 +188,8 @@ class _BuildBlockState extends State<_BuildBlock> {
     final bg = taskId != null && widget.store.background[taskId]?.isNotEmpty == true;
     final status = widget.live
         ? (widget.task?['status'] == 'waiting_approval' ? 'needs your permission' : bg ? 'answered · background still running' : 'working…')
+        : widget.task?['status'] == 'paused'
+        ? 'paused'
         : result.isEmpty
         ? 'stopped'
         : ok

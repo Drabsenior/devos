@@ -51,6 +51,7 @@ export function buildStands(t: Task): Stand {
     case 'running': case 'waiting_approval': return { state: 'in_progress', says: 'Being worked on right now: not finished' };
     case 'waiting_you': case 'needs_you': return { state: 'in_progress', says: 'Started, not finished: it waits for something from the developer' };
     case 'paused_offline': return { state: 'in_progress', says: 'Started, not finished: paused while the Mac is offline' };
+    case 'paused': return { state: 'in_progress', says: 'Started, not finished: the developer paused it' };
     case 'done': if (changedNothing(t)) return { state: 'not_started', says: `Nothing built: a build ran and ended without changing any code (${on}; its last report says why)` };
       return t.worktree
       ? { state: 'to_review', says: `Built on its own branch (${on}), waiting for the developer's review: not merged, so not in the project yet` }

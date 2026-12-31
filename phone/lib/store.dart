@@ -2282,6 +2282,12 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Go on where it stopped.
   Future<void> resume(String taskId) => _post('/api/tasks/$taskId/resume', {'message': 'continue'});
+
+  /// Pause a build: Claude stops once the step it's on is over, and it can be continued later (ADR 0047).
+  Future<void> pause(String taskId) async {
+    _show(await _post('/api/tasks/$taskId/pause'));
+    notifyListeners();
+  }
   /// Something for after what a build is doing now, typed or recorded: it waits on the Mac, which starts on it by itself when
   /// the build finishes (ADR 0033). In one line with the messages to that build, so they arrive in order.
   Sent sayNext(String taskId, String text) => _keep('task:$taskId', '/api/tasks/$taskId/next', {'text': text}, text: text);

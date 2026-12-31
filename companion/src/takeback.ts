@@ -12,7 +12,7 @@ import { approvalView } from './asks.ts';
 /** `waited`: sent while the Mac had no room, so its message was written down only when it started. */
 export type Built = { how: 'started' | 'sent' | 'queued'; task_id: string; point?: Point | null; text?: string; event?: number; waited?: boolean };
 
-const UNFINISHED = ['queued', 'running', 'waiting_approval', 'paused_offline', 'needs_you', 'waiting_you'];
+const UNFINISHED = ['queued', 'running', 'waiting_approval', 'paused_offline', 'paused', 'needs_you', 'waiting_you'];
 
 /** Stop it for good: its run has ended when this returns, and nothing starts it again by itself. */
 export async function halt(id: string): Promise<Task> {
@@ -22,7 +22,7 @@ export async function halt(id: string): Promise<Task> {
   if (getTask(id)!.run_request && !cancelWaiting(id)) updateTask(id, { run_request: null, wait_reason: null, wait_since: null });
   const t = getTask(id)!;
   if (!UNFINISHED.includes(t.status)) return t;
-  const stopped = updateTask(id, { status: 'interrupted' });
+  const stopped = updateTask(id, { status: 'interrupted', pause: null });
   emit(id, 'task', stopped);
   return stopped;
 }

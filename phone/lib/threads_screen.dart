@@ -53,7 +53,7 @@ class ThreadRow extends StatelessWidget {
     final theme = Theme.of(context);
     final t = thread;
     final done = t['status'] == 'done';
-    final building = t['task_id'] != null && const ['running', 'waiting_approval', 'queued', 'paused_offline'].contains(store.tasks[t['task_id']]?['status']);
+    final building = t['task_id'] != null && const ['running', 'waiting_approval', 'queued', 'paused_offline', 'paused'].contains(store.tasks[t['task_id']]?['status']);
     final what = done ? '${t['done'] ?? ''}' : '${(t['left'] as String?)?.isNotEmpty == true ? t['left'] : t['next'] ?? ''}';
     return Card(
       margin: spaced(context, const EdgeInsets.only(bottom: 8)),

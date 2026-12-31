@@ -67,10 +67,10 @@ export async function done(w: Which, how?: How): Promise<{ ask: Ask } | { task: 
       const c = changes(t.id);
       if (c.merge !== 'nothing' && !how) return { ask: { task_id: t.id, branch: c.branch, base: c.base, merge: c.merge, conflicts: c.conflicts, commits: c.commits, files: c.files.length } };
       // Waiting for you, or paused: it's over now, so nothing resumes it.
-      if (!FINISHED.includes(t.status)) emit(t.id, 'task', updateTask(t.id, { status: 'interrupted', next_message: null }));
+      if (!FINISHED.includes(t.status)) emit(t.id, 'task', updateTask(t.id, { status: 'interrupted', next_message: null, pause: null }));
       if (c.merge !== 'nothing' && how === 'merge') await merge(t.id);
       if (c.merge !== 'nothing' && how === 'discard') await discard(t.id);
-    } else if (!FINISHED.includes(t.status)) emit(t.id, 'task', updateTask(t.id, { status: 'interrupted', next_message: null }));
+    } else if (!FINISHED.includes(t.status)) emit(t.id, 'task', updateTask(t.id, { status: 'interrupted', next_message: null, pause: null }));
   }
   let task: Task | null = null;
   if (t) {

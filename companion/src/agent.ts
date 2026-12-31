@@ -2,8 +2,8 @@
 // `claude` (ADRs 0001, 0003), and every permission request parked in the approval queue until the phone answers (ADR 0002).
 // Network give-ups pause a task and it resumes by itself when the API is reachable again (ADR 0009); the Mac is kept
 // awake while tasks work (ADR 0007).
-import { query, type PermissionResult, type Query } from '@anthropic-ai/claude-agent-sdk';
-import { execFileSync, execFile } from 'node:child_process';
+import { query, type PermissionResult, type Query, type SpawnedProcess } from '@anthropic-ai/claude-agent-sdk';
+import { execFileSync, execFile, spawn, type ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync, readdirSync, statSync, mkdirSync, readFileSync, copyFileSync, chmodSync, rmSync, appendFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -33,6 +33,7 @@ import { activeTasks, noRoom, waitingTasks } from './capacity.ts';
 import { homedir, tmpdir } from 'node:os';
 import { resolve, relative, isAbsolute, dirname } from 'node:path';
 import { batchGoing, inBatch, refusedRules } from './db.ts';
+import { endGroup, keep, keptNote, lookAt } from './localhost.ts';
 import { answerUnwatched, BATCH_RULES, fitMessage, mergeGuard } from './batchrules.ts';
 
 const id = () => randomBytes(4).toString('hex');
@@ -41,7 +42,7 @@ const id = () => randomBytes(4).toString('hex');
 // (interrupt and stopTask never return): only close() ends it (2026-12-18, task 0719d7b7: a log-follow kept a finished
 // build "running" for 30 minutes and Stop did nothing).
 type Live = { q: Query; lastEventAt: number; stuck: boolean; stopRequested: boolean; turnOpen: boolean;
-  bg: { id: string; description: string }[]; closeTimer?: NodeJS.Timeout };
+  bg: { id: string; description: string; shell: boolean }[]; closeTimer?: NodeJS.Timeout; claude?: ChildProcess; watching?: boolean; ending?: boolean };
 const live = new Map<string, Live>();
 const runs = new Map<string, Promise<void>>();   // each task's run, until it has committed what it left
 /** Start a run and keep its end, for whoever has to wait for it (stopAndWait). */
@@ -443,12 +444,52 @@ export function runStates() {
 
 /** A message from the phone for a run whose turn is over but whose background commands still run: end those so the
  *  message can run now (as at the Mac, where you can type while they run). True if it ended a run. */
-export function endIdleRun(taskId: string, why = 'your new message'): boolean {
+export function endIdleRun(taskId: string, why = 'your new message', servers: 'keep' | 'end' = 'keep'): boolean {
   const l = live.get(taskId);
   if (!l || l.turnOpen) return false;
-  emit(taskId, 'background_stopped', { tasks: l.bg, why });
-  l.q.close();
+  if (servers === 'end' || !l.bg.length || !l.claude?.pid) { emit(taskId, 'background_stopped', { tasks: l.bg, why }); l.q.close(); return true; }
+  if (l.ending) return true;
+  l.ending = true;
+  void lookAt(l.claude.pid).catch(() => null).then(r => {
+    if (live.get(taskId) !== l) return;   // it ended meanwhile
+    if (l.turnOpen) { l.ending = false; return; }   // a command's end woke Claude: the message goes when that turn is over
+    letGo(taskId, l, r, why);
+  });
   return true;
+}
+
+/** End a run whose turn is over, but not the localhost servers it left running (localhost.ts). */
+function letGo(taskId: string, l: Live, r: Awaited<ReturnType<typeof lookAt>> | null, why: string) {
+  const up = r?.commands.filter(c => c.port) ?? [];
+  if (!r || !up.length) { emit(taskId, 'background_stopped', { tasks: l.bg, why }); l.q.close(); return; }
+  // Which is which: Claude Code lists its commands in the order they were started, as the processes are.
+  const named = r.commands.length === l.bg.length ? l.bg : [];
+  l.claude!.kill('SIGKILL');   // told to end, it would end them first
+  for (const pid of r.others) try { process.kill(pid, 'SIGTERM'); } catch { /* gone */ }
+  for (const c of r.commands) if (!c.port) endGroup(c.pid);
+  const ended = named.filter((_, i) => !r.commands[i].port);
+  if (ended.length) emit(taskId, 'background_stopped', { tasks: ended, why });
+  for (const c of up) {
+    const k = keep(taskId, c, named[r.commands.indexOf(c)]?.description || 'A server');
+    emit(taskId, 'note', { text: `localhost:${k.port} stays up (${k.what}). Stop it under Previews; it also ends when this build is merged, discarded or marked done.` });
+  }
+}
+
+/** Its turn is over and commands still run. Only localhost servers, seen twice in a row: the build is finished, and they stay
+ *  up. Anything else (tests it waits for, a log) keeps it working, as before. In a batch nobody is there to look at a page. */
+async function watchServers(taskId: string, l: Live) {
+  if (l.watching || !l.claude?.pid || batchGoing(taskId)) return;
+  l.watching = true;
+  const idle = () => live.get(taskId) === l && !l.turnOpen && l.bg.length > 0 && !l.stopRequested && !l.ending;
+  for (let was = '', from = Date.now(); idle();) {
+    const r = await lookAt(l.claude.pid).catch(() => null);
+    const only = r && l.bg.every(b => b.shell) && r.commands.length === l.bg.length && r.commands.every(c => c.port) ? r.commands.map(c => c.pid).join() : '';
+    if (!idle()) break;
+    if (only && only === was) { l.ending = true; letGo(taskId, l, r, ''); break; }
+    was = only;
+    await new Promise(done => setTimeout(done, only || Date.now() - from < 30_000 ? 1500 : 15_000).unref());
+  }
+  l.watching = false;
 }
 
 export function keepWaiting(taskId: string) {
@@ -710,7 +751,14 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
   const bashGuard = dontAskOn ? hardGuard(strict) : withEnv ? envGuard(guardFor(strict)) : guardFor(strict);
   // The session's count so far: a resumed one goes on from there, and only what this run adds is its own.
   let counted = resumeId ? await sessionTotals(resumeId).catch(() => null) : null, spent = 0;
+  const upNote = resumeId ? keptNote(task.id) : ''; if (upNote) prompt = `${upNote}\n\n${prompt}`;
+  let claude: ChildProcess | undefined, said = '';   // its process, to let its servers outlive it, and its last error output (the SDK reads it only from a process it started itself)
   const q = query({ prompt, options: {
+    spawnClaudeCodeProcess: o => {
+      claude = spawn(o.command, o.args, { cwd: o.cwd, env: o.env, signal: o.signal, stdio: ['pipe', 'pipe', 'pipe'] });
+      claude.stderr!.setEncoding('utf8').on('data', d => { said = (said + d).slice(-2000); }).on('error', () => {});
+      return claude as SpawnedProcess;
+    },
     systemPrompt: { type: 'preset' as const, preset: 'claude_code' as const, ...(append || simple ? { append: simple ? `${append}\n\n${LIGHT_RULE}` : append } : {}) },
     cwd: dir, pathToClaudeCodeExecutable: CLAUDE_BIN, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}), env: agentEnv(accountDir(account)),
     settingSources: ['user', 'project', 'local'], permissionMode: dontAskOn ? 'auto' : 'default',
@@ -731,7 +779,7 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
     canUseTool: (tool, input, o) => batched ? Promise.resolve(answerUnwatched(task.id, tool, input, dir)) : tool === 'AskUserQuestion' && unattended
       ? Promise.resolve({ behavior: 'deny' as const, message: "Nobody is watching this automatic run, so questions can't be answered. Make a reasonable choice, say which, and go on." })
       : askPhone(task.id, tool, input, o) } });
-  const l: Live = { q, lastEventAt: Date.now(), stuck: false, stopRequested: false, turnOpen: true, bg: [] };
+  const l: Live = { q, lastEventAt: Date.now(), stuck: false, stopRequested: false, turnOpen: true, bg: [], get claude() { return claude; } };
   live.set(task.id, l); refreshBusy();
   const words = beforeOptions();
   try {
@@ -747,8 +795,8 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
         emit(task.id, 'task', ran);
       }
       if (m.type === 'system' && (m as any).subtype === 'background_tasks_changed') {
-        l.bg = ((m as any).tasks ?? []).map((t: any) => ({ id: String(t.task_id), description: String(t.description ?? t.task_type ?? '') }));
-        if (!l.turnOpen) emit(task.id, 'background', { tasks: l.bg });
+        l.bg = ((m as any).tasks ?? []).map((t: any) => ({ id: String(t.task_id), description: String(t.description ?? t.task_type ?? ''), shell: (t.task_type ?? 'local_bash') === 'local_bash' }));
+        if (!l.turnOpen) { emit(task.id, 'background', { tasks: l.bg }); if (l.bg.length) void watchServers(task.id, l); }
       }
       if ((m as any).type === 'rate_limit_event') {
         const info = (m as any).rate_limit_info; onRateLimitEvent(info, account);
@@ -780,13 +828,13 @@ async function run(task: Task, prompt: string, resumeId?: string, byDeveloper = 
         else outcome = { status: await failureStatus(l, r.terminal_reason, text), result: text, cost: spent };
         emit(task.id, 'result', { ok: outcome.status === 'done', status: outcome.status, text, turns: r.num_turns, cost_usd_estimate: spent });
         resultShown = true; l.turnOpen = false;
-        if (l.bg.length && !l.stopRequested) emit(task.id, 'background', { tasks: l.bg });   // the run stays up for these
+        if (l.bg.length && !l.stopRequested) { emit(task.id, 'background', { tasks: l.bg }); void watchServers(task.id, l); }   // the run stays up for these
       }
     }
   } catch (e) {
     // After a result (or a Stop) the SDK can still throw about it: that is the same ending, not a new error.
     if (!outcome && !l.stopRequested) {
-      const text = (e as Error).message.slice(0, 500);
+      const text = `${(e as Error).message}${said.trim() ? `. stderr: ${said.trim()}` : ''}`.slice(0, 500);
       outcome = { status: await failureStatus(l, undefined, text), result: text, cost: null };
       emit(task.id, 'error', { message: text });
     }

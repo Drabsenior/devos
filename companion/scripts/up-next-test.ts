@@ -1,12 +1,12 @@
 // Up next (ADR 0033): what you say or type on a build's page while it works is done after it, one by one. A made-up project
 // in a throwaway database; the agent is a small stand-in program that ends its turn when told how. No Claude calls.
-// Usage: npx tsx scripts/up-next-test.ts <scratch dir>   (its parts run side by side; ONLY=order, stops, needs, restart or
-// voice for one; SPEECH=1 also says a memo aloud to a file and sends it: needs Whisper's model, DEVOS_WHISPER_MODEL)
+// Usage: npx tsx scripts/up-next-test.ts <scratch dir>   (its parts run side by side; ONLY=order, stops, needs, restart,
+// voice or localhost for one; SPEECH=1 also says a memo aloud to a file and sends it: needs Whisper's model, DEVOS_WHISPER_MODEL)
 import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 if (!process.argv[2]) throw new Error('scratch dir required');
-const PARTS = ['order', 'stops', 'needs', 'restart', 'voice'], only = process.env.ONLY;
+const PARTS = ['order', 'stops', 'needs', 'restart', 'voice', 'localhost'], only = process.env.ONLY;
 if (!only) {   // each part in its own process, with its own folder and database
   const codes = await Promise.all(PARTS.map(p => new Promise<number>(done => {
     const c = spawn(process.execPath, [...process.execArgv, process.argv[1], `${resolve(process.argv[2])}/${p}`], { env: { ...process.env, ONLY: p, NODE_NO_WARNINGS: '1' } });
@@ -22,8 +22,8 @@ for (const p of ['card-api', 'shop-app']) {
   mkdirSync(`${home}/${p}`, { recursive: true }); git(`${home}/${p}`, 'init', '-q', '-b', 'main'); writeFileSync(`${home}/${p}/README.md`, `${p}\n`);
   git(`${home}/${p}`, 'add', '.'); git(`${home}/${p}`, '-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qm', 'init');
 }
-// It writes each message it gets to <ctl>/<its folder>.said, and ends its turn as <ctl>/<its folder>.end says: ok, fail, or bg
-// (answered, with a command left running). Every turn leaves a file, so there is work to commit.
+// It writes each message it gets to <ctl>/<its folder>.said, and ends its turn as <ctl>/<its folder>.end says: ok, fail, bg
+// (answered, with a command left running), server (a real localhost server left running), or both. Every turn leaves a file, so there is work to commit.
 writeFileSync(`${scratch}/claude`, `#!${process.execPath}
 if (process.argv.includes('--version')) { console.log('2.1.0 (stand-in)'); process.exit(0); }
 const fs = require('fs'), me = '${ctl}/' + require('path').basename(process.cwd()), say = o => process.stdout.write(JSON.stringify(o) + '\\n');
@@ -41,10 +41,18 @@ require('readline').createInterface({ input: process.stdin }).on('line', l => {
     say({ type: 'system', subtype: 'init', session_id: id, model: 'claude-haiku-stand-in', permissionMode: 'default', cwd: process.cwd(), tools: [], mcp_servers: [] });
     const t = setInterval(() => { if (!fs.existsSync(me + '.end')) return; const how = fs.readFileSync(me + '.end', 'utf8'); if (!how) return; fs.unlinkSync(me + '.end'); clearInterval(t);
       if (how === 'bg') { bg = true; say({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'b1', description: 'tail -f app.log' }], session_id: id }); }
+      if (how === 'server' || how === 'both') { bg = true;   // each in a shell and process group of its own, as Claude Code starts them; ended with it, unless it's killed
+        const run = c => require('child_process').spawn('/bin/zsh', ['-c', c + ' && true'], { detached: true, stdio: 'ignore' }).pid, node = '"${process.execPath}"';
+        const pids = [run(node + ' ${scratch}/page.cjs ' + me + '.port')];
+        const tasks = [{ task_id: 's1', task_type: 'local_bash', description: 'Start the shop on localhost' }];
+        if (how === 'both') { pids.push(run('sleep 4711')); fs.writeFileSync(me + '.log-pid', pids[1] + ''); tasks.push({ task_id: 'b1', task_type: 'local_bash', description: 'Follow the log' }); }
+        process.on('SIGTERM', () => { for (const p of pids) try { process.kill(-p, 'SIGTERM'); } catch {} process.exit(143); });
+        say({ type: 'system', subtype: 'background_tasks_changed', tasks, session_id: id }); }
       end(how !== 'fail'); if (!bg) setTimeout(() => process.exit(0), 50); }, 40);
   }
 }).on('close', () => { if (!bg) process.exit(0); else setInterval(() => {}, 1000); });
 `);
+writeFileSync(`${scratch}/page.cjs`, `require('http').createServer((q, s) => s.end('page')).listen(0, '127.0.0.1', function () { require('fs').writeFileSync(process.argv[2], String(this.address().port)); });\n`);
 chmodSync(`${scratch}/claude`, 0o755);
 Object.assign(process.env, { DEVOS_DATA: `${scratch}/data/`, DEVOS_PROJECTS: home, DEVOS_WORKTREES: `${scratch}/worktrees`, DEVOS_CLAUDE: `${scratch}/claude`, DEVOS_CLAUDE_PROJECTS: `${scratch}/claude-projects`, ...(process.env.SPEECH ? {} : { DEVOS_STT: 'off' }) });
 
@@ -74,7 +82,7 @@ const post = async (path: string, body: unknown, o: { cid?: string; headers?: Re
 const key = (id: string) => `${getTask(id)!.project}-${id}`;
 const said = (id: string): string[] => existsSync(`${ctl}/${key(id)}.said`) ? readFileSync(`${ctl}/${key(id)}.said`, 'utf8').trim().split('\n').map(l => JSON.parse(l)) : [];
 const last = (id: string) => said(id).at(-1);
-const end = (id: string, how: 'ok' | 'fail' | 'bg') => writeFileSync(`${ctl}/${key(id)}.end`, how);
+const end = (id: string, how: 'ok' | 'fail' | 'bg' | 'server' | 'both') => writeFileSync(`${ctl}/${key(id)}.end`, how);
 const next = (id: string) => JSON.parse(getTask(id)!.up_next ?? '{"items":[],"held":null}') as { items: { id: string; text: string; voice: boolean }[]; held: string | null };
 const texts = (id: string) => next(id).items.map(i => i.text).join(' | ');
 const status = (id: string) => getTask(id)!.status;
@@ -152,6 +160,40 @@ try {
     check('a command it left running gets time first', status(e) === 'running' && said(e).length === 1);
     await wait(50); endLongIdle(1);
     check('…then it is ended and the thought starts', await until(() => last(e) === 'Then tidy up')); end(e, 'ok'); await until(() => status(e) === 'done');
+  }
+
+  if (only === 'localhost') {   // Answered, with a localhost server left running (2026-12-31: it held up what was queued for 15 minutes, then went down).
+    const { devServers, stopDev, stopDevOf } = await import('../src/preview.ts'); const { kept, startLocalhost } = await import('../src/localhost.ts'); startLocalhost();
+    const port = (id: string) => { const f = `${ctl}/${key(id)}.port`; return existsSync(f) ? Number(readFileSync(f, 'utf8')) : 0; };
+    const up = (p: number) => fetch(`http://127.0.0.1:${p}/`).then(r => r.ok, () => false);
+    const down = async (p: number) => { for (let n = 0; n < 60 && await up(p); n++) await wait(100); return !await up(p); };
+    const kinds = (id: string) => (db.prepare('select kind from events where task_id = ?').all(id) as { kind: string }[]).map(e => e.kind);
+    const j = await build('Show me the shop'); await post(`/api/tasks/${j}/next`, { text: 'Then a bigger logo' }); const t0 = Date.now(); end(j, 'server');
+    check('what is queued starts by itself, within seconds', await until(() => said(j).length === 2) && /Then a bigger logo$/.test(last(j)!), `${Date.now() - t0} ms`);
+    check('…the page stays up', port(j) > 0 && await up(port(j)));
+    check('…and the next turn is told so, whatever Claude Code says', last(j)!.includes(`http://localhost:${port(j)}`) && last(j)!.includes('Start the shop on localhost'));
+    check('…nothing is reported as stopped', !kinds(j).includes('background_stopped'));
+    end(j, 'ok'); await until(() => status(j) === 'done'); check('…it is still up when that is done too', await up(port(j)) && kept(j).length === 1);
+    const s = (await devServers()).find(x => x.port === port(j));
+    // The scan leaves out servers outside the home folder, so only a scratch folder in it shows this.
+    if (scratch.startsWith(process.env.HOME!)) { check('Previews shows it as one DevOS can stop', s?.by === 'devos' && s.task_id === j && /^[0-9a-f]{8}$/.test(s.id), JSON.stringify(s)); stopDev(s!.id); }
+    else stopDevOf(j);
+    check('stopped, it is gone', await down(port(j)) && kept(j).length === 0);
+
+    const k = await build('Show me the cart'); end(k, 'server');
+    check('with nothing queued the build is finished, not "working"', await until(() => status(k) === 'done') && await up(port(k)));
+    await merge(k); check('merged: its server ends with its copy', await down(port(k)));
+
+    const l = await build('Show me the footer'); end(l, 'both'); await until(() => runStates()[l]?.turn_open === false); await wait(4000);
+    const log = Number(readFileSync(`${ctl}/${key(l)}.log-pid`, 'utf8')), alive = () => { try { process.kill(log, 0); return true; } catch { return false; } };
+    check('a server and another command: still working, both run', status(l) === 'running' && await up(port(l)) && alive());
+    await post(`/api/tasks/${l}/next`, { text: 'Then the colours' }); endLongIdle(); await wait(20); endLongIdle(1);
+    check('…its time is over: the thought starts, the command ends, the page stays', await until(() => /Then the colours$/.test(last(l) ?? '')) && await until(() => !alive()) && await up(port(l)));
+    check('…only the command is reported as stopped', (db.prepare("select data from events where task_id = ? and kind = 'background_stopped'").all(l) as { data: string }[]).map(e => JSON.parse(e.data).tasks.map((t: any) => t.description).join()).join('|') === 'Follow the log');
+    end(l, 'ok'); await until(() => status(l) === 'done'); stopDevOf(l); check('marked done: it ends', await down(port(l)));
+
+    const m = await build('Show me the menu'); end(m, 'both'); await until(() => runStates()[m]?.turn_open === false); await until(() => port(m) > 0); stop(m);
+    check('Stop still ends everything', await until(() => status(m) !== 'running') && await down(port(m)) && kept(m).length === 0);
   }
 
   if (only === 'restart') {   // DevOS restarts while a build works, and between a build's end and the next thought.

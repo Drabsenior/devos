@@ -26,7 +26,7 @@ export function parsePs(out: string): Proc[] {
     return m ? [{ pid: +m[1], ppid: +m[2], uid: +m[3], mb: Math.round(+m[4] / 1024), stopped: m[5].startsWith('T'), started: m[6].replace(/\s+/g, ' '), command: m[7] }] : [];
   });
 }
-async function processes(): Promise<Proc[]> {
+export async function processes(): Promise<Proc[]> {
   return parsePs((await pexec('/bin/ps', ['-Axww', '-o', 'pid=,ppid=,uid=,rss=,stat=,lstart=,command='], { maxBuffer: 32 << 20, timeout: 10_000, env: { LC_ALL: 'C' } })).stdout);
 }
 

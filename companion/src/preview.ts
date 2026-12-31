@@ -28,6 +28,7 @@ import { basename, dirname, join } from 'node:path';
 import { db } from './db.ts';
 import { PORT, WORKTREES_DIR } from './config.ts';
 import { PROTECTED } from './folders.ts';
+import { kept, listening, stopKept, stopKeptOf } from './localhost.ts';
 
 const pexec = promisify(execFile);
 const HOME = homedir();
@@ -46,23 +47,6 @@ export type DevServer = {
 };
 
 // ---- Finding the dev servers on the Mac ----
-
-type Listening = { pid: number; port: number; name: string };
-async function listening(): Promise<Listening[]> {
-  const out = await pexec('lsof', ['-nP', '-iTCP', '-sTCP:LISTEN', '-Fpcn'], { maxBuffer: 8 << 20 }).then(r => r.stdout, e => String(e.stdout ?? ''));
-  const seen = new Set<string>(); const r: Listening[] = []; let pid = 0, name = '';
-  for (const l of out.split('\n')) {
-    if (l[0] === 'p') pid = Number(l.slice(1));
-    else if (l[0] === 'c') name = l.slice(1);
-    else if (l[0] === 'n') {
-      const i = l.lastIndexOf(':'); const host = l.slice(1, i); const port = Number(l.slice(i + 1));
-      // Reachable at localhost: loopback or every interface (not a server bound to one LAN address only).
-      if (!port || !/^(127\.0\.0\.1|\[::1\]|\*|0\.0\.0\.0|\[::\])$/.test(host)) continue;
-      const k = `${pid}:${port}`; if (seen.has(k)) continue; seen.add(k); r.push({ pid, port, name });
-    }
-  }
-  return r;
-}
 
 /** Not dev servers: DevOS itself, Claude Code, editors, databases, Android tooling. */
 const NOT_DEV = /^(claude|Cursor|Code|Electron|adb|postgres|mongod|redis-server|mysqld|devos-tai|ControlCe|rapportd|java|com\.docke|Docker|qemu|ollama|figma_age|Dropbox|Google|netsimd|emulator|crashpad)/i;   // the Android emulator's daemons listen too
@@ -126,18 +110,19 @@ async function scan(): Promise<DevServer[]> {
   const inspect = new Set<number>([9222, ...Array.from({ length: 12 }, (_, i) => 9229 + i)]);
   for (const d of info.values()) for (const m of d.cmd.matchAll(/--inspect(?:-brk|-wait)?(?:=(?:[\w.\[\]:]*:)?(\d+))?/g)) inspect.add(Number(m[1] ?? 9229));
   const groups = new Map([...started.values()].map(s => [s.pgid, s] as const));
+  const left = new Map(kept().map(k => [k.pid, k] as const));   // left up by a build: DevOS can stop those too
   const out: DevServer[] = []; const taken = new Set<string>();
   for (const l of ls.sort((a, b) => a.port - b.port)) {
     if (inspect.has(l.port)) continue;
     const d = info.get(l.pid);
     // Your projects: under the home folder, not in its hidden folders or Library (tools and apps run there).
     if (!d?.cwd || l.pid === process.pid || !d.cwd.startsWith(HOME + '/') || d.cwd.startsWith(`${HOME}/.`) || d.cwd.startsWith(`${HOME}/Library/`)) continue;
-    const mine = groups.get(d.pgid);
+    const mine = groups.get(d.pgid), of = left.get(d.pgid);
     if (mine) { if (mine.port == null) { mine.port = l.port; mine.status = 'running'; } if (mine.port !== l.port || taken.has(mine.id)) continue; taken.add(mine.id); }
     const { kind, frontend } = kindOf(d.cmd);
-    out.push({ id: mine?.id ?? `p${l.port}`, port: l.port, pid: l.pid, folder: d.cwd, project: mine?.project ?? projectOf(d.cwd),
-      task_id: mine?.task_id ?? taskOf(d.cwd), kind, frontend, by: mine ? 'devos' : 'you', status: 'running',
-      command: mine?.command ?? d.cmd.replace(HOME, '~').slice(0, 160), started_at: mine?.started_at ?? null, exit: null, calls: [] });
+    out.push({ id: mine?.id ?? (of ? keptId(of.pid) : `p${l.port}`), port: l.port, pid: l.pid, folder: d.cwd, project: mine?.project ?? projectOf(d.cwd),
+      task_id: mine?.task_id ?? of?.task_id ?? taskOf(d.cwd), kind, frontend, by: mine || of ? 'devos' : 'you', status: 'running',
+      command: mine?.command ?? d.cmd.replace(HOME, '~').slice(0, 160), started_at: mine?.started_at ?? of?.at ?? null, exit: null, calls: [] });
   }
   for (const s of started.values()) if (!taken.has(s.id)) {   // starting (or restarting), or ended, with why
     out.push({ id: s.id, port: null, pid: null, folder: s.folder, project: s.project, task_id: s.task_id, kind: 'Server', frontend: false,
@@ -272,9 +257,13 @@ async function cloneModules(worktree: string, project: string) {
   if (seen) { rmSync(nm, { recursive: true, force: true }); throw new Error("node_modules isn't ignored by git in this project, so DevOS won't add it to the task's copy"); }
 }
 
+/** A server a build left up (localhost.ts), as the phone names it: 8 hex digits, like the ones started from here. */
+const keptId = (pid: number) => pid.toString(16).padStart(8, '0');
+const keptBy = (id: string) => kept().find(k => keptId(k.pid) === id);
 /** Stop a dev server DevOS started (never one of yours). */
 export function stopDev(id: string) {
-  const s = started.get(id);
+  const s = started.get(id), k = s ? undefined : keptBy(id);
+  if (k) { stopKept(k); return { ok: true }; }
   if (!s) throw new Error('DevOS only stops dev servers it started: stop yours where you started it');
   if (s.status !== 'exited') {
     try { process.kill(-s.pgid, 'SIGTERM'); } catch {}
@@ -282,9 +271,9 @@ export function stopDev(id: string) {
   } else started.delete(id);
   return { ok: true };
 }
-/** A task was marked done: the dev servers DevOS started in its copy end with it. */
-export function stopDevOf(taskId: string) { for (const s of started.values()) if (s.task_id === taskId && s.status !== 'exited') stopDev(s.id); }
-export const devLog = (id: string) => started.get(id)?.log ?? [];
+/** A task was marked done: the dev servers DevOS started in its copy, or the build left up, end with it. */
+export function stopDevOf(taskId: string) { for (const s of started.values()) if (s.task_id === taskId && s.status !== 'exited') stopDev(s.id); stopKeptOf(taskId); }
+export const devLog = (id: string) => { const k = started.has(id) ? undefined : keptBy(id); return k ? [`${k.what} (left running by its build at http://localhost:${k.port})`, "DevOS doesn't have its output."] : started.get(id)?.log ?? []; };
 /** DevOS's dev servers end with the companion (they'd otherwise run on unseen). */
 export function stopAllDev() { for (const s of started.values()) if (s.status !== 'exited') try { process.kill(-s.pgid, 'SIGTERM'); } catch {} }
 

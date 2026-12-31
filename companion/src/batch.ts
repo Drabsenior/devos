@@ -581,7 +581,7 @@ function freeUp(ns: Note[]) {
   for (const n of ns) {
     const id = n.task_id, r = id ? runs[id] : undefined;
     if (!id || !r || !n.quiet) continue;
-    if (lasting(overSince, id, !r.turn_open) > BACKGROUND_MS) endIdleRun(id, 'the batch goes on');
+    if (lasting(overSince, id, !r.turn_open) > BACKGROUND_MS) endIdleRun(id, 'the batch goes on', 'end');
     if (lasting(silentSince, id, r.stuck && !r.stopping) > SILENT_MS) { setNote(n, { state: 'parked', why: 'It went silent for half an hour, so DevOS stopped it.' }); stop(id); }
   }
 }

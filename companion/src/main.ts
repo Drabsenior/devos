@@ -32,6 +32,7 @@ import { startWaiting } from './waiting.ts';
 import { startChecker } from './checker.ts';
 import { startLive } from './live.ts';
 import { startPreview, stopAllDev } from './preview.ts';
+import { startLocalhost } from './localhost.ts';
 import { startTune } from './tune.ts';
 import { killRun, restoreRun } from './phonerun.ts';
 
@@ -66,7 +67,7 @@ startChecker();   // looks in the code whether open items are already done (ADR 
 startSessions();
 startManager();   // says in a project's manager chat when a build it started ends
 startLive();
-startPreview();
+startPreview(); startLocalhost();
 startTune();      // the tuning pages, on the preview ports (ADR 0039)
 restoreRun();
 void canReachApi().then(ok => { setOnline(ok); publish(); });

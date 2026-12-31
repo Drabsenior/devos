@@ -21,6 +21,10 @@ hidden while scrolling up to read; the expand button shows the whole log.
    hiding them brings the end closer, and they would come straight back.
 5. **Full screen is a page of its own** with the log and one small button, opened where you were reading; closing it leaves
    you where you stopped.
+6. **While the answers are open** on a phone (added 2026-12-31: with many buttons, the build's message was left a small
+   window to scroll in): the top bar is a thin line that a tap turns back into the bar; the answers are smaller and take at
+   most half the room; the row of buttons at the bottom steps aside (Stop stays while it works); and the full-screen button
+   sits over the message. Folding the answers brings everything back.
 
 ## Consequences
 + On the developer's phone size the log has about two thirds of a finished build's page, and nearly all of it while reading.

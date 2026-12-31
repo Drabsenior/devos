@@ -141,6 +141,44 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
+  testWidgets('many answers open: a thin line on top and smaller answers leave the message its room', (t) async {
+    final s = await _open(t);
+    s.log['t1'] = [
+      ...s.log['t1']!,
+      {'id': 900, 'kind': 'options', 'at': _t, 'data': {'options': [for (var i = 0; i < 24; i++) {'label': 'Choice number $i for this', 'send': 'Do choice $i'}]}},
+    ];
+    s.changed();
+    await _settle(t);
+    final folded = t.getSize(find.byType(BuildLog)).height;
+    expect(find.text('Review changes'), findsOneWidget);
+    await t.tap(find.byType(AsksBar));
+    await _settle(t);
+    await _shot(t, 'choosing');
+    expect(find.byType(BuildBar), findsNothing);
+    expect(t.getSize(find.byType(BuildStrip)).height, lessThan(32 + 40), reason: 'the status bar and one thin line');
+    expect(find.text('Review changes'), findsNothing);
+    expect(t.getSize(find.byType(BuildLog)).height, greaterThan(832 * 0.34));
+    // The message on the whole screen, and back to choose.
+    await t.tap(find.byTooltip('Full screen'));
+    await _settle(t);
+    expect(find.byType(BuildLogScreen), findsOneWidget);
+    await t.tap(find.byTooltip('Close full screen'));
+    await _settle(t);
+    // The line opens into the whole bar; folding the answers brings the page back as it was.
+    await t.tap(find.byType(BuildStrip));
+    await _settle(t);
+    expect(find.byType(BuildBar), findsOneWidget);
+    expect(find.byType(BuildStrip), findsNothing);
+    await t.tap(find.byType(AsksBar));
+    await _settle(t);
+    expect(t.getSize(find.byType(BuildLog)).height, folded);
+    expect(find.text('Review changes'), findsOneWidget);
+    await t.tap(find.byType(AsksBar));
+    await _settle(t);
+    expect(find.byType(BuildStrip), findsOneWidget, reason: 'thin again the next time');
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('scrolling up to read hides both bars, not the question; back at the end they return', (t) async {
     await _open(t, status: 'waiting_approval', ask: true);
     expect(_bar, findsOneWidget);

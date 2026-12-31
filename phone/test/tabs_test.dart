@@ -114,9 +114,9 @@ void main() {
     await _settle(t);
     expect(_front(t), 'a2');
     expect(store.isOnScreen('a2'), isTrue);
-    // The title, the side panels and the terminal follow the build's project.
+    // The side panels and the terminal follow the build's project.
     expect(find.text('CHATS · shop'), findsOneWidget);
-    expect(find.text('~/shop'), findsNWidgets(2));
+    expect(find.text('~/shop'), findsOneWidget);   // in the list of projects; the middle has no header
 
     await t.tap(_tab('● Third'));
     await _settle(t);

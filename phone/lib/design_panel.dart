@@ -402,40 +402,54 @@ class _SectionsTab extends _Tab {
   Widget page(BuildContext context) {
     final theme = Theme.of(context);
     final look = looks.now;
-    // The Overview on the Mac has no tiles; where they are in the order is kept for what it is.
-    final rows = [for (final s in look.sections) if (!(s == 'glance' && onMac)) s];
-    return ReorderableListView(
-      padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
-      buildDefaultDragHandles: false,
-      header: Padding(
-        padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
-        child: Text('${onMac ? 'The Overview' : 'Home'}, from top to bottom. Drag to move, or tap the eye to hide.', style: theme.textTheme.bodySmall),
-      ),
-      onReorder: (from, to) => looks.change((l) {
-        final moved = [...rows];
-        moved.insert(to > from ? to - 1 : to, moved.removeAt(from));
-        return l.copyWith(sections: [if (rows.length < l.sections.length) 'glance', ...moved]);
-      }),
-      children: [
-        for (final (i, s) in rows.indexed)
-          ReorderableDragStartListener(
-            key: ValueKey('section-$s'),
-            index: i,
-            child: ListTile(
-              dense: true,
-              contentPadding: const EdgeInsets.only(left: 8),
-              leading: const Icon(Icons.drag_handle),
-              title: Text(homeSections[s]!, style: theme.textTheme.bodyLarge?.copyWith(color: look.hidden.contains(s) ? theme.colorScheme.outline : null)),
-              subtitle: s == 'needs' && look.hidden.contains(s) ? const Text('Still shows when Claude waits for you') : null,
-              trailing: IconButton(
-                tooltip: look.hidden.contains(s) ? 'Show ${homeSections[s]}' : 'Hide ${homeSections[s]}',
-                icon: Icon(look.hidden.contains(s) ? Icons.visibility_off_outlined : Icons.visibility_outlined),
-                onPressed: () => looks.change((l) => l.copyWith(hidden: l.hidden.contains(s) ? ({...l.hidden}..remove(s)) : {...l.hidden, s})),
+    Widget words(String t) => Padding(padding: const EdgeInsets.fromLTRB(8, 8, 8, 4), child: Text(t, style: theme.textTheme.bodySmall));
+    // [rows] in their order, each with its eye. [keep] takes the new order. [inList]: inside a list that scrolls.
+    Widget sections(List<String> rows, Map<String, String> names, Look Function(Look, List<String>) keep, {Widget? header, bool inList = false}) =>
+        ReorderableListView(
+          shrinkWrap: inList,
+          physics: inList ? const NeverScrollableScrollPhysics() : null,
+          padding: inList ? EdgeInsets.zero : const EdgeInsets.fromLTRB(8, 0, 8, 12),
+          buildDefaultDragHandles: false,
+          header: header,
+          onReorder: (from, to) => looks.change((l) {
+            final moved = [...rows];
+            moved.insert(to > from ? to - 1 : to, moved.removeAt(from));
+            return keep(l, moved);
+          }),
+          children: [
+            for (final (i, s) in rows.indexed)
+              ReorderableDragStartListener(
+                key: ValueKey('section-$s'),
+                index: i,
+                child: ListTile(
+                  dense: true,
+                  contentPadding: const EdgeInsets.only(left: 8),
+                  leading: const Icon(Icons.drag_handle),
+                  title: Text(names[s]!, style: theme.textTheme.bodyLarge?.copyWith(color: look.hidden.contains(s) ? theme.colorScheme.outline : null)),
+                  subtitle: s == 'needs' && look.hidden.contains(s) ? const Text('Still shows when Claude waits for you') : null,
+                  trailing: IconButton(
+                    tooltip: look.hidden.contains(s) ? 'Show ${names[s]}' : 'Hide ${names[s]}',
+                    icon: Icon(look.hidden.contains(s) ? Icons.visibility_off_outlined : Icons.visibility_outlined),
+                    onPressed: () => looks.change((l) => l.copyWith(hidden: l.hidden.contains(s) ? ({...l.hidden}..remove(s)) : {...l.hidden, s})),
+                  ),
+                ),
               ),
-            ),
-          ),
-      ],
-    );
+          ],
+        );
+    if (!onMac) {
+      return sections(look.sections, homeSections, (l, moved) => l.copyWith(sections: moved),
+          header: words('Home, from top to bottom. Drag to move, or tap the eye to hide.'));
+    }
+    // The Mac's Overview has two sides: a section moves up and down its own.
+    final left = [for (final s in look.overview) if (overviewLeft.contains(s)) s];
+    final right = [for (final s in look.overview) if (!overviewLeft.contains(s)) s];
+    return ListView(padding: const EdgeInsets.fromLTRB(8, 0, 8, 12), children: [
+      words('The Overview. Drag to move a section up or down its side, or tap the eye to hide it.'),
+      words('Left side'),
+      sections(left, overviewSections, (l, moved) => l.copyWith(overview: [...moved, ...right]), inList: true),
+      words('Right side'),
+      sections(right, overviewSections, (l, moved) => l.copyWith(overview: [...left, ...moved]), inList: true),
+    ]);
   }
 }
 

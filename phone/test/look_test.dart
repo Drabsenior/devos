@@ -12,6 +12,7 @@ import 'package:devos_phone/home.dart';
 import 'package:devos_phone/ideas_screen.dart';
 import 'package:devos_phone/jobs_screen.dart';
 import 'package:devos_phone/look.dart';
+import 'package:devos_phone/overview.dart';
 import 'package:devos_phone/main.dart';
 import 'package:devos_phone/manager_screen.dart';
 import 'package:devos_phone/prompts_screen.dart';
@@ -162,12 +163,18 @@ void main() {
       expect(const LookTextScaler(TextScaler.linear(1.3), 1.2).scale(10), closeTo(15.6, 0.001));
     });
 
-    test("the Overview's columns: DevOS's own grouping until you move something", () {
-      expect(columnsFor(Looks.own, ['batch', 'sessions', 'waiting', 'needs', 'reminders', 'today', 'ready']),
-          [['sessions'], ['batch', 'waiting', 'needs', 'reminders'], ['today', 'ready']]);
-      expect(columnsFor(Looks.own.copyWith(hidden: {'sessions'}), ['batch', 'today']), [['batch'], ['today']]);
-      final moved = Looks.own.copyWith(sections: ['today', 'glance', 'batch', 'sessions', 'waiting', 'needs', 'reminders', 'ready']);
-      expect(columnsFor(moved, ['today', 'sessions', 'needs', 'ready']), [['today', 'sessions'], ['needs'], ['ready']]);
+    test("the Overview's two sides: each in your order, and \"Needs you\" while Claude waits, hidden or not", () {
+      expect(overviewSides(Looks.own).$1, ['notes', 'unmerged']);
+      expect(overviewSides(Looks.own).$2, ['projects', 'needs', 'ongoing', 'unchecked', 'recent']);
+      final moved = Looks.own.copyWith(overview: ['unmerged', 'recent', 'notes', 'projects', 'needs', 'ongoing', 'unchecked'], hidden: {'needs', 'projects'});
+      expect(overviewSides(moved).$1, ['unmerged', 'notes']);
+      expect(overviewSides(moved).$2, ['recent', 'ongoing', 'unchecked']);
+      expect(overviewSides(moved, waits: true).$2, ['recent', 'needs', 'ongoing', 'unchecked']);
+      final back = Look.fromJson(jsonDecode(jsonEncode(moved.toJson())) as Json);
+      expect(back.overview, moved.overview);
+      expect(back.hidden, moved.hidden);
+      // A look kept before the Overview had its own sections.
+      expect(Look.fromJson({'sections': ['today'], 'hidden': ['ready']}).overview, Looks.own.overview);
     });
 
     test('a new DevOS to install stays at the top, hidden or not', () {
@@ -452,18 +459,25 @@ void main() {
       await _shot(tester, '8-large-device-text');
     });
 
-    testWidgets('on the Mac: the Overview in your order, without the strip, and no panel in a task\'s own window', (tester) async {
+    testWidgets('on the Mac: the Overview in your order, and no panel in a task\'s own window', (tester) async {
       await _phone(tester, size: const Size(1300, 900), open: false);
       onMac = true;
-      looks.change((l) => l.copyWith(sections: ['today', 'sessions', 'needs', 'batch', 'waiting', 'reminders', 'ready', 'glance'], hidden: {'batch'}));
+      looks.change((l) => l.copyWith(overview: ['unmerged', 'notes', 'ongoing', 'projects', 'needs', 'unchecked', 'recent'], hidden: {'recent'}));
       looks.show();
       await tester.pumpWidget(RepaintBoundary(
           key: const ValueKey('shot'),
-          child: MaterialApp(theme: lookTheme(looks.now, Brightness.light), builder: (_, child) => DesignLayer(child: child!), home: HomeScreen(store: _store()))));
+          child: MaterialApp(theme: lookTheme(looks.now, Brightness.light), builder: (_, child) => DesignLayer(child: child!), home: OverviewScreen(store: _store()..synced = true))));
       await _settle(tester);
+      Finder page(String x) => find.descendant(of: find.byType(OverviewScreen), matching: find.text(x));
+      expect(tester.getTopLeft(page('Not merged')).dy, lessThan(tester.getTopLeft(page('Notes')).dy));
+      expect(tester.getTopLeft(page('Ongoing tasks')).dy, lessThan(tester.getTopLeft(page('Projects')).dy));
+      expect(page('Recently done'), findsNothing);
+      // The panel lists the two sides, and a section is brought back from there.
+      await _tab(tester, 'Sections');
+      expect(find.text('Left side'), findsOneWidget);
       await _shot(tester, '9-mac');
-      expect(tester.getTopLeft(find.text('Today')).dx, lessThan(tester.getTopLeft(find.text('Sessions')).dx + 1));
-      expect(find.text('Mac'), findsNothing);
+      await _tap(tester, find.byTooltip('Show Recently done'));
+      expect(looks.now.hidden, isEmpty);
       await tester.pumpWidget(const MaterialApp(home: DesignLayer(panel: false, child: Text('a task'))));
       expect(find.byType(DesignPanel), findsNothing);
       expect(tester.takeException(), isNull);

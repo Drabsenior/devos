@@ -137,18 +137,12 @@ class HomeScreen extends StatelessWidget {
         ..sort((a, b) => ((a['priority_rank'] as num?) ?? 1e9).compareTo((b['priority_rank'] as num?) ?? 1e9));
       void go(Widget w) =>
           Navigator.push(context, MaterialPageRoute(builder: (_) => w));
-      final approvals = store.pending();
-      final stuck = stuckBuilds(store);
-      final asked = store.openNeeds;   // what Claude asked you for while it works
       // Notes whose reminder went off. One whose build only waits to be merged is on the Waiting page, not here again.
       final onWaiting = {for (final w in (store.waits?['steps'] as List?) ?? const []) (w as Json)['task_id']};
       final dueNotes = store.ideas.values
           .where((i) => i['due'] == true && !(onWaiting.contains(i['task_id']) && '${nextStepOf(i)?['ask'] ?? ''}'.isEmpty))
           .toList();
       final dueReminders = store.reminders.values.where((r) => r['due'] == true).toList();
-      final decide = store.inboxItems.where((i) => ['new', 'note'].contains(i['status'])).length;
-      final kept = keptOnPhone(store).where((k) => k.$1 > 0).toList();
-      final needCount = approvals.length + asked.length + stuck.length + (decide > 0 ? 1 : 0) + kept.length;
 
       final ws = (store.usage?['windows'] as List?)?.cast<Json>() ?? const [];
       Json? w(String n) => ws.where((x) => x['window'] == n).firstOrNull;
@@ -184,83 +178,6 @@ class HomeScreen extends StatelessWidget {
         Expanded(child: _usageGlance(context, 'Week', w('seven_day'), () => go(UsageScreen(store: store)))),
       ]);
 
-      // The parts of Home: on the phone one list under the tiles; on the desktop, columns side by side.
-      Widget section(String title, int n, String about) => Padding(
-            padding: spaced(context, const EdgeInsets.only(top: 24, bottom: 8)),
-            child: Semantics(
-              container: true,
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Row(children: [
-                  Text(title, style: theme.textTheme.titleLarge),
-                  const SizedBox(width: 8),
-                  Badge(label: ExcludeSemantics(child: Text('$n'))),
-                ]),
-                Text(about, style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
-              ]),
-            ),
-          );
-      // What can't go on without you, and nothing else (asked 2026-12-29: "I don't know what that is"). Nothing: not shown.
-      final needs = needCount == 0
-          ? const SizedBox.shrink()
-          : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                section('Needs you', needCount, 'These wait for your answer before they can go on.'),
-                for (final (_, title, sub) in kept)
-                  _DueCard(icon: Icons.phone_android, title: title, sub: sub, onTap: () => go(PhoneNotesScreen(store: store))),
-                // What Claude asked you for while it works: do it now, answer here (never folded away).
-                for (final n in asked)
-                  NeedCard(
-                    key: ValueKey('home-need-${n['id']}'),
-                    store: store,
-                    need: n,
-                    header: InkWell(
-                      onTap: () => go(TaskScreen(store: store, taskId: n['task_id'] as String)),
-                      child: Row(children: [
-                        Icon(n['kind'] == 'env' ? Icons.key : n['kind'] == 'info' ? Icons.help_outline : Icons.handyman, size: 18),
-                        const SizedBox(width: 8),
-                        Expanded(child: Text('Claude needs you · ${n['project'] ?? store.tasks[n['task_id']]?['project'] ?? 'a task'}', style: theme.textTheme.labelLarge)),
-                        const Icon(Icons.chevron_right, size: 18),
-                      ]),
-                    ),
-                  ),
-                // A task waiting for your permission needs you now: answer it right here (or open the task).
-                for (final ap in approvals)
-                  ApprovalCard(
-                    key: ValueKey('home-approval-${ap['id']}'),
-                    store: store,
-                    approval: ap,
-                    header: InkWell(
-                      onTap: () => openAsker(Navigator.of(context), store, ap),
-                      child: Row(children: [
-                        const Icon(Icons.front_hand, size: 18),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            askerTitle(store, ap),
-                            style: theme.textTheme.titleSmall,
-                          ),
-                        ),
-                        const Text('Open'),
-                        const Icon(Icons.chevron_right, size: 18),
-                      ]),
-                    ),
-                  ),
-                for (final t in stuck)
-                  _DueCard(
-                    icon: Icons.report,
-                    title: plainFiles(t['prompt'] as String),
-                    sub: '${projectLabel(t['project'])} · ${statusLabel(t)} · open to answer',
-                    onTap: () =>
-                        go(TaskScreen(store: store, taskId: t['id'] as String)),
-                  ),
-                if (decide > 0)
-                  _DueCard(
-                    icon: Icons.help_outline,
-                    title:
-                        '$decide note${decide == 1 ? '' : 's'} waiting for your decision',
-                    sub: "DevOS wasn't sure what to do with ${decide == 1 ? 'it' : 'them'} · open Notes to say",
-                    onTap: () => onTab != null ? onTab!(1) : go(NotesScreen(store: store)),
-                  ),
-              ]);
       // Notes and reminders that came back, by name, each saying where it stands: the first few, the rest behind Show more.
       final cameBack = [...dueReminders, ...dueNotes]..sort(byRecent);
       final back = cameBack.length;
@@ -269,7 +186,7 @@ class HomeScreen extends StatelessWidget {
           : FoldedSection(
               total: back,
               builder: (open) => [
-                section('Reminders', back, 'Things you wrote down that DevOS brings back until they are done.'),
+                SectionHead('Reminders', n: back, about: 'Things you wrote down that DevOS brings back until they are done.'),
                 ...[
                   for (final i in cameBack)
                     if (store.reminders.containsKey(i['id']))
@@ -364,13 +281,13 @@ class HomeScreen extends StatelessWidget {
         'batch': () => [BatchCard(store: store)],
         'sessions': () => [SessionsSection(store: store)],
         'waiting': () => [waitingLine],
-        'needs': () => [needs],
+        'needs': () => [NeedsSection(store: store, onTab: onTab)],
         'reminders': () => [reminders],
         'today': () => today,
         'ready': () => readyToStart,
       };
       final order = shownSections(looks.now,
-          waits: approvals.isNotEmpty || asked.isNotEmpty || stuck.isNotEmpty, install: installFirst);
+          waits: NeedsSection.claudeWaits(store), install: installFirst);
       final page = [
         for (final s in order) ...parts[s]!(),
         if (order.isEmpty)
@@ -384,17 +301,8 @@ class HomeScreen extends StatelessWidget {
       ];
       return Scaffold(
         appBar: AppBar(
-          title: Text(onMac ? 'Overview' : 'DevOS'),
-          actions: [
-            // On the desktop: Claude usage up here (no tiles), and the companion's state only when it isn't answering.
-            if (onMac) ...[
-              _usageChip(context, 'Session', w('five_hour'), () => go(UsageScreen(store: store))),
-              const SizedBox(width: 8),
-              _usageChip(context, 'Week', w('seven_day'), () => go(UsageScreen(store: store))),
-              const SizedBox(width: 12),
-            ],
-            ConnectionChip(store: store),
-          ],
+          title: const Text('DevOS'),
+          actions: [ConnectionChip(store: store)],
         ),
         drawer: onMac ? null : AppMenu(store: store, onTab: onTab),
         bottomNavigationBar: bottomBar,
@@ -421,38 +329,10 @@ class HomeScreen extends StatelessWidget {
                   ]),
                 ),
               )
-            : onMac
-            ? _columns(order.isEmpty ? [page] : [for (final c in columnsFor(looks.now, order)) [for (final s in c) ...parts[s]!()]])
             : ListView(padding: EdgeInsets.fromLTRB(16 * gaps, 8, 16 * gaps, 120), children: page),
       );
     },
   );
-
-  /// The desktop's Overview: what needs you, what's working, and today, side by side when the window is wide.
-  Widget _columns(List<List<Widget>> cols) => LayoutBuilder(builder: (context, box) {
-        final gaps = LookSizes.of(context).spacing;
-        Widget col(List<Widget> kids) => ListView(padding: EdgeInsets.fromLTRB(20 * gaps, 0, 20 * gaps, 40), children: kids);
-        final fit = box.maxWidth >= 1100 ? 3 : box.maxWidth >= 720 ? 2 : 1;
-        // Too narrow for all: the first ones in one column.
-        final joined = cols.length <= fit ? cols : [[for (final c in cols.take(cols.length - fit + 1)) ...c], ...cols.skip(cols.length - fit + 1)];
-        if (joined.length == 1) return col(joined.single);
-        return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [for (final c in joined) Expanded(child: col(c))]);
-      });
-
-  Widget _usageChip(BuildContext context, String label, Json? w, VoidCallback onTap) {
-    final pct = w?['utilization'] as num?;
-    final at = DateTime.tryParse(w?['resets_at'] as String? ?? '')?.toLocal();
-    final when = at == null
-        ? ''
-        : at.difference(DateTime.now()).inHours >= 20
-        ? ' · resets ${const ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][at.weekday - 1]} ${clock(at)}'
-        : ' · resets ${clock(at)}';
-    return ActionChip(
-      avatar: Icon(Icons.speed, size: 18, color: usageColor(pct, context)),
-      label: Text('$label ${pct == null ? '–' : '${pct.round()}%'}$when'),
-      onPressed: onTap,
-    );
-  }
 
   Widget _usageGlance(BuildContext context, String label, Json? w, VoidCallback onTap) {
     final pct = w?['utilization'] as num?;
@@ -469,6 +349,89 @@ class HomeScreen extends StatelessWidget {
       progressColor: usageColor(pct, context),
       onTap: onTap,
     );
+  }
+}
+
+/// What can't go on without you, and nothing else (asked 2026-12-29: "I don't know what that is"), on Home and the Mac's
+/// Overview. Nothing: not shown.
+class NeedsSection extends StatelessWidget {
+  const NeedsSection({super.key, required this.store, this.onTab});
+  final Store store;
+  final void Function(int)? onTab;
+
+  /// Claude asked, or a build stopped for your answer: shown even if you hid the section.
+  static bool claudeWaits(Store store) => store.pending().isNotEmpty || store.openNeeds.isNotEmpty || stuckBuilds(store).isNotEmpty;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    void go(Widget w) => Navigator.push(context, MaterialPageRoute(builder: (_) => w));
+    final approvals = store.pending();
+    final stuck = stuckBuilds(store);
+    final asked = store.openNeeds;   // what Claude asked you for while it works
+    final decide = store.inboxItems.where((i) => ['new', 'note'].contains(i['status'])).length;
+    final kept = keptOnPhone(store).where((k) => k.$1 > 0).toList();
+    final needCount = approvals.length + asked.length + stuck.length + (decide > 0 ? 1 : 0) + kept.length;
+    if (needCount == 0) return const SizedBox.shrink();
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      SectionHead('Needs you', n: needCount, about: 'These wait for your answer before they can go on.'),
+      for (final (_, title, sub) in kept)
+        _DueCard(icon: Icons.phone_android, title: title, sub: sub, onTap: () => go(PhoneNotesScreen(store: store))),
+      // What Claude asked you for while it works: do it now, answer here (never folded away).
+      for (final n in asked)
+        NeedCard(
+          key: ValueKey('home-need-${n['id']}'),
+          store: store,
+          need: n,
+          header: InkWell(
+            onTap: () => go(TaskScreen(store: store, taskId: n['task_id'] as String)),
+            child: Row(children: [
+              Icon(n['kind'] == 'env' ? Icons.key : n['kind'] == 'info' ? Icons.help_outline : Icons.handyman, size: 18),
+              const SizedBox(width: 8),
+              Expanded(child: Text('Claude needs you · ${n['project'] ?? store.tasks[n['task_id']]?['project'] ?? 'a task'}', style: theme.textTheme.labelLarge)),
+              const Icon(Icons.chevron_right, size: 18),
+            ]),
+          ),
+        ),
+      // A task waiting for your permission needs you now: answer it right here (or open the task).
+      for (final ap in approvals)
+        ApprovalCard(
+          key: ValueKey('home-approval-${ap['id']}'),
+          store: store,
+          approval: ap,
+          header: InkWell(
+            onTap: () => openAsker(Navigator.of(context), store, ap),
+            child: Row(children: [
+              const Icon(Icons.front_hand, size: 18),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  askerTitle(store, ap),
+                  style: theme.textTheme.titleSmall,
+                ),
+              ),
+              const Text('Open'),
+              const Icon(Icons.chevron_right, size: 18),
+            ]),
+          ),
+        ),
+      for (final t in stuck)
+        _DueCard(
+          icon: Icons.report,
+          title: plainFiles(t['prompt'] as String),
+          sub: '${projectLabel(t['project'])} · ${statusLabel(t)} · open to answer',
+          onTap: () =>
+              go(TaskScreen(store: store, taskId: t['id'] as String)),
+        ),
+      if (decide > 0)
+        _DueCard(
+          icon: Icons.help_outline,
+          title:
+              '$decide note${decide == 1 ? '' : 's'} waiting for your decision',
+          sub: "DevOS wasn't sure what to do with ${decide == 1 ? 'it' : 'them'} · open Notes to say",
+          onTap: () => onTab != null ? onTab!(1) : go(NotesScreen(store: store)),
+        ),
+    ]);
   }
 }
 

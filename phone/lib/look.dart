@@ -1,10 +1,9 @@
 // How DevOS looks, as you set it (asked 2026-12-29: "border roundness ... move certain things up and down ... seeing what I
-// like and what I don't like and pick it", ADR 0030): corners, text size, spacing, colors, button and card style, and Home's
-// sections, in your order. The panel that changes it, over the app: design_panel.dart. Kept on this device.
+// like and what I don't like and pick it", ADR 0030): corners, text size, spacing, colors, button and card style, and the
+// sections of Home (on the Mac: of the Overview), in your order. The panel that changes it, over the app: design_panel.dart. Kept on this device.
 import 'dart:convert';
 import 'dart:math';
 
-import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -12,7 +11,7 @@ import 'store.dart' show Json, onMac;
 
 final looks = Looks();
 
-/// Home's sections, in the order they come in. On the Mac they are the Overview's, which has no strip at the top.
+/// Home's sections on the phone, in the order they come in.
 const homeSections = {
   'glance': 'Mac and usage',
   'batch': 'Batch run',
@@ -23,6 +22,19 @@ const homeSections = {
   'today': 'Today',
   'ready': 'Ready to start',
 };
+
+/// The Mac's Overview (overview.dart), in the order they come in. Which side a section is on is fixed; its place on that
+/// side and whether it shows are yours.
+const overviewSections = {
+  'notes': 'Notes',
+  'unmerged': 'Not merged',
+  'projects': 'Projects',
+  'needs': 'Needs you',
+  'ongoing': 'Ongoing tasks',
+  'unchecked': 'Built, not checked',
+  'recent': 'Recently done',
+};
+const overviewLeft = {'notes', 'unmerged'};
 
 const buttonStyles = {'filled': 'Filled', 'soft': 'Soft', 'outlined': 'Outlined', 'raised': 'Raised'};
 const cardStyles = {'soft': 'Soft', 'flat': 'Flat', 'outlined': 'Outlined', 'raised': 'Raised'};
@@ -44,6 +56,7 @@ class Look {
     this.buttons = 'filled',
     this.cards = 'soft',
     this.sections = const ['glance', 'batch', 'sessions', 'waiting', 'needs', 'reminders', 'today', 'ready'],
+    this.overview = const ['notes', 'unmerged', 'projects', 'needs', 'ongoing', 'unchecked', 'recent'],
     this.hidden = const {},
   });
 
@@ -56,14 +69,14 @@ class Look {
   /// The color all others are made from.
   final int color;
   final String strength, mode, buttons, cards;
-  final List<String> sections;
+  final List<String> sections, overview;
   final Set<String> hidden;
 
   static const cornersRange = (0.0, 36.0), textRange = (0.8, 1.4), spacingRange = (0.5, 1.6);
 
   Look copyWith({
     String? id, String? name, double? corners, double? text, double? spacing, int? color,
-    String? strength, String? mode, String? buttons, String? cards, List<String>? sections, Set<String>? hidden,
+    String? strength, String? mode, String? buttons, String? cards, List<String>? sections, List<String>? overview, Set<String>? hidden,
   }) =>
       Look(
         id: id ?? this.id,
@@ -77,13 +90,15 @@ class Look {
         buttons: buttons ?? this.buttons,
         cards: cards ?? this.cards,
         sections: sections ?? this.sections,
+        overview: overview ?? this.overview,
         hidden: hidden ?? this.hidden,
       );
 
   Json toJson() => {
         'id': id, 'name': name, 'corners': corners, 'text': text, 'spacing': spacing, 'color': color,
         'strength': strength, 'mode': mode, 'buttons': buttons, 'cards': cards,
-        'sections': sections, 'hidden': [for (final s in sections) if (hidden.contains(s)) s],
+        'sections': sections, 'overview': overview,
+        'hidden': [for (final s in {...sections, ...overview}) if (hidden.contains(s)) s],
       };
 
   /// What an older or newer DevOS kept is read as far as this one knows it.
@@ -91,11 +106,14 @@ class Look {
     const own = Look();
     double number(String k, double usual, (double, double) range) => j[k] is num ? (j[k] as num).toDouble().clamp(range.$1, range.$2) : usual;
     String one(String k, Map<String, String> of, String usual) => of.containsKey(j[k]) ? j[k] as String : usual;
-    List<String> known(Object? l) => l is List ? {for (final s in l) if (homeSections.containsKey(s)) s as String}.toList() : [];
-    final sections = known(j['sections']);
+    List<String> known(Object? l, Map<String, String> of) => l is List ? {for (final s in l) if (of.containsKey(s)) s as String}.toList() : [];
     // A section that is new since: after the one it usually follows.
-    for (final (i, s) in own.sections.indexed) {
-      if (!sections.contains(s)) sections.insert(i == 0 ? 0 : sections.indexOf(own.sections[i - 1]) + 1, s);
+    List<String> ordered(Object? l, Map<String, String> of, List<String> usual) {
+      final out = known(l, of);
+      for (final (i, s) in usual.indexed) {
+        if (!out.contains(s)) out.insert(i == 0 ? 0 : out.indexOf(usual[i - 1]) + 1, s);
+      }
+      return out;
     }
     return Look(
       id: '${j['id'] ?? ''}',
@@ -108,8 +126,9 @@ class Look {
       mode: one('mode', modes, own.mode),
       buttons: one('buttons', buttonStyles, own.buttons),
       cards: one('cards', cardStyles, own.cards),
-      sections: sections,
-      hidden: known(j['hidden']).toSet(),
+      sections: ordered(j['sections'], homeSections, own.sections),
+      overview: ordered(j['overview'], overviewSections, own.overview),
+      hidden: known(j['hidden'], {...homeSections, ...overviewSections}).toSet(),
     );
   }
 
@@ -430,24 +449,9 @@ List<String> shownSections(Look look, {bool waits = false, bool install = false}
   return shown;
 }
 
-/// The desktop Overview's columns. In DevOS's own order: what's going on, what waits for you, today. In yours: from the
-/// top of the left column down, then the next.
-List<List<String>> columnsFor(Look look, List<String> shown) {
-  if (!listEquals(look.sections, Looks.own.sections)) return [for (final c in inColumns(shown)) if (c.isNotEmpty) c];
-  return [
-    for (final column in const [['sessions'], ['batch', 'waiting', 'needs', 'reminders'], ['today', 'ready']])
-      if (column.any(shown.contains)) [for (final s in column) if (shown.contains(s)) s],
-  ];
-}
-
-/// [all] in order, in columns as even as they go.
-List<List<T>> inColumns<T>(List<T> all, [int columns = 3]) {
-  final out = <List<T>>[];
-  var i = 0;
-  for (var c = 0; c < columns; c++) {
-    final n = ((all.length - i) / (columns - c)).ceil();
-    out.add(all.sublist(i, i + n));
-    i += n;
-  }
-  return out;
+/// The Mac's Overview, its left side and its right, each in your order. Hidden or not, "Needs you" shows when Claude
+/// [waits] for your answer.
+(List<String>, List<String>) overviewSides(Look look, {bool waits = false}) {
+  final shown = [for (final s in look.overview) if (!look.hidden.contains(s) || (s == 'needs' && waits)) s];
+  return ([for (final s in shown) if (overviewLeft.contains(s)) s], [for (final s in shown) if (!overviewLeft.contains(s)) s]);
 }

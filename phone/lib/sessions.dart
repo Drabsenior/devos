@@ -94,8 +94,10 @@ class SessionRow extends StatelessWidget {
 }
 
 class SessionsSection extends StatelessWidget {
-  const SessionsSection({super.key, required this.store});
+  const SessionsSection({super.key, required this.store, this.goingOnly = false});
   final Store store;
+  /// Only what's going on now, as "Ongoing tasks" on the Mac's Overview: a running batch's builds too.
+  final bool goingOnly;
 
   /// Ended ones shown before "Show more", and in all.
   static const first = 4, most = 20;
@@ -127,7 +129,7 @@ class SessionsSection extends StatelessWidget {
     }
 
     // A running batch's builds are in its own card.
-    final builds = store.sortedTasks.where((t) => t['done_at'] == null && jobOrder.contains(t['status']) && !inRunningBatch(store, t['id'] as String)).toList()
+    final builds = store.sortedTasks.where((t) => t['done_at'] == null && jobOrder.contains(t['status']) && (goingOnly || !inRunningBatch(store, t['id'] as String))).toList()
       ..sort((a, b) => jobOrder.indexOf(a['status'] as String).compareTo(jobOrder.indexOf(b['status'] as String)));
     final investigating = store.activities.values.where((a) => a['investigate'] == 'running').toList(), inLine = investigationQueue(store);
     final word = store.activities.values.where(waitsForWord).length;
@@ -233,6 +235,13 @@ class SessionsSection extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(4, 4, 4, 6),
           child: Text(t, style: theme.textTheme.titleSmall?.copyWith(color: scheme.onSurfaceVariant)),
         );
+    if (goingOnly) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        SectionHead('Ongoing tasks', n: going.length, trailing: headLink('See all', () => go(JobsScreen(store: store)))),
+        if (going.isEmpty) head('Nothing is running.'),
+        ...going,
+      ]);
+    }
     return FoldedSection(
       total: rows.length,
       limit: first,

@@ -145,17 +145,17 @@ class DoneTick extends StatelessWidget {
       );
 }
 
-/// "Done" at the end of a finished build's row.
+/// "Done" at the end of a finished build's row, or a built note's.
 class DoneButton extends StatelessWidget {
-  const DoneButton({super.key, required this.store, required this.task});
+  const DoneButton({super.key, required this.store, this.task, this.note});
   final Store store;
-  final String task;
+  final String? task, note;
 
   @override
   Widget build(BuildContext context) => BusyButton.tonal(
         style: FilledButton.styleFrom(visualDensity: VisualDensity.compact, padding: const EdgeInsets.symmetric(horizontal: 14)),
         label: const Text('Done'),
-        onPressed: () => markDone(context, store, task: task),
+        onPressed: () => markDone(context, store, note: note, task: task),
       );
 }
 

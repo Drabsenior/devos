@@ -1,9 +1,41 @@
 import 'package:flutter/material.dart';
 
+import 'look.dart';
+
 /// At the end of a section's heading; cut short when large text leaves it too little room.
 Widget headLink(String words, VoidCallback onTap) => Expanded(
       child: Align(alignment: Alignment.centerRight, child: TextButton(onPressed: onTap, child: Text(words, maxLines: 1, overflow: TextOverflow.ellipsis))),
     );
+
+/// A section's heading on Home and the Mac's Overview: its name, how many, a line about it, and [trailing] (an Expanded).
+class SectionHead extends StatelessWidget {
+  const SectionHead(this.title, {super.key, this.n = 0, this.about, this.trailing});
+  final String title;
+  /// No count at 0.
+  final int n;
+  final String? about;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: spaced(context, const EdgeInsets.only(top: 24, bottom: 8)),
+      child: Semantics(
+        container: true,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            // Alone it may wrap; before [trailing] it takes only its own width, so that stays at the right end.
+            if (trailing == null) Flexible(child: Text(title, style: theme.textTheme.titleLarge)) else Text(title, style: theme.textTheme.titleLarge),
+            if (n > 0) ...[const SizedBox(width: 8), Badge(label: ExcludeSemantics(child: Text('$n')))],
+            ?trailing,
+          ]),
+          if (about != null) Text(about!, style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+        ]),
+      ),
+    );
+  }
+}
 
 /// A long list (asked 2026-12-22 for Home, 2026-12-26 for due items and activities): only its first few items, so it
 /// doesn't push the rest of the page down. "Show more" opens all of it, "Show less" folds it again. Folded each time

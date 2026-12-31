@@ -73,6 +73,7 @@ class Talking extends ChangeNotifier {
 
   /// The box words can go into while it's open.
   void attach(String key, DraftText box) => _boxes[key] = box;
+  DraftText? boxFor(String key) => _boxes[key];
   void detach(String key, DraftText box) {
     if (identical(_boxes[key], box)) _boxes.remove(key);
   }
@@ -266,15 +267,25 @@ class _MicShownState extends State<MicShown> {
   }
 }
 
+/// For [ContinueByVoice] on a box with files: what you say becomes words in that box, or is kept for when it's opened again.
+Future<void> Function(String path, bool cut) sayInto(Store store, String key, DraftText? Function() box, ScaffoldMessengerState? messenger) => (path, cut) async {
+      DraftText? closed;
+      final error = await dictate(store, path, () => box() ?? (closed = store.draftText(key)), cut: cut);
+      final say = error ?? (closed == null ? null : 'What you said is in the box, with your files.');
+      closed?.dispose();
+      if (say != null && (messenger?.mounted ?? false)) messenger!.showSnackBar(SnackBar(content: Text(say)));
+    };
+
 /// "Continue by voice", under a note already made (asked 2026-12-30): what you say next goes into it.
 class ContinueByVoice extends StatelessWidget {
-  const ContinueByVoice({super.key, required this.talk, required this.owner, required this.heard, required this.onError});
+  const ContinueByVoice({super.key, required this.talk, required this.owner, required this.heard, required this.onError, this.label = 'Continue by voice'});
   final Talking talk;
   /// Which note's mic this is.
   final String owner;
   /// Gets the recording once it's stopped, wherever you are by then.
   final Future<void> Function(String path, bool cut) heard;
   final void Function(String message) onError;
+  final String label;
 
   Future<void> _record() async {
     try {
@@ -312,7 +323,7 @@ class ContinueByVoice extends StatelessWidget {
             }
             return Align(
               alignment: Alignment.centerLeft,
-              child: TextButton.icon(onPressed: _record, icon: const Icon(Icons.mic_none), label: const Text('Continue by voice')),
+              child: TextButton.icon(onPressed: _record, icon: const Icon(Icons.mic_none), label: Text(label)),
             );
           },
         ),

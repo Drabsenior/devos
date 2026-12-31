@@ -10,6 +10,7 @@ import 'busy.dart';
 import 'choices.dart';
 import 'phone_notes.dart' show WaitingLines;
 import 'send_key.dart';
+import 'files.dart';
 import 'store.dart';
 
 /// Typing in a card scrolls its buttons into view too, not only the line you're on: send without closing the keyboard.
@@ -36,6 +37,7 @@ class _NeedCardState extends State<NeedCard> with AutomaticKeepAliveClientMixin 
   late final TextEditingController _text = _draft ?? TextEditingController();
   final _picked = <int>{};
   bool _show = false;
+  String get _said => (_draft?.all ?? _text.text).trim();   // your words, with what you attached
 
   @override
   void didUpdateWidget(NeedCard old) {
@@ -68,19 +70,23 @@ class _NeedCardState extends State<NeedCard> with AutomaticKeepAliveClientMixin 
   /// "Can't": a reason, asked separately (for a variable, the box holds the secret, not words for Claude).
   Future<void> _cant() async {
     final why = widget.store.draftText('need:$_id/cant');
-    if (why.text.isEmpty) why.text = _draft?.text ?? '';
+    if (why.all.isEmpty) why.all = _draft?.all ?? '';
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => SendKey(onSend: () => Navigator.pop(c, true), child: AlertDialog(
         title: const Text("Can't do this one?"),
-        content: TextField(controller: why, autofocus: true, maxLines: 3, decoration: const InputDecoration(hintText: 'Why, or what to do instead (optional)')),
+        content: WithFiles(
+          store: widget.store,
+          box: why,
+          child: TextField(controller: why, autofocus: true, maxLines: 3, decoration: InputDecoration(hintText: 'Why, or what to do instead (optional)', suffixIcon: AttachButton(store: widget.store, box: why))),
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Back')),
           FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text("Tell Claude")),
         ],
       )),
     );
-    final note = why.text.trim();
+    final note = why.all.trim();
     try {
       if (ok == true) await _answer('skip', note: note.isEmpty ? null : note);
       if (ok != null) why.done();
@@ -99,7 +105,7 @@ class _NeedCardState extends State<NeedCard> with AutomaticKeepAliveClientMixin 
     final file = n['env_file'] as String? ?? '.env';
     if (!open) {
       final skipped = n['status'] == 'skipped';
-      final said = n['note'] as String?;
+      final said = n['note'] == null ? null : plainFiles(n['note'] as String);
       return ListTile(
         dense: true,
         leading: Icon(skipped ? Icons.block : Icons.check_circle, color: skipped ? Colors.orange : Colors.green),
@@ -122,11 +128,11 @@ class _NeedCardState extends State<NeedCard> with AutomaticKeepAliveClientMixin 
     }
     Future<void> send() async {
       // What's picked, then anything typed beside it.
-      final said = [if (_picked.isNotEmpty) pickedAnswers(_options, _picked), if (_text.text.trim().isNotEmpty) _text.text.trim()].join('\n');
+      final said = [if (_picked.isNotEmpty) pickedAnswers(_options, _picked), if (_said.isNotEmpty) _said].join('\n');
       if (said.isEmpty) throw Exception(_options.isEmpty ? 'Type your answer first' : 'Pick an answer first, or type your own');
       await _answer('answer', note: said);
     }
-    Future<void> done() => _answer('done', note: _text.text.trim().isEmpty ? null : _text.text.trim());
+    Future<void> done() => _answer('done', note: _said.isEmpty ? null : _said);
     return SendKey(onSend: kind == 'env' ? save : kind == 'info' ? send : done, child: Card(
       margin: const EdgeInsets.fromLTRB(12, 6, 12, 6),
       color: theme.colorScheme.secondaryContainer.withValues(alpha: 0.5),
@@ -168,13 +174,14 @@ class _NeedCardState extends State<NeedCard> with AutomaticKeepAliveClientMixin 
               AnswerChips(options: _options, picked: _picked, onPick: (i, on) => setState(() => on ? _picked.add(i) : _picked.remove(i))),
               const SizedBox(height: 8),
             ],
-            TextField(
+            WithFiles(store: widget.store, box: _draft!, child: TextField(
               controller: _text,
               minLines: 1,
               maxLines: 4,
               scrollPadding: kAnswerScrollPadding,
-              decoration: InputDecoration(isDense: true, border: const OutlineInputBorder(), hintText: _options.isNotEmpty ? 'Or say something else…' : kind == 'info' ? 'Your answer' : 'A note for Claude (optional)'),
-            ),
+              decoration: InputDecoration(isDense: true, border: const OutlineInputBorder(), hintText: _options.isNotEmpty ? 'Or say something else…' : kind == 'info' ? 'Your answer' : 'A note for Claude (optional)',
+                  suffixIcon: AttachButton(store: widget.store, box: _draft)),
+            )),
           ],
           const SizedBox(height: 8),
           Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [

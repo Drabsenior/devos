@@ -1,12 +1,14 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 
 import 'clock.dart';
 import 'busy.dart';
 import 'done.dart';
+import 'files.dart';
 import 'kept.dart';
 import 'talking.dart';
 import 'phone_notes.dart' show PhoneNotesScreen, WaitingLines, closeSheet, tellSent;
@@ -16,23 +18,18 @@ import 'note_screen.dart' show replyStyle;
 import 'notices.dart' show NoticeBell, ShowsTask;
 
 import 'project_screen.dart' show showProject;
-import 'terminal_screen.dart';
-import 'chat_build.dart';
-import 'scroll_down.dart';
+import 'build_page.dart';
 import 'run_status.dart';
-import 'session.dart' show showSessionSettings;
 import 'phone_run_screen.dart';
-import 'project_picker.dart' show ProjectButton, pickProject;
+import 'project_picker.dart' show pickProject;
 import 'send_key.dart';
 import 'preview_screen.dart';
 import 'start_where.dart' show offerCopy;
 import 'inbox_screen.dart' show PickedLine, pickedThought;
-import 'sessions.dart' show usedLabel;
 import 'diff_comments.dart';
 import 'store.dart';
 import 'up_next.dart';
 import 'tune.dart';
-import 'windows.dart' show OwnWindowButton;
 import 'needs_card.dart';
 import 'next_step.dart' show ClaudeBusyButton, askClaudeToFix, claudeBusy;
 import 'choices.dart';
@@ -368,7 +365,7 @@ class ProjectTasksScreen extends StatelessWidget {
           final open = all.where(taskOpen).toList();
           final done = all.where((t) => !taskOpen(t)).toList();
           Widget row(Json t) => ListTile(
-                title: Text(t['prompt'] as String, maxLines: 2, overflow: TextOverflow.ellipsis),
+                title: Text(plainFiles(t['prompt'] as String), maxLines: 2, overflow: TextOverflow.ellipsis),
                 subtitle: Text(statusLabel(t)),
                 trailing: taskTrailing(store, t),
                 onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => TaskScreen(store: store, taskId: t['id'] as String))),
@@ -463,11 +460,15 @@ class _NewTaskSheetState extends State<NewTaskSheet> {
             const SizedBox(height: 12),
             SendKey(
               onSend: _busy || _project == null ? null : _start,
-              child: TextField(
-                controller: _prompt,
-                minLines: 3,
-                maxLines: 8,
-                decoration: InputDecoration(labelText: 'What should the agent do?', errorText: _error),
+              child: WithFiles(
+                store: widget.store,
+                box: _prompt,
+                child: TextField(
+                  controller: _prompt,
+                  minLines: 3,
+                  maxLines: 8,
+                  decoration: InputDecoration(labelText: 'What should the agent do?', errorText: _error, suffixIcon: AttachButton(store: widget.store, box: _prompt)),
+                ),
               ),
             ),
             const SizedBox(height: 8),
@@ -505,8 +506,8 @@ class _NewTaskSheetState extends State<NewTaskSheet> {
 
   Future<void> _start({bool queue = false}) async {
     try {
-      if (_prompt.text.trim().isEmpty) throw Exception('Say what to do first.');
-      final s = widget.store.startTask(_project!, _prompt.text, queue: queue, inFolder: inFolder && !queue, pick: _pick);
+      if (_prompt.all.trim().isEmpty) throw Exception('Say what to do first.');
+      final s = widget.store.startTask(_project!, _prompt.all, queue: queue, inFolder: inFolder && !queue, pick: _pick);
       _prompt.done();
       setState(() => _busy = true);
       final reply = await tellSent(context, widget.store, s);   // the Mac is off: the task starts when it answers
@@ -594,8 +595,13 @@ class TaskScreen extends StatefulWidget {
 
 class _TaskScreenState extends State<TaskScreen> with ShowsTask {
   final _scroll = ScrollController(), _asksScroll = ScrollController();
-  bool _wholePrompt = false;
-  bool _inAsks = false;   // the cursor is in one of the cards Claude is waiting on
+  final _top = GlobalKey(), _bottom = GlobalKey();
+  bool _details = false;   // all of the request, under the bar
+  bool _open = false;      // what Claude is waiting for, out of its slim bar
+  bool _inAsks = false;    // the cursor is in one of those cards
+  bool _reading = false;   // scrolled up: the bars step aside, and come back at the end
+  bool _saying = false;    // the mic is on in the box below: that one stays
+  String? _line;           // what the slim bar said last
 
   @override
   Store get store => widget.store;
@@ -623,20 +629,74 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
     if (id != null && id != taskId && mounted) nav.pushReplacement(MaterialPageRoute(builder: (_) => TaskScreen(store: store, taskId: id)));
   }
 
+  void _read(bool v) {
+    if (v == _reading) return;
+    void go() {
+      if (mounted && v != _reading) setState(() => _reading = v);
+    }
+
+    SchedulerBinding.instance.schedulerPhase == SchedulerPhase.persistentCallbacks ? WidgetsBinding.instance.addPostFrameCallback((_) => go()) : go();
+  }
+
+  /// Up through the log to read, or back at its end. Hiding the bars makes the log taller, which brings its end closer:
+  /// only once you're further up than that, or they'd come right back.
+  bool _scrolled(ScrollNotification n) {
+    if (n.depth != 0) return false;   // something inside the log: a wide code block
+    final left = n.metrics.maxScrollExtent - n.metrics.pixels;
+    if (left < 40) {
+      _read(false);
+    } else if (n is ScrollUpdateNotification && (n.scrollDelta ?? 0) < 0 && left > 80 + _height(_top) + _height(_bottom)) {
+      _read(true);
+    }
+    return false;
+  }
+
+  double _height(GlobalKey k) => k.currentContext?.size?.height ?? 0;
+
+  /// The whole log on a page of its own, from where you were reading; coming back, this page is where you left that one.
+  Future<void> _full() async {
+    final p = _scroll.hasClients ? _scroll.position : null;
+    var at = p?.pixels ?? 0, end = p == null || p.maxScrollExtent - p.pixels < 40;
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      fullscreenDialog: true,
+      builder: (_) => BuildLogScreen(store: store, taskId: taskId, from: end ? null : at, onAt: (offset, atEnd) => (at, end) = (offset, atEnd)),
+    ));
+    if (!mounted || !_scroll.hasClients) return;
+    final max = _scroll.position.maxScrollExtent;
+    _scroll.jumpTo(end || at > max ? max : at);
+  }
+
+  /// A bar that slides off its own edge of the screen while you read, and back; [inset] is what the phone keeps there.
+  /// What's in it is kept: the words you were typing, a card you had opened.
+  Widget _away(GlobalKey key, bool hide, double inset, Alignment to, Widget child) => TweenAnimationBuilder<double>(
+        tween: Tween(end: hide ? 0 : 1),
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOut,
+        child: KeyedSubtree(key: key, child: child),
+        builder: (_, there, child) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+          if (there < 1) SizedBox(height: inset * (1 - there)),
+          Visibility(
+            key: const ValueKey('bar'),
+            visible: there > 0,
+            maintainState: true,
+            child: ClipRect(child: Align(alignment: to, heightFactor: there, child: child)),
+          ),
+        ]),
+      );
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
       listenable: store,
       builder: (context, _) {
         final t = store.tasks[taskId];
-        final entries = withTunings(withoutRepeat(store.log[taskId] ?? const []), store.tuningsFor(taskId: taskId));
         // Claude's questions first (the build waits for them), then what it asked you for: open ones, then answered.
-        final needs = store.needsFor(taskId);
+        final needs = store.needsFor(taskId), answered = answeredAsk(store, taskId);
         final asks = <Widget>[
           for (final a in store.pending(taskId)) ApprovalCard(key: ValueKey('approval-${a['id']}'), store: store, approval: a),
           for (final open in [true, false])
             for (final n in needs.where((n) => (n['status'] == 'open') == open)) NeedCard(key: ValueKey('need-${n['id']}'), store: store, need: n),
-          if (answeredAsk(store, taskId) case final a?) AnsweredLine(key: ValueKey('answered-${a['id']}'), store: store, approval: a),
+          if (answered != null) AnsweredLine(key: ValueKey('answered-${answered['id']}'), store: store, approval: answered),
           if (buildChoice(store, taskId) case final c when c.options.isNotEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -652,108 +712,83 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
               ),
             ),
         ];
+        final line = waitingLine(store, taskId);
+        if (line == null && asks.isEmpty) _open = false;
+        if (line != _line) {   // the last one is answered: folded again, the log has its room back
+          if (line == null) _open = false;
+          _line = line;
+        }
+        final onlyAnswered = asks.length == 1 && answered != null;   // one slim line already
+        final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
         // Typing an answer: the keyboard takes half the screen, so the rest of the page steps aside for the card.
-        final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0, answering = asks.isNotEmpty && _inAsks && keyboard;
+        final answering = asks.isNotEmpty && _open && _inAsks && keyboard;
+        final reading = _reading && !keyboard && MediaQuery.sizeOf(context).width < kNarrow;
+        final canMove = t != null && (canMoveTask(t) || const {'running', 'waiting_approval'}.contains(t['status']));
         return Scaffold(
-          appBar: AppBar(
-            bottom: answering ? null : chatBuildBar(context, store, onBuild: true, taskId: taskId),
-            actions: [
-              OwnWindowButton('task:$taskId'),
-              if (t != null && t['worktree'] != null && !const ['merged', 'discarded', 'queued'].contains(t['status']))
-                BusyIconButton(
-                  tooltip: "Terminal in this task's copy",
-                  icon: const Icon(Icons.terminal),
-                  onPressed: () => openTaskTerminal(context, store, taskId),
-                ),
-              if (t != null && store.projectDetails.any((p) => p['name'] == t['project'] && p['works'] == true))
-                IconButton(
-                  tooltip: 'Build settings',
-                  icon: const Icon(Icons.tune),
-                  onPressed: () => showSessionSettings(context, store, project: t['project'] as String),
-                ),
-              ConnectionChip(store: store),
-            ],
-          ),
           body: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            // The project on a line of its own: beside the bar's buttons it was cut to "digita…" (2026-12-27).
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                if (t != null && (canMoveTask(t) || const {'running', 'waiting_approval'}.contains(t['status'])))
-                  ProjectButton(label: taskProjects(t), style: Theme.of(context).textTheme.titleLarge, onTap: () => _move(t))
-                else
-                  Text(t?['project'] == null ? 'Task' : taskProjects(t!), maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.titleLarge),
-                if (t != null)
-                  Text([statusLabel(t), if (usedLabel(t) case final c when c.isNotEmpty) c].join(' · '), style: Theme.of(context).textTheme.bodySmall),
-              ]),
-            ),
-            if (pickedThought(store, taskId: taskId) case final i? when !answering) PickedLine(store: store, item: i),
-            Visibility(
-              visible: !answering,
-              maintainState: true,
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                // The prompt can be long (a note plus its conversation): 3 lines, tap for all of it.
-                if (t != null)
-                  InkWell(
-                    onTap: () => setState(() => _wholePrompt = !_wholePrompt),
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-                      child: Text(t['prompt'] as String, style: Theme.of(context).textTheme.titleMedium,
-                          maxLines: _wholePrompt ? null : 3, overflow: _wholePrompt ? null : TextOverflow.ellipsis),
-                    ),
-                  ),
-                if (t?['folder'] != null)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
-                    child: Text('Your Claude Code session, continued ${onMac ? 'in DevOS' : 'from the phone'} in ${(t!['folder'] as String).replaceFirst(RegExp(r'^/Users/[^/]+'), '~')}. '
-                        'Changes stay there, uncommitted; it asks you before a push.', style: Theme.of(context).textTheme.bodySmall),
-                  ),
-                if (t != null && t['run_model'] != null && MediaQuery.viewInsetsOf(context).bottom == 0) Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 4), child: RunLine(task: t)),
-              ]),
-            ),
-            // The log, and under it what Claude is waiting on. The cards get at most the room there really is and scroll
-            // inside it (2026-12-23: a question taller than that ran off the page, under the keyboard while you typed).
+            _away(_top, reading, MediaQuery.paddingOf(context).top, Alignment.bottomCenter, Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              BuildBar(
+                store: store,
+                taskId: taskId,
+                details: _details,
+                onDetails: () => setState(() => _details = !_details),
+                onFull: _full,
+                onMove: canMove ? () => _move(t) : null,
+              ),
+              if (t != null && _details && !keyboard) BuildDetails(store: store, task: t),
+              if (pickedThought(store, taskId: taskId) case final i? when !answering) PickedLine(store: store, item: i),
+            ])),
+            // The log, and under it what Claude is waiting on, folded into a bar. Opened, the cards get at most the room
+            // there really is and scroll inside it (2026-12-23: a question taller than that ran off the page, under the
+            // keyboard while you typed).
             Expanded(
               child: LayoutBuilder(
                 builder: (context, room) => Column(children: [
-                  ScrollDownExpanded(
-                    controller: _scroll,
-                    // New lines arrive at the bottom: it stays there, unless you scrolled up to read.
-                    grows: grownTo(entries, t?['status']),
-                    mine: entries.where((e) => e['kind'] == 'resumed' && (e['data'] as Json)['auto'] != true).lastOrNull?['id'],
-                    child: Builder(builder: (context) {
-                      final working = t?['status'] != 'running' ? null : store.background[taskId]?.isNotEmpty == true ? BackgroundNote(store: store, taskId: taskId) : workingLine(entries);
-                      final count = entries.length + (working == null ? 0 : 1);
-                      return ListView.builder(
-                        controller: _scroll,
-                        padding: const EdgeInsets.all(12),
-                        itemCount: count,
-                        itemBuilder: (context, i) => i == entries.length
-                            ? working!
-                            : entries[i]['kind'] == 'tuning'
-                                ? TuneCard(key: ValueKey('tune-${(entries[i]['data'] as Json)['id']}'), store: store, tuning: entries[i]['data'] as Json)
-                                : TaskEntry(e: entries[i]),
-                      );
-                    }),
+                  Expanded(
+                    child: NotificationListener<ScrollNotification>(
+                      onNotification: _scrolled,
+                      // While the bars are away, the button that brings them back is always there.
+                      child: Stack(children: [
+                        BuildLog(store: store, taskId: taskId, controller: _scroll, near: reading ? 40 : 500),
+                        // The bar with this button is away: it's here, where the full screen has the one to close it.
+                        if (reading) Positioned(top: 4, right: 8, child: FullScreenButton(onTap: _full)),
+                      ]),
+                    ),
                   ),
+                  if (asks.isNotEmpty && !onlyAnswered && !answering) AsksBar(line: line, open: _open, onTap: () => setState(() => _open = !_open)),
                   if (asks.isNotEmpty)
-                    ConstrainedBox(
-                      constraints: BoxConstraints(maxHeight: room.maxHeight * (answering ? 1 : 0.75)),
-                      child: Focus(
-                        canRequestFocus: false,
-                        skipTraversal: true,
-                        onFocusChange: (v) => setState(() => _inAsks = v),
-                        child: Scrollbar(
-                          controller: _asksScroll,
-                          thumbVisibility: true,   // there may be more below: another question, the Answer button
-                          child: SingleChildScrollView(controller: _asksScroll, child: Column(children: asks)),
+                    Visibility(
+                      visible: _open || onlyAnswered,
+                      maintainState: true,   // folded in the middle of an answer: it's all still there
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(maxHeight: answering ? room.maxHeight : (room.maxHeight - 56).clamp(0, double.infinity) * 0.75),
+                        child: Focus(
+                          canRequestFocus: false,
+                          skipTraversal: true,
+                          onFocusChange: (v) => setState(() => _inAsks = v),
+                          child: Scrollbar(
+                            controller: _asksScroll,
+                            thumbVisibility: true,   // there may be more below: another question, the Answer button
+                            child: SingleChildScrollView(controller: _asksScroll, child: Column(children: asks)),
+                          ),
                         ),
                       ),
                     ),
                 ]),
               ),
             ),
-            if (t != null) Visibility(visible: !answering, maintainState: true, child: _TaskActions(store: store, task: t, onMove: () => _move(t), page: true, keyboard: keyboard)),
+            if (t != null)
+              Visibility(
+                visible: !answering,
+                maintainState: true,
+                child: _away(
+                  _bottom,
+                  reading && !_saying,
+                  MediaQuery.paddingOf(context).bottom,
+                  Alignment.topCenter,
+                  _TaskActions(store: store, task: t, onMove: () => _move(t), page: true, keyboard: keyboard, onSaying: (v) => setState(() => _saying = v)),
+                ),
+              ),
           ]),
         );
       },
@@ -807,7 +842,7 @@ class TaskEntry extends StatelessWidget {
               : "⏸ Couldn't resume after ${d['failures']} tries. Tap Resume once the Mac is online.",
           style: const TextStyle(color: Colors.orange, fontWeight: FontWeight.w600)),
       // A follow-up can carry a whole conversation: its first lines here, the build has all of it.
-      'resumed' => Text(d['auto'] == true ? '↻ Resumed automatically' : '↻ You: ${yourWords('${d['message']}')}',
+      'resumed' => Text(d['auto'] == true ? '↻ Resumed automatically' : '↻ You: ${plainFiles(yourWords('${d['message']}'))}',
           maxLines: 4, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
       'stuck' => Text('⚠ No activity for ${((d['idle_s'] as num) / 60).round()} min', style: const TextStyle(color: Colors.orange)),
       'session' => Text(sessionText(d), style: const TextStyle(fontSize: 12, color: Colors.grey)),
@@ -937,6 +972,12 @@ Json? answeredAsk(Store store, String taskId) {
   return null;
 }
 
+/// The first thing Claude asks, in its words.
+String firstQuestion(Json approval) {
+  final raw = approval['input'], input = raw is String ? jsonDecode(raw) as Json : (raw as Json? ?? const {});
+  return '${((input['questions'] as List?) ?? const []).cast<Json>().firstOrNull?['question'] ?? approval['title'] ?? ''}';
+}
+
 Json _answersOf(Json approval) {
   try {
     return jsonDecode('${approval['message']}') as Json;
@@ -955,7 +996,7 @@ class AnsweredLine extends StatelessWidget {
   Widget build(BuildContext context) => Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
         child: Row(children: [
-          Expanded(child: Text('You answered: ${_answersOf(approval).values.join(' · ')}', maxLines: 2, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.bodySmall)),
+          Expanded(child: Text('You answered: ${_answersOf(approval).values.map((a) => plainFiles('$a')).join(' · ')}', maxLines: 2, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.bodySmall)),
           TextButton(
             onPressed: () => showModalBottomSheet(
               context: context,
@@ -1004,7 +1045,7 @@ class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAlive
   bool get wantKeepAlive => true;
 
   final _picked = <String, Set<String>>{};
-  final _own = <String, TextEditingController>{};
+  final _own = <String, FileText>{};
   bool _busy = false;
 
   List<Json> get _questions {
@@ -1014,7 +1055,7 @@ class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAlive
   }
 
   /// Your own words: a batch keeps them with its picks; anywhere else the box keeps them itself.
-  TextEditingController _ownFor(String q) => _own.putIfAbsent(q, () => (widget.draft == null ? widget.store.draftText('$_place/$q') : TextEditingController(text: '${widget.draft!(q)?['text'] ?? ''}'))
+  FileText _ownFor(String q) => _own.putIfAbsent(q, () => (widget.draft == null ? widget.store.draftText('$_place/$q') : FileText(all: '${widget.draft!(q)?['text'] ?? ''}'))
     ..addListener(() {
       setState(() {});
       _keep(q);
@@ -1037,7 +1078,7 @@ class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAlive
   void _fill() {
     final had = _answersOf(widget.approval);
     for (final q in _questions) {
-      final text = q['question'] as String, was = '${had[text] ?? ''}';
+      final text = q['question'] as String, said = '${had[text] ?? ''}', files = splitFiles(said).files, was = splitFiles(said).words;
       final labels = [for (final o in ((q['options'] as List?) ?? const []).cast<Json>()) '${o['label']}'];
       final several = was.replaceFirst(' (in this order, as one task)', '').split(q['multiSelect'] == true ? ', ' : ', then ');
       if (labels.contains(was)) {
@@ -1047,21 +1088,23 @@ class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAlive
       } else if (was.isNotEmpty) {
         _ownFor(text).text = was;
       }
+      if (files.isNotEmpty) _ownFor(text).all = joinFiles(_own[text]!.text, files);
     }
   }
 
   void _keep(String q) {
     if (widget.onDraft == null) return;
-    final picked = [...?_picked[q]], own = _own[q]?.text ?? '';
+    final picked = [...?_picked[q]], own = _own[q]?.all ?? '';
     widget.onDraft!(q, picked.isEmpty && own.trim().isEmpty ? null : {'picked': picked, 'text': own});
   }
 
   String? _answerOf(Json q) {
     final text = q['question'] as String;
-    final own = _own[text]?.text.trim() ?? '';
-    if (own.isNotEmpty) return own;
-    final picked = _picked[text] ?? const {};
-    if (picked.isEmpty) return null;
+    return answerWith(_picks(q, _picked[text] ?? const {}), _own[text]?.all ?? '');
+  }
+
+  String _picks(Json q, Set<String> picked) {
+    if (picked.isEmpty) return '';
     final p = [for (final o in ((q['options'] as List?) ?? const []).cast<Json>()) if (picked.contains(o['label'])) '${o['label']}'];
     if (q['multiSelect'] == true) return p.join(', ');
     return p.length == 1 ? p.single : '${p.join(', then ')} (in this order, as one task)';
@@ -1105,25 +1148,31 @@ class _ClaudeAsksCardState extends State<ClaudeAsksCard> with AutomaticKeepAlive
               const SizedBox(height: 4),
               for (final o in ((q['options'] as List?) ?? const []).cast<Json>())
                 _option(q, o, q['multiSelect'] == true),
-              TextField(
-                controller: _ownFor(q['question'] as String),
-                minLines: 1,
-                maxLines: 4,
-                textCapitalization: TextCapitalization.sentences,
-                scrollPadding: q == qs.last ? kAnswerScrollPadding : const EdgeInsets.all(20),
-                decoration: InputDecoration(
-                  hintText: 'Or say something else…',
-                  isDense: true,
-                  suffixIcon: widget.say == null
-                      ? null
-                      : IconButton(
+              WithFiles(
+                store: widget.store,
+                box: _ownFor(q['question'] as String),
+                child: TextField(
+                  controller: _ownFor(q['question'] as String),
+                  minLines: 1,
+                  maxLines: 4,
+                  textCapitalization: TextCapitalization.sentences,
+                  scrollPadding: q == qs.last ? kAnswerScrollPadding : const EdgeInsets.all(20),
+                  decoration: InputDecoration(
+                    hintText: 'Or say something else…',
+                    isDense: true,
+                    suffixIcon: Row(mainAxisSize: MainAxisSize.min, children: [
+                      AttachButton(store: widget.store, box: _ownFor(q['question'] as String)),
+                      if (widget.say != null)
+                        IconButton(
                           tooltip: 'Say it',
                           icon: const Icon(Icons.mic_none, size: 20),
                           onPressed: () async {
-                            final c = _ownFor(q['question'] as String), t = await widget.say!(q['question'] as String, c.text);
-                            if (t != null && mounted) c.text = t;
+                            final c = _ownFor(q['question'] as String), t = await widget.say!(q['question'] as String, c.all);
+                            if (t != null && mounted) c.all = t;
                           },
                         ),
+                    ]),
+                  ),
                 ),
               ),
             ],
@@ -1709,11 +1758,12 @@ extension on MacSheet {
 
 /// Stop, stuck, paused and follow-up controls for one task, plus Review changes.
 class _TaskActions extends StatefulWidget {
-  const _TaskActions({required this.store, required this.task, this.onMove, this.page = false, this.keyboard = false});
+  const _TaskActions({required this.store, required this.task, this.onMove, this.page = false, this.keyboard = false, this.onSaying});
   final Store store;
   final Json task;
   final Future<void> Function()? onMove;   // the build's own page goes on to the moved build
   final bool page, keyboard;   // on the build's own page; the keyboard is up, so there's little room
+  final void Function(bool on)? onSaying;   // the mic is on here, or not any more
 
   @override
   State<_TaskActions> createState() => _TaskActionsState();
@@ -1734,7 +1784,7 @@ class _TaskActionsState extends State<_TaskActions> {
   /// finished (or started again) is in the other one.
   void _sameWords() {
     final kept = widget.store.keeper.draft(_msg.key) ?? '';
-    if (_msg.text != kept) _msg.text = kept;
+    if (_msg.all != kept) _msg.all = kept;
   }
 
   @override
@@ -1751,8 +1801,12 @@ class _TaskActionsState extends State<_TaskActions> {
       ..addListener(_talked);
   }
 
+  bool _said = false;
   void _talked() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() {});
+    final on = _recording || _hearing || _sayingNext;
+    if (on != _said) widget.onSaying?.call(_said = on);
   }
 
   @override
@@ -1782,7 +1836,7 @@ class _TaskActionsState extends State<_TaskActions> {
 
   /// What's in the box, to the build; nothing written: go on with a stopped one.
   Future<void> _followUp(String status, bool finished) => _do(() async {
-        final text = _msg.text.trim(), id = widget.task['id'] as String;
+        final text = _msg.all.trim(), id = widget.task['id'] as String;
         if (text.isEmpty && finished) throw Exception(status == 'merged' ? "Say what's still wrong or what to do next." : 'Type a follow-up first.');
         Sent? s;
         text.isEmpty ? await widget.store.resume(id) : s = widget.store.taskSay(id, text);
@@ -1816,6 +1870,38 @@ class _TaskActionsState extends State<_TaskActions> {
     return ok == true;
   }
 
+  Future<void> _automatic(Json t) async {
+    final id = t['id'] as String, status = t['status'];
+    final when = await showDialog<String>(
+      context: context,
+      builder: (ctx) => SimpleDialog(title: Text(status == 'queued' ? 'Run it automatically' : 'Continue it automatically'), children: [
+        SimpleDialogOption(
+          onPressed: () => Navigator.pop(ctx, 'reset'),
+          child: const ListTile(
+            leading: Icon(Icons.restart_alt),
+            title: Text('When my session resets'),
+            subtitle: Text('Right away if the session has room, otherwise as soon as it resets.'),
+          ),
+        ),
+        SimpleDialogOption(
+          onPressed: () => Navigator.pop(ctx, 'leftover'),
+          child: const ListTile(
+            leading: Icon(Icons.hourglass_bottom),
+            title: Text('Before usage resets'),
+            subtitle: Text('Uses allowance that would otherwise go unused.'),
+          ),
+        ),
+        if (t['auto_run'] == 1)
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(ctx, 'off'),
+            child: const ListTile(leading: Icon(Icons.block), title: Text("Don't run it automatically")),
+          ),
+      ]),
+    );
+    if (when == null) return;
+    await _do(() => widget.store.setTaskAutoRun(id, when != 'off', when: when == 'off' ? 'leftover' : when));
+  }
+
   @override
   Widget build(BuildContext context) => MicShown(talk: _talk, owner: _key, child: _actions(context));
 
@@ -1832,6 +1918,8 @@ class _TaskActionsState extends State<_TaskActions> {
     // A follow-up being said keeps its own box, also when the build starts again meanwhile.
     final next = widget.page && !_recording && !_hearing && (working || status == 'paused_offline' || _sayingNext);
     final banner = Theme.of(context).colorScheme.tertiaryContainer;
+    final canAutomatic = t['folder'] == null && !waitsForRoom(t) && (status == 'queued' || (const {'interrupted', 'failed', 'needs_you'}.contains(status) && t['session_id'] != null));
+    final chip = (canFollowUp || status == 'queued') && !next ? ClaudeChip(store: widget.store, scope: 'build:$id', auto: autoPickOfBuild(t)) : null;
     return SafeArea(
       top: false,
       child: Padding(
@@ -1858,7 +1946,7 @@ class _TaskActionsState extends State<_TaskActions> {
                 ]),
               ),
             )
-          else if (working)
+          else if (working && !widget.page)
             StopControl(store: widget.store, taskId: id, confirm: _confirmStop),
           if (status == 'paused_offline')
             Card(
@@ -1882,7 +1970,7 @@ class _TaskActionsState extends State<_TaskActions> {
                 subtitle: Text('Now: ${t['wait_reason'] ?? 'the Mac is busy'}. It starts by itself.'),
               ),
             ),
-          if (t['folder'] == null && !waitsForRoom(t) && (status == 'queued' || (const {'interrupted', 'failed', 'needs_you'}.contains(status) && t['session_id'] != null)))
+          if (canAutomatic && !widget.page)
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: Icon(t['auto_run'] == 1 ? Icons.schedule : Icons.schedule_outlined, color: t['auto_run'] == 1 ? Theme.of(context).colorScheme.primary : null),
@@ -1895,38 +1983,7 @@ class _TaskActionsState extends State<_TaskActions> {
                     : 'Before your usage resets',
               ),
               trailing: const Icon(Icons.chevron_right),
-              onTap: _busy
-                  ? null
-                  : () async {
-                      final when = await showDialog<String>(
-                        context: context,
-                        builder: (ctx) => SimpleDialog(title: Text(status == 'queued' ? 'Run it automatically' : 'Continue it automatically'), children: [
-                          SimpleDialogOption(
-                            onPressed: () => Navigator.pop(ctx, 'reset'),
-                            child: const ListTile(
-                              leading: Icon(Icons.restart_alt),
-                              title: Text('When my session resets'),
-                              subtitle: Text('Right away if the session has room, otherwise as soon as it resets.'),
-                            ),
-                          ),
-                          SimpleDialogOption(
-                            onPressed: () => Navigator.pop(ctx, 'leftover'),
-                            child: const ListTile(
-                              leading: Icon(Icons.hourglass_bottom),
-                              title: Text('Before usage resets'),
-                              subtitle: Text('Uses allowance that would otherwise go unused.'),
-                            ),
-                          ),
-                          if (t['auto_run'] == 1)
-                            SimpleDialogOption(
-                              onPressed: () => Navigator.pop(ctx, 'off'),
-                              child: const ListTile(leading: Icon(Icons.block), title: Text("Don't run it automatically")),
-                            ),
-                        ]),
-                      );
-                      if (when == null) return;
-                      await _do(() => widget.store.setTaskAutoRun(id, when != 'off', when: when == 'off' ? 'leftover' : when));
-                    },
+              onTap: _busy ? null : () => _automatic(t),
             ),
           if (status == 'queued')
             Row(children: [
@@ -1945,6 +2002,8 @@ class _TaskActionsState extends State<_TaskActions> {
               ),
             ]),
           UpNext(store: widget.store, task: t, brief: widget.keyboard),
+          // On the build's own page one row, over the box: the log has the room (ADR 0046).
+          if (widget.page) _buttons(context, t, status, chip: chip, canAutomatic: canAutomatic, stop: working && stuckFor == null),
           if (next)
             CaptureBar(
               key: const ValueKey('next'),
@@ -1958,17 +2017,13 @@ class _TaskActionsState extends State<_TaskActions> {
             )
           else
             WaitingLines(store: widget.store, to: 'task:$id'),
-          if ((canFollowUp || status == 'queued') && !next)
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Padding(padding: const EdgeInsets.only(top: 6), child: ClaudeChip(store: widget.store, scope: 'build:$id', auto: autoPickOfBuild(t))),
-            ),
+          if (chip != null && !widget.page) Align(alignment: Alignment.centerLeft, child: Padding(padding: const EdgeInsets.only(top: 6), child: chip)),
           if ((canFollowUp || _recording || _hearing) && !next)
             Padding(
               padding: const EdgeInsets.only(top: 4),
               child: Row(children: [
                 Expanded(
-                  child: SendKey(onSend: _busy || _recording || _hearing ? null : () => _followUp(status, finished), child: TextField(
+                  child: SendKey(onSend: _busy || _recording || _hearing ? null : () => _followUp(status, finished), child: WithFiles(store: widget.store, box: _msg, child: TextField(
                     controller: _msg,
                     minLines: 1,
                     maxLines: 4,
@@ -1978,8 +2033,9 @@ class _TaskActionsState extends State<_TaskActions> {
                           : status == 'merged' ? 'Not fixed, or more to do? Say what…'
                           : status == 'done' ? 'Ask for a follow-up…' : 'Resume (sends "continue")',
                       helperText: status == 'merged' ? 'Continues this conversation in a fresh copy of your merged code' : null,
+                      suffixIcon: AttachButton(store: widget.store, box: _msg, enabled: !_busy),
                     ),
-                  )),
+                  ))),
                 ),
                 const SizedBox(width: 4),
                 IconButton(
@@ -2000,57 +2056,77 @@ class _TaskActionsState extends State<_TaskActions> {
                 ),
               ]),
             ),
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Wrap(spacing: 8, runSpacing: 4, children: [
-              // Tested, or not needed any more: out of the lists, with its note, and its copy cleaned up.
-              if (canFinish(t))
-                BusyButton(
-                  icon: Icons.check,
-                  label: const Text('Done'),
-                  onPressed: _busy
-                      ? null
-                      : () async {
-                          final nav = Navigator.of(context);
-                          if (await markDone(context, widget.store, task: id) && mounted && nav.canPop()) nav.pop();
-                        },
-                ),
-              if (t['done_at'] != null)
-                BusyButton.outlined(icon: Icons.undo, label: const Text('Put it back'), onPressed: () => widget.store.undoWork('tasks/$id')),
-              if (canMoveTask(t))
-                BusyButton.outlined(
-                  icon: Icons.drive_file_move_outlined,
-                  label: const Text('Change project'),
-                  onPressed: _busy ? null : () => _do(() async => widget.onMove != null ? await widget.onMove!() : await moveTask(context, widget.store, t)),
-                ),
-              // A moved build whose copy was kept: look at what it had changed, or discard it.
-              if ((_reviewable.contains(status) || (t['moved_to'] != null && status == 'interrupted')) && t['branch'] != null)
-                FilledButton.tonalIcon(
-                  icon: const Icon(Icons.difference),
-                  label: const Text('Review changes'),
-                  onPressed: () => Navigator.of(context)
-                      .push(MaterialPageRoute(builder: (_) => ChangesScreen(store: widget.store, taskId: id))),
-                ),
-              // A Flutter app: run the task's copy (or the folder it works in) on this phone, with hot reload (ADR 0017).
-              if (!widget.keyboard && !onMac && (t['worktree'] != null || t['folder'] != null) && widget.store.flutterProjects.contains(t['project']))
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.phone_android),
-                  label: const Text('Run on phone'),
-                  onPressed: () => Navigator.of(context).push(MaterialPageRoute(
-                      builder: (_) => RunOnPhoneScreen(store: widget.store, project: t['project'] as String?, taskId: t['worktree'] != null ? id : null))),
-                ),
-              // See the change running: the task's copy (or the folder it works in), inside DevOS.
-              if (!widget.keyboard && (t['worktree'] != null || t['folder'] != null))
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.web),
-                  label: const Text('Preview'),
-                  onPressed: () => Navigator.of(context).push(MaterialPageRoute(
-                      builder: (_) => PreviewScreen(store: widget.store, project: t['project'] as String?, taskId: t['worktree'] != null ? id : null))),
-                ),
-            ]),
-          ),
+          if (!widget.page) _buttons(context, t, status, chip: null, canAutomatic: false),
         ]),
       ),
+    );
+  }
+
+  /// What you can do with the build. On its own page only what you need next is a button; the rest is under More.
+  Widget _buttons(BuildContext context, Json t, String status, {required Widget? chip, required bool canAutomatic, bool stop = false}) {
+    final id = t['id'] as String, page = widget.page;
+    void open(Widget page) => Navigator.of(context).push(MaterialPageRoute(builder: (_) => page));
+    final copy = t['worktree'] != null ? id : null, code = t['worktree'] != null || t['folder'] != null;
+    Future<void> move() => _do(() async => widget.onMove != null ? await widget.onMove!() : await moveTask(context, widget.store, t));
+    final auto = '${status == 'queued' ? 'Run' : 'Continue'} automatically';
+    final more = <(IconData, String, VoidCallback)>[
+      if (t['done_at'] != null) (Icons.undo, 'Put it back', () => _do(() => widget.store.undoWork('tasks/$id'))),
+      if (canMoveTask(t)) (Icons.drive_file_move_outlined, 'Change project', move),
+      // A Flutter app: run the task's copy (or the folder it works in) on this phone, with hot reload (ADR 0017).
+      if (!onMac && code && widget.store.flutterProjects.contains(t['project']))
+        (Icons.phone_android, 'Run on phone', () => open(RunOnPhoneScreen(store: widget.store, project: t['project'] as String?, taskId: copy))),
+      // See the change running: the task's copy (or the folder it works in), inside DevOS.
+      if (code) (Icons.web, 'Preview', () => open(PreviewScreen(store: widget.store, project: t['project'] as String?, taskId: copy))),
+      if (canAutomatic && t['auto_run'] != 1) (Icons.schedule, auto, () => _automatic(t)),
+    ];
+    final buttons = [
+      if (stop) StopControl(store: widget.store, taskId: id, confirm: _confirmStop, compact: true),
+      ?chip,
+      // Tested, or not needed any more: out of the lists, with its note, and its copy cleaned up.
+      if (canFinish(t))
+        BusyButton(
+          icon: Icons.check,
+          label: const Text('Done'),
+          onPressed: _busy
+              ? null
+              : () async {
+                  final nav = Navigator.of(context);
+                  if (await markDone(context, widget.store, task: id) && mounted && nav.canPop()) nav.pop();
+                },
+        ),
+      // A moved build whose copy was kept: look at what it had changed, or discard it.
+      if ((_reviewable.contains(status) || (t['moved_to'] != null && status == 'interrupted')) && t['branch'] != null)
+        FilledButton.tonalIcon(
+          icon: const Icon(Icons.difference),
+          label: const Text('Review changes'),
+          onPressed: () => open(ChangesScreen(store: widget.store, taskId: id)),
+        ),
+      if (page && canAutomatic && t['auto_run'] == 1)
+        TextButton.icon(
+          icon: const Icon(Icons.schedule),
+          label: Text(t['auto_when'] == 'reset' ? 'By itself when your session resets' : 'By itself before your usage resets'),
+          onPressed: _busy ? null : () => _automatic(t),
+        ),
+      if (!page)
+        for (final (icon, label, go) in more)
+          if (!widget.keyboard || !const {'Run on phone', 'Preview'}.contains(label)) OutlinedButton.icon(icon: Icon(icon), label: Text(label), onPressed: _busy ? null : go),
+      if (page && more.isNotEmpty)
+        PopupMenuButton<VoidCallback>(
+          tooltip: 'More for this build',
+          enabled: !_busy,
+          icon: const Icon(Icons.more_horiz),
+          onSelected: (go) => go(),
+          itemBuilder: (_) => [
+            for (final (icon, label, go) in more) PopupMenuItem(value: go, child: Row(children: [Icon(icon, size: 20), const SizedBox(width: 12), Flexible(child: Text(label))])),
+          ],
+        ),
+    ];
+    if (buttons.isEmpty) return const SizedBox.shrink();
+    final row = Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: buttons);
+    if (!page) return Padding(padding: const EdgeInsets.only(top: 8), child: row);
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Theme(data: Theme.of(context).copyWith(visualDensity: VisualDensity.compact, materialTapTargetSize: MaterialTapTargetSize.shrinkWrap), child: row),
     );
   }
 }
@@ -2154,7 +2230,7 @@ class _LeaveScreenState extends State<LeaveScreen> {
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(task['prompt'] as String, style: const TextStyle(fontWeight: FontWeight.w600)),
+          Text(plainFiles(task['prompt'] as String), style: const TextStyle(fontWeight: FontWeight.w600)),
           Text(task['project'] as String, style: Theme.of(context).textTheme.bodySmall),
           const SizedBox(height: 8),
           Text(allow.isEmpty ? 'Nothing you approved before applies: every request will ask.' : 'Runs without asking (you approved these before):'),

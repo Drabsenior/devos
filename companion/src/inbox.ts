@@ -15,6 +15,7 @@ import { checkpoint, type Point } from './review.ts';
 import { added, giveUp, halt, inTurn, putBack } from './takeback.ts';
 import { emit } from './events.ts';
 import { listProjects, startTask, startInFolder, resume } from './agent.ts';
+import { joinFiles, splitFiles } from './files.ts';
 import { basedOnText, codeOf, createProject } from './newproject.ts';
 import { allProjects, hasCode, projectName, createIdea, appendToIdea, addToIdea, updateIdea, getIdea, listIdeas, GENERAL, NOTE_MAX } from './ideas.ts';
 import { linkedShort, repoDir, worksHere, bypassOn, envOn } from './folders.ts';
@@ -162,7 +163,7 @@ ${m.map(x => `- "${x.title ?? ''}": not ${x.from_project}, but ${x.to_project}`)
 ` : '';
 }
 
-function context(text: string, clean: boolean): string {
+function context(text: string, clean: boolean, files: string[] = []): string {
   const recent = listTasks().filter(t => !['discarded'].includes(t.status)).slice(0, 8);
   const open = listIdeas().filter(i => i.kind !== 'reminder' && ['idea', 'building', 'built'].includes(i.status) && !i.in_done).slice(0, 60);
   const fromSessions = projectsToPick().filter(p => p.kind === 'sessions');
@@ -185,7 +186,7 @@ Names and terms they use, as they spell them:
 ${vocabulary(220).join(', ')}
 
 ${soundsText()}` : ''}
-The thought${clean ? ' (a spoken memo: give clean_text)' : ' (typed: give fixed_text as clean_text)'}: "${text}"`;
+The thought${clean ? ' (a spoken memo: give clean_text)' : ' (typed: give fixed_text as clean_text)'}: "${text}"${files.length ? `\nAttached to it, not shown to you: ${files.join(', ')}` : ''}`;
 }
 
 /** Keep the router honest: a project or task it names must exist, and a project it would create must not. */
@@ -242,6 +243,7 @@ export async function route(id: string) {
     update(id, { chat_id: say(null, item.text, null, null).chat.id });
     item = get(id)!;
   }
+  const attached = splitFiles(item.text);   // its words are sorted and corrected; its files stay as they are
   const run = Symbol(); sorting.set(id, run);
   const stop = new AbortController(), late = setTimeout(() => stop.abort(), ROUTE_MS);   // no answer at all: say so, don't spin
   update(id, { status: 'routing', error: null });
@@ -249,14 +251,14 @@ export async function route(id: string) {
   const typed = item.source === 'typed' && !item.transcript;   // typed and not yet fixed: fix the typos, keep the original
   try {
     let res: any = null;
-    for await (const m of query({ prompt: context(item.text, clean), options: { cwd: PROJECTS_DIR, pathToClaudeCodeExecutable: CLAUDE_BIN, model: 'haiku',
+    for await (const m of query({ prompt: context(attached.words, clean, attached.names), options: { cwd: PROJECTS_DIR, pathToClaudeCodeExecutable: CLAUDE_BIN, model: 'haiku',
       abortController: stop, systemPrompt: SYSTEM, tools: [], settingSources: [], persistSession: false, maxTurns: 2, env: agentEnv(),
       outputFormat: { type: 'json_schema', schema } } as any })) if (m.type === 'result') res = m;
     const out = res?.structured_output as Suggestion | undefined;
     if (!out) throw new Error(res?.is_error ? String(res.result ?? 'router error').slice(0, 200) : 'the router gave no answer');
     const { clean_text, ...suggestion } = out as Suggestion & { clean_text?: string };
-    const fixed = typed && clean_text?.trim() && clean_text.trim() !== item.text.trim() && clean_text.trim().length < item.text.length * 1.3 + 20
-      ? clean_text.trim() : null;   // a fix, not a rewrite: anything much longer is ignored
+    const fixed = typed && attached.words && clean_text?.trim() && clean_text.trim() !== attached.words.trim() && clean_text.trim().length < attached.words.length * 1.3 + 20
+      ? joinFiles(clean_text.trim(), attached.files) : null;   // a fix, not a rewrite: anything much longer is ignored
     // As it is now: while this was being sorted its words may have been corrected, or the box it came from closed (2026-12-29).
     if (sorting.get(id) !== run) return;   // corrected and being sorted again: that one counts
     const cur = get(id)!;
@@ -266,7 +268,7 @@ export async function route(id: string) {
     let s = check(suggestion as Suggestion);
     if (item.ask && s.decision !== 'idea') s = check({ ...s, decision: 'idea' });   // they asked to talk it through: keep it as a note
     const answerNow = !!(out as any).answer_now;
-    update(id, { status: 'new', text, ...(!corrected && clean && clean_text?.trim() ? { clean: text } : {}), ...(!corrected && fixed ? { transcript: item.text } : {}), suggestion: JSON.stringify(s), cost_usd: (item.cost_usd ?? 0) + (res.total_cost_usd ?? 0) });   // adds to transcription
+    update(id, { status: 'new', text, ...(!corrected && clean && clean_text?.trim() ? { clean: text } : {}), ...(!corrected && fixed ? { transcript: attached.words } : {}), suggestion: JSON.stringify(s), cost_usd: (item.cost_usd ?? 0) + (res.total_cost_usd ?? 0) });   // adds to transcription
     // A note is filed straight away, with DevOS's guess of project and urgency (marked as guessed; the developer can change
     // both later). A repeat of an open note is filed on its own and linked, so the developer can merge it or keep both.
     if (s.decision === 'idea' && !cur.hold) await fileNote(id);   // held (the + sheet, the Mac's note box): the developer picks from the buttons instead
@@ -438,7 +440,7 @@ export function editThought(id: string, text: string, reroute = true): InboxItem
   const idea = item.status === 'filed' && item.idea_id ? getIdea(item.idea_id) : null;
   if (idea) { if (idea.text === item.text) updateIdea(idea.id, { text: t }); else addToIdea(idea.id, t); return update(id, { text: t }); }
   if (!['new', 'note', 'routing'].includes(item.status)) throw new Error(`this thought is already ${item.status}`);
-  if (item.source === 'voice') learnFromEdit(item.text, t);   // the same words are heard right next time
+  if (item.source === 'voice') learnFromEdit(item.text, splitFiles(t).words);   // the same words are heard right next time
   const updated = update(id, { text: t, error: null });
   if (reroute) void route(id);
   return updated;

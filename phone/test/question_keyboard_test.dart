@@ -1,6 +1,7 @@
 // A build's question while you type your own answer (2026-12-23: "the one writing is being cut off"): on a phone-sized
 // screen with the keyboard open, nothing overflows and the field you type in is wholly on screen, above the keyboard.
 import 'package:devos_phone/activities_screen.dart';
+import 'package:devos_phone/build_page.dart';
 import 'package:devos_phone/busy.dart';
 import 'package:devos_phone/notices.dart';
 import 'package:devos_phone/screens.dart';
@@ -76,6 +77,12 @@ Future<void> _settle(WidgetTester tester) async {
   }
 }
 
+/// The answers are folded into a slim bar on the build's own page: open it.
+Future<void> _unfold(WidgetTester tester) async {
+  await tester.tap(find.byType(AsksBar));
+  await _settle(tester);
+}
+
 void _whollyVisible(WidgetTester tester, Finder field) {
   final r = tester.getRect(field);
   expect(r.top, greaterThanOrEqualTo(kToolbarHeight), reason: 'the field is under the title bar: $r');
@@ -92,6 +99,7 @@ void main() {
   ]) {
     testWidgets("the build's page, $name: each answer can be typed and read", (tester) async {
       await _open(tester, TaskScreen(store: _asking(qs), taskId: 't1'));
+      await _unfold(tester);
       expect(tester.takeException(), isNull, reason: 'before the keyboard');
       for (var i = 0; i < qs.length; i++) {
         final field = find.byType(TextField).at(i);
@@ -110,6 +118,7 @@ void main() {
 
   testWidgets("the build's page: a question and requests together, and a request's note", (tester) async {
     await _open(tester, TaskScreen(store: _asking([_q('Theme', 'Where should the switch live?')], needs: [_need('n0', status: 'done'), _need('n1'), _need('n2')]), taskId: 't1'));
+    await _unfold(tester);
     expect(tester.takeException(), isNull);
     expect(find.text('Where should the switch live?').hitTestable(), findsOneWidget, reason: 'the question comes first');
     final field = find.descendant(of: find.byKey(const ValueKey('need-n1')), matching: find.byType(TextField));

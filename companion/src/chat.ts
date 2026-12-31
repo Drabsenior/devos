@@ -16,6 +16,7 @@ import { CLAUDE_BIN, DATA, PROJECTS_DIR, agentEnv } from './config.ts';
 import { claudeChoice, learnModel, modelLabel, movePick, ownPick, setOwnPick, checkPick, AUTO } from './claude.ts';
 import { chatPick, deployPick } from './auto.ts';
 import { replyRule, readStyle, STYLES } from './reply.ts';
+import { FILES_DIR, hasFiles, splitFiles } from './files.ts';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, resolve, relative } from 'node:path';
@@ -305,6 +306,9 @@ function update(mid: string, f: Partial<Msg>) {
   db.prepare(`update chat_messages set ${keys.map(k => `${k} = ?`).join(', ')} where id = ?`).run(...keys.map(k => (f as any)[k]), mid);
 }
 
+/** A conversation's name: its first words, or the names of the files it began with. */
+const titled = (text: string) => { const f = splitFiles(text); return (f.words || f.names.join(', ')).slice(0, 80); };
+
 /** Add your message, then stream Claude's answer to the phone ('chat' events). Returns at once with both messages. */
 export function say(cid: string | null, text: string, project: string | null = null, ideaId: string | null = null, code = false, activityId: string | null = null, how: { investigate?: boolean; late?: boolean; of?: string; pick?: { model?: unknown; effort?: unknown } } = {}) {
   text = text.trim(); if (!text) throw new Error('say something first');
@@ -312,7 +316,7 @@ export function say(cid: string | null, text: string, project: string | null = n
   const t = now();
   if (!cid) {
     cid = id();
-    db.prepare('insert into chats (id, project, title, created_at, updated_at, idea_id, activity_id) values (?, ?, ?, ?, ?, ?, ?)').run(cid, project || null, text.slice(0, 80), t, t, ideaId, activityId);
+    db.prepare('insert into chats (id, project, title, created_at, updated_at, idea_id, activity_id) values (?, ?, ?, ?, ?, ?, ?)').run(cid, project || null, titled(text), t, t, ideaId, activityId);
     if (ideaId) linkChat(ideaId, cid);
   }
   const c = getChat(cid); if (!c) throw new Error('no such chat');
@@ -496,7 +500,7 @@ async function answer(c: Chat, reply: Msg, code = false, investigate = false, to
   const root = code || (mgr && managerReads(mgr)) ? folder ?? PROJECTS_DIR : null;   // set: full access
   const looked = new Set<string>(); let doing = '';   // what it read, searched and checked, for the phone
   // "src/a.ts" in this project, "~/shop-api/src/b.ts" in another; "git log" in this one, "git -C ~/shop-api log" in another
-  const shown = (w: string) => w.split(`git -C ${root} `).join('git ').split(' ')
+  const shown = (w: string) => w.replaceAll(new RegExp(`${FILES_DIR}[0-9a-f]{16}/`, 'g'), '').split(`git -C ${root} `).join('git ').split(' ')
     .map(t => t.startsWith(`${root}/`) ? t.slice(root!.length + 1) : t.startsWith(`${homedir()}/`) ? `~${t.slice(homedir().length)}` : t).join(' ');
   // What came before this reply. A manager's own "it's built" can land while the reply is starting (2026-12-29: it then
   // answered that instead of the developer), so what it answers is their latest message, not just the latest one.
@@ -546,6 +550,9 @@ async function answer(c: Chat, reply: Msg, code = false, investigate = false, to
     const memDir = isBriefChat(c.id) || isDayChat(c.id) ? null : projectKnowledge(c.project).memoryDir;
     const inMem = (tool: string, i: Record<string, any>) => !!memDir && tool === 'Read' && typeof i.file_path === 'string'
       && !relative(memDir, resolve(memDir, i.file_path)).startsWith('..') && !isAbsolute(relative(memDir, resolve(memDir, i.file_path)));
+    // What the developer attached (files.ts) can be opened in every chat.
+    const inFiles = (tool: string, i: Record<string, any>) => tool === 'Read' && typeof i.file_path === 'string' && resolve(i.file_path).startsWith(resolve(FILES_DIR) + '/');
+    const attached = [...past, last].some(m => hasFiles(m.text));
     // Full access: as at the Mac, except that a push, deploy or publish waits for a tap on its card, as in builds, and so
     // does anything Claude Code itself would stop to ask about. The answer goes on from there, in the same session.
     const pushHook = async (input: any) => OUTWARD.has(danger(String(input.tool_input?.command ?? '')) ?? '') ? guardFor(false)(input) : {};
@@ -605,7 +612,7 @@ async function answer(c: Chat, reply: Msg, code = false, investigate = false, to
     const mcpServers = { devos: mgr ? createSdkMcpServer({ name: 'devos', version: '1.0.0', tools: [optionsTool(o => { options = JSON.stringify(o); }), ...recordTools(),
       ...managerTools({ project: mgr, chatId: c.id, taps: given, stopped: () => over, built })] }) : chatTools(brief ? null : owner, o => { options = JSON.stringify(o); }, words.askedWhileBuilding, () => over, built, true,
       root && !investigate ? tuneTool({ chat_id: c.id }, () => c.project && c.project !== GENERAL ? c.project : null, () => tuneFolder(c.id, c.project)) : null) };
-    if (!root && !brief && !owner && !mgr && engine() === 'gemini' && !ownPick(pickScope(c))) {
+    if (!root && !brief && !owner && !mgr && !attached && engine() === 'gemini' && !ownPick(pickScope(c))) {
       try {
         const g = await geminiAnswer(system(c.project, c.idea_id, null, true, null, last.text), past, last,
           t => { if (!over) text = t; push(); }, d => { doing = d; push(true); }, cut.signal);
@@ -621,12 +628,12 @@ async function answer(c: Chat, reply: Msg, code = false, investigate = false, to
       }
     }
     // Without the code: Claude may search the web and read a page, nothing else (no files, no commands).
-    const webOnly = async (tool: string, input: any) => ['WebSearch', 'WebFetch', BUILD_TOOL, MOVE_TOOL, OPTIONS_TOOL, ...RECORD_TOOLS, ...(mgr ? [...MANAGER_TOOLS, ...TAP_TOOLS] : [])].includes(tool) || inMem(tool, input)
+    const webOnly = async (tool: string, input: any) => ['WebSearch', 'WebFetch', BUILD_TOOL, MOVE_TOOL, OPTIONS_TOOL, ...RECORD_TOOLS, ...(mgr ? [...MANAGER_TOOLS, ...TAP_TOOLS] : [])].includes(tool) || inMem(tool, input) || inFiles(tool, input)
       ? { behavior: 'allow' as const, updatedInput: input } : { behavior: 'deny' as const, message: "Only web search (and the project's memory notes) are available in this chat." };
     // Reads in the working folder (the companion's data) would pass unasked: the same fence runs as a hook first.
     const webHook = async (input: any) => {
       const r = await webOnly(String(input.tool_name), input.tool_input ?? {});
-      if (r.behavior === 'allow' && input.tool_name === 'Read') looked.add(`memory: ${String(input.tool_input?.file_path ?? '').split('/').pop()}`);
+      if (r.behavior === 'allow' && input.tool_name === 'Read' && !inFiles('Read', input.tool_input ?? {})) looked.add(`memory: ${String(input.tool_input?.file_path ?? '').split('/').pop()}`);
       return r.behavior === 'allow' ? {} : { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const, permissionDecisionReason: r.message } };
     };
     const BRIEF_TOOLS = ['mcp__threads__update_thread', 'mcp__threads__add_thread', 'mcp__threads__start_build', ...(day ? DAY_TOOLS : []), OPTIONS_TOOL, ...RECORD_TOOLS];
@@ -653,8 +660,8 @@ async function answer(c: Chat, reply: Msg, code = false, investigate = false, to
               ? { behavior: 'allow' as const, updatedInput: input } : hold(tool, input, o) }
       : brief
         // No built-in tools at all: only its own, allowed by name (nothing else exists to ask about).
-        ? { tools: [], mcpServers: { ...mcpServers, threads: briefTools(id => built({ how: 'started', task_id: id })), ...(day ? { day: dayTools(c.id, () => over) } : {}) }, allowedTools: BRIEF_TOOLS, permissionMode: 'dontAsk', maxTurns: 12, cwd: DATA }
-        : { tools: ['WebSearch', 'WebFetch', ...(memDir ? ['Read'] : [])], mcpServers,
+        ? { tools: attached ? ['Read'] : [], mcpServers: { ...mcpServers, threads: briefTools(id => built({ how: 'started', task_id: id })), ...(day ? { day: dayTools(c.id, () => over) } : {}) }, allowedTools: [...BRIEF_TOOLS, ...(attached ? [`Read(/${FILES_DIR}**)`] : [])], permissionMode: 'dontAsk', maxTurns: 12, cwd: DATA }
+        : { tools: ['WebSearch', 'WebFetch', 'Read'], mcpServers,
           canUseTool: async (tool: string, input: Record<string, unknown>, o: any) => mgr && TAP_TOOLS.includes(tool) ? tap(tool, input, o) : webOnly(tool, input),
           hooks: { PreToolUse: [{ hooks: [webHook] }, ...(mgr ? [{ hooks: [tapHook] }] : [])] }, permissionMode: 'default', maxTurns: mgr ? 20 : 10, cwd: DATA };
     const instructions = system(c.project, c.idea_id, root ? { folder, started: past.length > 0, ...(investigate ? {} : { tuneFrom: tuneFolder(c.id, c.project === GENERAL ? null : c.project) }) } : null, !root, c.activity_id ?? null, last.text, mgr && sheet(mgr, c.id));

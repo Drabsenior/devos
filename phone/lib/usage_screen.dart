@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'accounts_card.dart';
 import 'clock.dart';
+import 'files.dart' show plainFiles;
 import 'sessions.dart' show tokenLabel, usedLabel;
 import 'store.dart';
 
@@ -153,7 +154,7 @@ class _UsageScreenState extends State<UsageScreen> {
                       ListTile(
                         dense: true,
                         contentPadding: EdgeInsets.zero,
-                        title: Text(t['prompt'] as String, maxLines: 1, overflow: TextOverflow.ellipsis),
+                        title: Text(plainFiles(t['prompt'] as String), maxLines: 1, overflow: TextOverflow.ellipsis),
                         subtitle: Text(t['project'] as String? ?? ''),
                         trailing: Text(usedLabel(t)),
                       ),

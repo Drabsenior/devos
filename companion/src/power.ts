@@ -77,7 +77,9 @@ export type MacStatus = { power: string; battery: number | null; keeping_awake: 
   online: boolean | null; last_sleep: { from: string; to: string } | null; missing_tools: string[];
   tailnet: { state: string; host: string | null; dns: string | null } | null; capacity: ReturnType<typeof capacityBrief>;
   /** It answers "received" for what the phone keeps until then (receipts.ts): the phone sends nothing typed without it. */
-  receipts: true };
+  receipts: true;
+  /** It takes files attached to a message (files.ts). */
+  files: true };
 let online: boolean | null = null;
 /** null: not checked yet. */
 export const isOnline = () => online;
@@ -87,7 +89,7 @@ export function status(): MacStatus {
   const s = sleeps[sleeps.length - 1];
   return { power: powerSource(), battery: batteryPercent(), keeping_awake: !!child, away: !!away, away_since: away?.since ?? null, away_stop_at: STOP_AT,
     online, last_sleep: s ? { from: new Date(s.from).toISOString(), to: new Date(s.to).toISOString() } : null, missing_tools: missing,
-    tailnet: embeddedTailnet() ? tailnetBrief() : null, capacity: capacityBrief(), receipts: true };
+    tailnet: embeddedTailnet() ? tailnetBrief() : null, capacity: capacityBrief(), receipts: true, files: true };
 }
 
 let lastPublished = '';

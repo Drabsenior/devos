@@ -19,6 +19,7 @@ import 'needs_card.dart';
 import 'next_step.dart' show nextStepLine, nextStepOf;
 import 'choices.dart' show askerTitle;
 import 'diff_comments.dart';
+import 'files.dart';
 import 'folded.dart';
 import 'look.dart';
 import 'note_screen.dart' show NoteScreen;
@@ -227,7 +228,7 @@ class WorkspaceState extends State<Workspace> {
   List<_Chat> _chats(String p) {
     final rows = <_Chat>[
       for (final t in store.tasks.values.where((t) => t['project'] == p && (t['done_at'] == null || _open == 'task:${t['id']}')))
-        _Chat('task:${t['id']}', t['prompt'] as String? ?? 'Task', (t['updated_at'] ?? t['created_at']) as String?,
+        _Chat('task:${t['id']}', plainFiles(t['prompt'] as String? ?? 'Task'), (t['updated_at'] ?? t['created_at']) as String?,
             taskStatusIcon(t['status'] as String), 'Agent · ${screens.statusLabel(t)}'),
       for (final i in store.ideas.values.where((i) => i['project'] == p && i['chat_id'] != null && (i['status'] != 'done' || _open == 'note:${i['id']}')))
         _Chat('note:${i['id']}', i['title'] as String? ?? 'Conversation', i['touched_at'] as String?, const Icon(Icons.forum_outlined, size: 18), 'Ask'),
@@ -484,7 +485,7 @@ class WorkspaceState extends State<Workspace> {
                           : _select('task:${a['task_id']}', project: (a['project'] ?? store.tasks[a['task_id']]?['project']) as String?)),
             ),
           for (final t in stuck)
-            _Line(Icons.report, t['prompt'] as String, '${t['project']} · ${screens.statusLabel(t)}', () => _select('task:${t['id']}', project: t['project'] as String?)),
+            _Line(Icons.report, plainFiles(t['prompt'] as String), '${t['project']} · ${screens.statusLabel(t)}', () => _select('task:${t['id']}', project: t['project'] as String?)),
         ],
       ),
       _Fold(
@@ -564,7 +565,7 @@ class WorkspaceState extends State<Workspace> {
             _Line(Icons.hourglass_top, '${inLine.length} investigation${inLine.length == 1 ? '' : 's'} in line', 'next: ${inLine.first['title']}',
                 () => _push(ActivitiesScreen(store: store))),
           for (final t in running)
-            _Line(Icons.play_circle_outline, t['prompt'] as String, '${t['project']} · ${screens.statusLabel(t)}', () => _select('task:${t['id']}', project: t['project'] as String?),
+            _Line(Icons.play_circle_outline, plainFiles(t['prompt'] as String), '${t['project']} · ${screens.statusLabel(t)}', () => _select('task:${t['id']}', project: t['project'] as String?),
                 window: 'task:${t['id']}'),
           for (final l in store.liveSessions.where(liveActive))
             _Line(Icons.terminal, (l['title'] ?? l['last'] ?? 'Session') as String, '${l['project'] ?? ''} · ${liveStatus(l['status'])}',
@@ -663,7 +664,7 @@ class _NewChatState extends State<_NewChat> {
   }
 
   Future<void> _send() async {
-    final words = _text.text.trim(), p = widget.project;
+    final words = _text.all.trim(), p = widget.project;
     if (words.isEmpty || _busy) return;
     final m = ScaffoldMessenger.of(context);
     try {
@@ -705,7 +706,7 @@ class _NewChatState extends State<_NewChat> {
               bindings: {
                 const SingleActivator(LogicalKeyboardKey.keyD, meta: true, shift: true): _mic,
               },
-              child: TextField(
+              child: WithFiles(store: widget.store, box: _text, child: TextField(
                 controller: _text,
                 autofocus: true,
                 enabled: !_busy,
@@ -719,8 +720,9 @@ class _NewChatState extends State<_NewChat> {
                           : 'Ask, or say what to build…',
                   border: OutlineInputBorder(borderRadius: rounded(context, 14)),
                   contentPadding: const EdgeInsets.all(16),
+                  suffixIcon: AttachButton(store: widget.store, box: _text, enabled: !_busy),
                 ),
-              ),
+              )),
             )),
             WaitingLines(store: widget.store, to: 'new-chat'),
             const SizedBox(height: 10),

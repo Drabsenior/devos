@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'busy.dart';
+import 'files.dart';
 import 'memo.dart';
 import 'phone_notes.dart' show tellSent;
 import 'send_key.dart';
@@ -217,7 +218,7 @@ class CommentBubble extends StatelessWidget {
                     Text('${comment.line == null ? 'On' : 'Line ${comment.line}:'} ${comment.code.trim()}',
                         maxLines: 1, overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace', color: theme.colorScheme.onTertiaryContainer)),
-                  Text(comment.text, style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onTertiaryContainer)),
+                  Text(plainFiles(comment.text), style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onTertiaryContainer)),
                 ]),
               ),
             ]),
@@ -255,7 +256,7 @@ class CommentBox extends StatefulWidget {
 }
 
 class _CommentBoxState extends State<CommentBox> {
-  late final _text = TextEditingController(text: widget.comment.text);
+  late final _text = FileText(all: widget.comment.text);
   // The DevOS mic, as for a follow-up: the words land in the box to check.
   MemoRecorder? _rec;   // made at the first tap of the mic
   bool _recording = false, _hearing = false;
@@ -263,9 +264,17 @@ class _CommentBoxState extends State<CommentBox> {
   late String _last = widget.comment.text;   // what's in the box, also once it's closed
   String? _error;
 
+  @override
+  void initState() {
+    super.initState();
+    // Every change, a file you attached included, is kept.
+    _text.addListener(() => _keep(_text.all));
+  }
+
   bool get _had => widget.comment.text.isNotEmpty;
 
   void _keep(String text) {
+    if (text == _last) return;
     _last = text;
     final c = widget.comment;
     widget.store.diffComments
@@ -290,8 +299,9 @@ class _CommentBoxState extends State<CommentBox> {
 
   void _add(String words) {
     if (_cancelled) return;
-    final all = [_last.trim(), words.trim()].where((x) => x.isNotEmpty).join(' ');
-    _keep(all);
+    final had = splitFiles(_last);
+    final all = [had.words.trim(), words.trim()].where((x) => x.isNotEmpty).join(' ');
+    _keep(joinFiles(all, had.files));
     if (mounted) {
       _text.text = all;
     } else {
@@ -351,18 +361,18 @@ class _CommentBoxState extends State<CommentBox> {
             const SizedBox(height: 12),
             Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
               Expanded(
-                child: SendKey(onSend: busy ? null : () => _close(_text.text), child: TextField(
+                child: SendKey(onSend: busy ? null : () => _close(_text.all), child: WithFiles(store: widget.store, box: _text, child: TextField(
                   controller: _text,
                   autofocus: !_had,
                   minLines: 1,
                   maxLines: 6,
                   textCapitalization: TextCapitalization.sentences,
-                  onChanged: _keep,
                   decoration: InputDecoration(
                     border: const OutlineInputBorder(),
                     hintText: _recording ? 'Listening… tap stop when done' : _hearing ? 'Turning it into text…' : "What's wrong here?",
+                    suffixIcon: AttachButton(store: widget.store, box: _text),
                   ),
-                )),
+                ))),
               ),
               const SizedBox(width: 4),
               IconButton(
@@ -388,7 +398,7 @@ class _CommentBoxState extends State<CommentBox> {
                 child: const Text('Cancel'),
               ),
               const SizedBox(width: 8),
-              FilledButton(onPressed: busy ? null : () => _close(_text.text), child: const Text('Save')),
+              FilledButton(onPressed: busy ? null : () => _close(_text.all), child: const Text('Save')),
             ]),
           ]),
         ),

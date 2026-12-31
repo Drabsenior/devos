@@ -5,6 +5,7 @@
 import 'package:flutter/material.dart';
 
 import 'choices.dart';
+import 'files.dart' show plainFiles;
 import 'inbox_screen.dart' show CaptureBar;
 import 'kept.dart' show Sent;
 import 'needs_card.dart';
@@ -74,7 +75,7 @@ List<Widget> sessionTimeline(BuildContext context, Store store,
     } else if (x['kind'] == 'resumed') {
       flush();
       final d = x['data'] as Json;
-      out.add(_YouToBuild(text: d['auto'] == true ? 'Resumed automatically' : yourWords('${d['message']}')));
+      out.add(_YouToBuild(text: d['auto'] == true ? 'Resumed automatically' : plainFiles(yourWords('${d['message']}'))));
     } else {
       block.add(x);
     }
@@ -83,7 +84,7 @@ List<Widget> sessionTimeline(BuildContext context, Store store,
   flush(last: true);
 
   // Waiting to be sent when the build finishes; and its questions, at the end where you're looking.
-  if (t?['next_message'] != null) out.add(_YouToBuild(text: yourWords('${t!['next_message']}'), waiting: true));
+  if (t?['next_message'] != null) out.add(_YouToBuild(text: plainFiles(yourWords('${t!['next_message']}')), waiting: true));
   if (t != null) out.add(UpNext(store: store, task: t));
   if (taskId != null) {
     for (final ap in store.pending(taskId)) {

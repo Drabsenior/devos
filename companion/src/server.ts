@@ -37,6 +37,7 @@ import { listNeeds, answerNeed } from './needs.ts';
 import { moveTask } from './movetask.ts';
 import { addThought, editThought, act, changeThought, route, listInbox, routerStats, projectsWithDescriptions, projectsToPick, setProjectDescription, releaseHeld } from './inbox.ts';
 import { clientId, once, receipt } from './receipts.ts';
+import { FILE_PATH, MAX_PIECE, storedFile, takePiece, withFiles } from './files.ts';
 import { eventsSince, lastEventId, subscribe, taskEvents, emit } from './events.ts';
 import { phoneModel } from './phonemodel.ts';
 import { devServers, startable, startDev, stopDev, devLog, openPreview, PREVIEW_PORTS } from './preview.ts';
@@ -382,12 +383,22 @@ export function makeServer(token: string) {
       }
       const tf = req.method === 'GET' ? TERM_FILES[url.pathname] : undefined;
       if (tf) { res.writeHead(200, { 'content-type': tf[1], 'cache-control': 'no-store' }).end(readFileSync(tf[0])); return; }
+      // A file attached to a message (files.ts): a piece of it (?at= of ?size= bytes), and the file, to show it on the phone.
+      if (url.pathname.startsWith('/api/files/')) {
+        let p = url.pathname; try { p = decodeURIComponent(p); } catch {}
+        const f = p.match(FILE_PATH);
+        if (f && req.method === 'POST') return send(res, 200, await takePiece(f[1], f[2], Number(url.searchParams.get('at') ?? NaN), Number(url.searchParams.get('size') ?? NaN), await raw(req, MAX_PIECE)));
+        const file = f && req.method === 'GET' ? storedFile(f[1], f[2]) : null;
+        if (!file) return send(res, 404, { error: 'no such file' });
+        res.writeHead(200, { 'content-type': file.type, 'content-length': String(file.size), 'cache-control': 'private, max-age=31536000' });
+        const s = createReadStream(file.path); s.on('error', () => res.destroy()); res.on('close', () => s.destroy()); s.pipe(res); return;
+      }
       if (req.method === 'GET' && url.pathname === '/api/inbox') return send(res, 200, { items: listInbox(), stats: routerStats() });
       if (req.method === 'POST' && url.pathname === '/api/inbox') { const b = await body(req); return send(res, 200, { item: addThought(String(b.text ?? ''), 'typed', b.ask === true, b.hold === true, clientId(req, url)) }); }
       if (req.method === 'POST' && url.pathname === '/api/inbox/voice') {
         const audio = await raw(req, MAX_AUDIO);
         // x-devos-text: the words the phone made of it offline (base64 of UTF-8); x-devos-text-edited: 1 when you corrected them there.
-        const pt = req.headers['x-devos-text']; const phoneText = typeof pt === 'string' && pt ? Buffer.from(pt, 'base64').toString('utf8') : null;
+        const pt = req.headers['x-devos-text']; const phoneText = typeof pt === 'string' && pt ? await withFiles(Buffer.from(pt, 'base64').toString('utf8')) : null;
         const edited = req.headers['x-devos-text-edited'] === '1';
         try { return send(res, 200, { item: addVoiceMemo(audio, String(url.searchParams.get('ext') ?? 'wav'), url.searchParams.get('ask') === '1', url.searchParams.get('cid'), url.searchParams.get('hold') === '1', phoneText, edited) }); }
         catch (e) { return send(res, 422, { error: (e as Error).message }); }   // empty, too long, wrong type: retrying won't help
@@ -496,7 +507,7 @@ export function makeServer(token: string) {
         if (nx[3]) return send(res, 200, { task: actOnNext(nx[1], nx[3], nx[4] as 'remove' | 'start') });
         if (!nx[2]) { const b = await body(req); learnFromMessage(String(b.text ?? '')); return send(res, 200, { task: addNext(nx[1], String(b.text ?? '')) }); }
         const audio = await raw(req, MAX_AUDIO), h = req.headers['x-devos-text'];
-        const phone = typeof h === 'string' ? Buffer.from(h, 'base64').toString('utf8').trim() : '';   // the phone's own words: used when you corrected them, or when the Mac can't make any
+        const phone = typeof h === 'string' ? (await withFiles(Buffer.from(h, 'base64').toString('utf8'))).trim() : '';   // the phone's own words: used when you corrected them, or when the Mac can't make any
         const r = phone && req.headers['x-devos-text-edited'] === '1' ? { text: phone } : await speechToText(audio, String(url.searchParams.get('ext') ?? 'wav')).catch(e => ({ error: (e as Error).message }));
         if ('error' in r && !phone) return send(res, 422, { error: r.error });
         return send(res, 200, { task: addNext(nx[1], 'error' in r ? phone : r.text, true) });
@@ -590,5 +601,5 @@ async function raw(req: IncomingMessage, max: number): Promise<Buffer> {
 
 async function body(req: IncomingMessage): Promise<any> {
   let s = ''; for await (const c of req) { s += c; if (s.length > 100_000) throw new Error('body too large'); }
-  return s ? JSON.parse(s) : {};
+  return s ? withFiles(JSON.parse(s)) : {};   // a file sent with it: its place on this Mac
 }

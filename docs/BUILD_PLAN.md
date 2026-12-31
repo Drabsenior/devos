@@ -520,3 +520,11 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   and of quiet ones after 3 days (the branch stays; the copy comes back on a follow-up). "Your Mac" shows what is
   left and why, with "Clean up now". A finished run now reads "Finished"; "Done" is your word.
   Tested: `cleanup-test.ts` 32/32; `phone/test/done_test.dart`. Not run on the real phone yet.
+- **Photos, videos and files in every message, and a build page made for reading** (asked 2026-12-30, ADR 0045, 0046). A
+  paperclip in every box where you write to Claude or write something down. Files go to the Mac first, in pieces, wait on
+  the phone when it's off, and Claude opens them from there; of a video it gets stills. On a build's page the log has the
+  room: one bar on top, questions folded into a slim bar, both bars away while you scroll up, and a full-screen button.
+  Tested: `files-test.ts`, also with `--claude` (a chat and a build read a picture); `phone/test/files_test.dart`,
+  `phone/test/build_page_test.dart`; on an Android 14 emulator (`files-phone-test.ts`) a photo and a PDF, picked in Android's own
+  pickers, arrived whole. Not run on the real phone yet, nor the Mac app's file picker, nor the updated steps in
+  `phone-test.ts` and `phone-parity-test.ts`.

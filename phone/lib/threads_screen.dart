@@ -16,6 +16,7 @@ import 'look.dart';
 import 'phone_notes.dart' show WaitingLines, closeSheet, tellSent;
 import 'project_picker.dart';
 import 'send_key.dart';
+import 'files.dart';
 import 'checked.dart' show CheckCard, CheckLine, StepCard, checkLine, checkOf;
 import 'store.dart';
 
@@ -166,7 +167,11 @@ class _ThreadSheetState extends State<_ThreadSheet> {
         content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text('A build starts in ${projectLabel(widget.thread['project'])}, told where this stands and what\'s left.'),
           const SizedBox(height: 12),
-          TextField(controller: words, minLines: 1, maxLines: 4, decoration: const InputDecoration(hintText: 'Anything to add (optional)')),
+          WithFiles(
+            store: widget.store,
+            box: words,
+            child: TextField(controller: words, minLines: 1, maxLines: 4, decoration: InputDecoration(hintText: 'Anything to add (optional)', suffixIcon: AttachButton(store: widget.store, box: words))),
+          ),
         ]),
         actions: [
           TextButton(onPressed: () => Navigator.pop(d, false), child: const Text('Cancel')),
@@ -177,7 +182,7 @@ class _ThreadSheetState extends State<_ThreadSheet> {
     if (go == false) words.done();   // Cancel; closed any other way, the words stay for next time
     if (go != true || !mounted || !widget.outer.mounted) return words.dispose();
     try {
-      final s = widget.store.buildThread(id, instructions: words.text);
+      final s = widget.store.buildThread(id, instructions: words.all);
       words.done();
       final reply = await tellSent(widget.outer, widget.store, s);
       if (mounted) closeSheet(context);
@@ -578,7 +583,7 @@ class _QuestionCardState extends State<QuestionCard> {
     final m = ScaffoldMessenger.of(context);
     setState(() => _busy = true);
     try {
-      final s = widget.store.answerThread(widget.thread['id'] as String, a, text: a == 'other' ? _words.text.trim() : '');
+      final s = widget.store.answerThread(widget.thread['id'] as String, a, text: a == 'other' ? _words.all.trim() : '');
       if (a == 'other') _words.done();
       if (mounted) setState(() => _other = false);
       if ((await s.went).reply != null) widget.onAnswered?.call();   // otherwise it says so under the question
@@ -631,15 +636,15 @@ class _QuestionCardState extends State<QuestionCard> {
           else if (_other)
             Row(children: [
               Expanded(
-                child: SendKey(onSend: () => _answer('other'), child: TextField(
+                child: SendKey(onSend: () => _answer('other'), child: WithFiles(store: widget.store, box: _words, child: TextField(
                   controller: _words,
                   autofocus: true,
                   minLines: 1,
                   maxLines: 4,
                   textCapitalization: TextCapitalization.sentences,
-                  decoration: const InputDecoration(hintText: 'Where does it stand?', isDense: true),
+                  decoration: InputDecoration(hintText: 'Where does it stand?', isDense: true, suffixIcon: AttachButton(store: widget.store, box: _words)),
                   onSubmitted: (_) => _answer('other'),
-                )),
+                ))),
               ),
               IconButton(icon: const Icon(Icons.send), tooltip: 'Send', onPressed: () => _answer('other')),
               // Changed your mind: back to Yes / Not yet.

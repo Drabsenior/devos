@@ -196,15 +196,17 @@ if (want('continue')) await step('continue a terminal session from the phone: it
 if (want('card')) await step('opening the Mac session again leads to the phone\'s copy (6.1)', async () => {
   await openSandboxSession(); await waitFor(/^You continued this from the phone/);
   shot('card');
-  await tap(/^You continued this from the phone/); await waitFor(/continued from the phone in/, 15_000);
+  await tap(/^You continued this from the phone/); await details();
 });
+
+/** The task's page with its details open (ADR 0046: a tap on the line under the project). */
+const details = async () => { await waitFor(/ANSWER\.txt/, 15_000); if (!texts().some(x => /continued from the phone in/.test(x))) await tap(/ · [\s\S]*ANSWER\.txt/); await waitFor(/continued from the phone in/, 15_000); };
 
 /** On the continued task's page: a follow-up that keeps the turn busy with `sleep <s>`. */
 const busyFollowUp = async (s: number) => {
   const t = await taskHere();
   if (!texts().some(x => /continued from the phone in/.test(x))) { await openSandboxSession(); await tap(/^You continued this from the phone/); }
-  await waitFor(/ANSWER\.txt/, 10_000);   // the sandbox task's page (its first message), never another
-  await waitFor(/continued from the phone in/, 15_000);
+  await details();   // the sandbox task's page (its first message), never another
   await box();
   for (let i = 0; i < 3; i++) adb('shell', 'input', 'keyevent', 'KEYCODE_MOVE_END', ...Array(60).fill('KEYCODE_DEL'));   // a draft left in the box from an earlier try
   typeText(`Run the shell command: sleep ${s} (in the foreground, not in the background). Then reply done.`); await sleep(400);

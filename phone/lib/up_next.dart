@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import 'busy.dart';
+import 'files.dart';
 import 'store.dart';
 
 class UpNext extends StatelessWidget {
@@ -20,7 +21,7 @@ class UpNext extends StatelessWidget {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Remove this?'),
-        content: SingleChildScrollView(child: Text('${n['text']}')),
+        content: SingleChildScrollView(child: Text(plainFiles('${n['text']}'))),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Keep')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Remove')),
@@ -34,7 +35,7 @@ class UpNext extends StatelessWidget {
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('Up next'),
-          content: SingleChildScrollView(child: SelectableText('${n['text']}')),
+          content: SingleChildScrollView(child: SelectableText(plainFiles('${n['text']}'))),
           actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
         ),
       );
@@ -77,7 +78,7 @@ class UpNext extends StatelessWidget {
                           onTap: () => _read(context, n),
                           child: Padding(
                             padding: const EdgeInsets.symmetric(vertical: 8),
-                            child: Text('${n['text']}', maxLines: 2, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodyMedium),
+                            child: Text(plainFiles('${n['text']}'), maxLines: 2, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodyMedium),
                           ),
                         ),
                       ),

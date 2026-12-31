@@ -10,6 +10,7 @@ import 'send_key.dart';
 import 'note_screen.dart' show showNote, NoteScreen;
 import 'busy.dart';
 import 'choices.dart' show confirmTakeBack;
+import 'files.dart';
 import 'kept.dart';
 import 'look.dart';
 import 'memo.dart' show kCutShort;
@@ -49,7 +50,7 @@ class _CaptureBarState extends State<CaptureBar> {
   DraftText _box() => widget.store.draftText(widget.to)..addListener(() => setState(() {}));
   /// Typing (the keyboard is up, or there are words): the mic slides away and Send takes its place.
   bool _typing(BuildContext context) =>
-      (_focus.hasFocus && MediaQuery.viewInsetsOf(context).bottom > 0) || _text.text.trim().isNotEmpty;
+      (_focus.hasFocus && MediaQuery.viewInsetsOf(context).bottom > 0) || _text.all.trim().isNotEmpty;
 
   @override
   void initState() {
@@ -68,6 +69,8 @@ class _CaptureBarState extends State<CaptureBar> {
 
   late final _talk = widget.talk ?? (keepsTalking ? widget.store.talk : Talking(widget.store));
   String get _key => 'capture:${widget.to}';
+  String get _sayKey => 'words:${widget.to}';
+  bool get _adding => _talk.recordingFor(_sayKey) || _talk.hearing(_sayKey);
 
   Future<void> _record() async {
     // Taken now: by the time it stops you may be on another page.
@@ -101,8 +104,8 @@ class _CaptureBarState extends State<CaptureBar> {
   }
 
   void _add() {
-    final t = _text.text.trim();
-    if (t.isEmpty) return;
+    final t = _text.all.trim();
+    if (t.isEmpty || _adding) return;
     _send(() {
       final s = (widget.onText ?? widget.store.addThought)(t);
       _text.done();   // only now that it's saved
@@ -151,7 +154,7 @@ class _CaptureBarState extends State<CaptureBar> {
             : Row(
                 children: [
                   Expanded(
-                    child: TextField(
+                    child: WithFiles(store: widget.store, box: _text, child: TextField(
                       controller: _text,
                       focusNode: _focus,
                       minLines: 1,
@@ -160,8 +163,8 @@ class _CaptureBarState extends State<CaptureBar> {
                       textInputAction: writingAction(TextInputAction.send),
                       onSubmitted: (_) => _add(),
                       textCapitalization: TextCapitalization.sentences,
-                      decoration: InputDecoration(hintText: widget.hint),
-                    ),
+                      decoration: InputDecoration(hintText: widget.hint, suffixIcon: AttachButton(store: widget.store, box: _text)),
+                    )),
                   ),
                   const SizedBox(width: 8),
                   // Mic when idle; Send while typing. The one leaving slides out sideways, the other slides in.
@@ -179,6 +182,18 @@ class _CaptureBarState extends State<CaptureBar> {
                   ),
                 ],
               ),
+          // With files attached, what you say goes into the box, to send with them.
+          if (_text.files.isNotEmpty && !_talk.recordingFor(_key))
+            ContinueByVoice(
+              talk: _talk,
+              owner: _sayKey,
+              label: 'Say it',
+              heard: sayInto(widget.store, _text.key, () {
+                final here = _text;
+                return () => mounted && identical(here, _text) ? here : _talk.boxFor(here.key);
+              }(), ScaffoldMessenger.maybeOf(context)),
+              onError: (e) => showError(context, e),
+            ),
         ]),
       ),
     );
@@ -236,7 +251,11 @@ class _ThoughtCardState extends State<ThoughtCard> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            TextField(controller: c, autofocus: true, minLines: 2, maxLines: 6, textCapitalization: TextCapitalization.sentences),
+            WithFiles(
+              store: widget.store,
+              box: c,
+              child: TextField(controller: c, autofocus: true, minLines: 2, maxLines: 6, textCapitalization: TextCapitalization.sentences, decoration: InputDecoration(suffixIcon: AttachButton(store: widget.store, box: c))),
+            ),
             if (heard != null && heard != widget.item['text']) ...[
               const SizedBox(height: 10),
               Text('Heard: "$heard"', style: Theme.of(ctx).textTheme.bodySmall),
@@ -249,7 +268,7 @@ class _ThoughtCardState extends State<ThoughtCard> {
         ],
       )),
     );
-    final text = c.text.trim(), changed = text.isNotEmpty && text != c.original.trim();
+    final text = c.all.trim(), changed = text.isNotEmpty && c.changed;
     if (ok == true && changed && mounted) {
       setState(() => _busy = true);
       try {
@@ -305,7 +324,7 @@ class _ThoughtCardState extends State<ThoughtCard> {
             if ((item['text'] as String).isNotEmpty)
               GestureDetector(   // long notes show 3 lines; tap to read all
                 onTap: () => setState(() => _full = !_full),
-                child: Text(item['text'] as String,
+                child: Text(plainFiles(item['text'] as String),
                     style: theme.textTheme.bodyLarge, maxLines: _full ? null : 3, overflow: _full ? null : TextOverflow.ellipsis),
               ),
             if ((item['text'] as String).isEmpty)

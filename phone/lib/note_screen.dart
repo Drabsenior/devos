@@ -24,6 +24,7 @@ import 'phone_notes.dart' show tellSent;
 import 'project_picker.dart';
 import 'scroll_down.dart';
 import 'send_key.dart';
+import 'files.dart';
 import 'start_where.dart' show askWhere;
 import 'checked.dart' show CheckCard;
 import 'run_status.dart' show ClaudeChips, StopControl;
@@ -144,7 +145,11 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             TextField(controller: title, decoration: const InputDecoration(labelText: 'Title')),
             const SizedBox(height: 8),
-            TextField(controller: text, minLines: 3, maxLines: 10, decoration: const InputDecoration(labelText: 'Note')),
+            WithFiles(
+              store: store,
+              box: text,
+              child: TextField(controller: text, minLines: 3, maxLines: 10, decoration: InputDecoration(labelText: 'Note', suffixIcon: AttachButton(store: store, box: text))),
+            ),
           ]),
         ),
         actions: [
@@ -155,7 +160,7 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
     );
     if (ok == true && mounted) {
       await _do(() async {
-        final s = store.editNote(idea, title: title.text, text: text.text);
+        final s = store.editNote(idea, title: title.text, text: text.all);
         title.done();
         text.done();
         await tellSent(context, store, s);
@@ -428,7 +433,7 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
       ? [ThoughtCard(store: store, item: item)]
       : [
     Text(
-      (item['text'] as String).isEmpty ? 'Turning speech into text…' : item['text'] as String,
+      (item['text'] as String).isEmpty ? 'Turning speech into text…' : plainFiles(item['text'] as String),
       style: theme.textTheme.bodyLarge,
     ),
     const SizedBox(height: 8),
@@ -489,7 +494,7 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
         DoneWhy(store: store, source: 'note', id: idea['id'] as String, why: idea['done_why'] as String),
       const SizedBox(height: 6),
       if (long && !_fullText) ...[
-        Text(text, maxLines: 5, overflow: TextOverflow.fade, style: theme.textTheme.bodyMedium),
+        Text(splitFiles(text).words, maxLines: 5, overflow: TextOverflow.fade, style: theme.textTheme.bodyMedium),
         Align(
           alignment: Alignment.centerLeft,
           child: TextButton(
@@ -499,7 +504,8 @@ class _NoteScreenState extends State<NoteScreen> with ShowsTask {
           ),
         ),
       ] else
-        SelectableText(text, style: theme.textTheme.bodyMedium),
+        SelectableText(splitFiles(text).words, style: theme.textTheme.bodyMedium),
+      FilesOf(store: store, text: text),
       if (idea['transcript'] != null)
         Theme(
           data: theme.copyWith(dividerColor: Colors.transparent),
@@ -835,7 +841,12 @@ class ChatBubble extends StatelessWidget {
           if (text.isEmpty && writing)
             const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
           else if (text.isNotEmpty && you)
-            SelectableText(text, style: theme.textTheme.bodyLarge)
+            store == null || !text.contains('📎 ')
+                ? SelectableText(plainFiles(text), style: theme.textTheme.bodyLarge)
+                : Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                    if (splitFiles(text).words.isNotEmpty) SelectableText(splitFiles(text).words, style: theme.textTheme.bodyLarge),
+                    FilesOf(store: store!, text: text),
+                  ])
           else if (text.isNotEmpty)
             // Replies are Markdown: the bold answer line, lists, steps, code, headings, in the app's colours.
             MarkdownBody(

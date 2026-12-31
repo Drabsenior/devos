@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'files.dart' show plainFiles;
 import 'clock.dart';
 import 'autorun_screen.dart';
 import 'batch_screen.dart' show BatchCard, BatchScreen, batchLine;
@@ -246,7 +247,7 @@ class HomeScreen extends StatelessWidget {
                 for (final t in stuck)
                   _DueCard(
                     icon: Icons.report,
-                    title: t['prompt'] as String,
+                    title: plainFiles(t['prompt'] as String),
                     sub: '${projectLabel(t['project'])} · ${statusLabel(t)} · open to answer',
                     onTap: () =>
                         go(TaskScreen(store: store, taskId: t['id'] as String)),

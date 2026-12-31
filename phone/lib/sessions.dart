@@ -6,6 +6,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
+import 'files.dart' show plainFiles;
 import 'activities_screen.dart';
 import 'batch_screen.dart' show inRunningBatch;
 import 'folded.dart';
@@ -115,7 +116,7 @@ class SessionsSection extends StatelessWidget {
       return SessionRow(
         key: ValueKey('session-${t['id']}'),
         leading: taskStatusIcon(t['status'] as String),
-        title: '${t['prompt']}',
+        title: plainFiles('${t['prompt']}'),
         word: word,
         color: color,
         about: [if (!going) ago((t['updated_at'] ?? t['created_at']) as String?), projectLabel(t['project']), usedLabel(t), if (t['status'] == 'interrupted') 'open to continue'],

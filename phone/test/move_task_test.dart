@@ -68,6 +68,8 @@ void main() {
   testWidgets('a stopped task: Change project, pick, Move and start, and its page opens', (tester) async {
     final s = await _open(tester, 'interrupted');
     lastInFolder = false;
+    await tester.tap(find.byTooltip('More for this build'));
+    await _settle(tester);
     await tester.tap(find.text('Change project'));
     await _settle(tester);
     expect(find.text('loose-ideas'), findsNothing);   // tasks can't work there
@@ -85,6 +87,8 @@ void main() {
   testWidgets('the other folder is busy: one tap starts it there in its own copy', (tester) async {
     final s = await _open(tester, 'interrupted')
       ..busy = true;
+    await tester.tap(find.byTooltip('More for this build'));
+    await _settle(tester);
     await tester.tap(find.text('Change project'));
     await _settle(tester);
     await tester.tap(find.text('devos-app').last);
@@ -111,7 +115,12 @@ void main() {
 
   testWidgets('a running task says to stop it first', (tester) async {
     await _open(tester, 'running');
+    await tester.tap(find.byTooltip('More for this build'));
+    await _settle(tester);
+    expect(find.text('Preview'), findsOneWidget);
     expect(find.text('Change project'), findsNothing);
+    await tester.tapAt(const Offset(10, 400));   // the menu closes
+    await _settle(tester);
     await tester.tap(find.byType(ProjectButton));
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.textContaining('Stop it first'), findsOneWidget);

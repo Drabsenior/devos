@@ -10,6 +10,7 @@ import 'ideas_screen.dart' show addedLabel, addedText, byRecent;
 import 'inbox_screen.dart' show showError;
 import 'phone_notes.dart' show WaitingLines, closeSheet, tellSent;
 import 'send_key.dart';
+import 'files.dart';
 import 'store.dart';
 
 /// How often one comes back, by the note's urgency (ideas.ts).
@@ -47,7 +48,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
   }
 
   Future<void> _add() async {
-    final text = _text.text.trim();
+    final text = _text.all.trim();
     if (text.isEmpty) return;
     await _try(() async {
       widget.store.addReminder(text, due: _due);   // saved on this phone; shown under the box until the Mac has it
@@ -135,7 +136,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
           return Scaffold(
             appBar: AppBar(title: const Text('Reminders')),
             body: ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 32), children: [
-              SendKey(onSend: _add, child: TextField(
+              SendKey(onSend: _add, child: WithFiles(store: store, box: _text, child: TextField(
                 controller: _text,
                 minLines: 1,
                 maxLines: 4,
@@ -144,9 +145,12 @@ class _RemindersScreenState extends State<RemindersScreen> {
                 decoration: InputDecoration(
                   labelText: 'Remind me to…',
                   border: const OutlineInputBorder(),
-                  suffixIcon: IconButton(tooltip: 'Add reminder', icon: const Icon(Icons.add), onPressed: _add),
+                  suffixIcon: Row(mainAxisSize: MainAxisSize.min, children: [
+                    AttachButton(store: store, box: _text),
+                    IconButton(tooltip: 'Add reminder', icon: const Icon(Icons.add), onPressed: _add),
+                  ]),
                 ),
-              )),
+              ))),
               WaitingLines(store: store, to: 'reminder'),
               Align(
                 alignment: Alignment.centerLeft,
@@ -225,9 +229,9 @@ class _ReminderSheetState extends State<_ReminderSheet> {
           }
 
           Future<void> save() async {
-            final t = _text.text.trim();
-            if (t.isNotEmpty && t != r['text']) {
-              final s = store.editNote(r, title: t.split('\n').first, text: t);
+            final t = _text.all.trim();
+            if (t.isNotEmpty && _text.changed) {
+              final s = store.editNote(r, title: plainFiles(t).split('\n').first, text: t);
               _text.done();
               await tellSent(context, store, s);
             }
@@ -237,7 +241,14 @@ class _ReminderSheetState extends State<_ReminderSheet> {
           return SingleChildScrollView(
             padding: EdgeInsets.fromLTRB(16, 0, 16, 16 + bottom),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              SendKey(onSend: save, child: TextField(controller: _text, minLines: 2, maxLines: 8, decoration: const InputDecoration(border: OutlineInputBorder()))),
+              SendKey(
+                onSend: save,
+                child: WithFiles(
+                  store: store,
+                  box: _text,
+                  child: TextField(controller: _text, minLines: 2, maxLines: 8, decoration: InputDecoration(border: const OutlineInputBorder(), suffixIcon: AttachButton(store: store, box: _text))),
+                ),
+              ),
               if (r['created_at'] != null)
                 Padding(
                   padding: const EdgeInsets.only(top: 6),

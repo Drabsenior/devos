@@ -21,6 +21,7 @@ import 'day_screen.dart';
 import 'threads_screen.dart';
 import 'due_screen.dart' show DueScreen;
 import 'look.dart';
+import 'phone_run_screen.dart' show RunOnPhoneScreen;
 import 'reminders_screen.dart';
 import 'waiting.dart' show WaitingScreen;
 import 'windows.dart';
@@ -40,6 +41,7 @@ void openNotice(NavigatorState nav, Store store, Json data) {
     'work' || 'threads' => ThreadsScreen(store: store),
     'due' => DueScreen(store: store),
     'waiting' => WaitingScreen(store: store),
+    'phone-run' => onMac ? null : RunOnPhoneScreen(store: store),
     'reminders' => RemindersScreen(store: store),
     'usage' => UsageScreen(store: store),
     'batch' => BatchScreen(store: store),

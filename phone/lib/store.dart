@@ -460,6 +460,7 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
       _reportBuild().then((_) => refreshWaits()),
     ].map((f) => f.catchError((_) {})));
     synced = true;
+    unawaited(_tellWhereSometimes().catchError((_) {}));
     _managerRead.clear();
     recordsChanged++;
     notifyListeners();
@@ -1006,6 +1007,9 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<Json> linkPhone(String host, int port) async => (await _postLong('/api/phone-run/link', {'host': host, 'port': port}, 60))['link'] as Json;
   Future<Json> startRun({String? project, String? taskId, String? folder}) async =>
       (await _postLong('/api/phone-run/start', {'project': ?project, 'task_id': ?taskId, 'folder': ?folder}, 90))['run'] as Json;
+  /// Build an app and put it on the phone, over the one that's there. `id`: only try again to put it there.
+  Future<Json> installApp({String? project, String? taskId, String? folder, String? id}) async =>
+      (await _postLong('/api/phone-run/install', {'project': ?project, 'task_id': ?taskId, 'folder': ?folder, 'id': ?id}, 30))['install'] as Json;
   Future<Json> reloadRun({bool full = false}) async => (await _postLong('/api/phone-run/reload', {'full': full}, 130))['result'] as Json;
   Future<void> stopRun() async => _postLong('/api/phone-run/stop', {}, 30);
   Future<void> runReloadOnSave(bool on) async => _post('/api/phone-run/settings', {'reload_on_save': on});
@@ -1576,6 +1580,32 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   void _setWaits(Json j) {
     waits = j;
     notifyListeners();
+    // A new app for this phone that the Mac couldn't put on it: is wireless debugging on, and where?
+    final phone = [for (final a in ((j['install'] as Json?)?['apps'] as List?) ?? const []) if ((a as Json)['app'] == 'phone' && a['state'] == 'ready') a].firstOrNull;
+    if (phone == null) {
+      _toldFor = null;
+    } else if ('${phone['size']} ${phone['put']}' != _toldFor) {
+      _toldFor = '${phone['size']} ${phone['put']}';
+      unawaited(tellWhere().catchError((_) {}));
+    }
+  }
+
+  String? _toldFor;
+  DateTime? _toldAt;
+
+  /// Tell the Mac where this phone's wireless debugging is, or that it's off: it installs new apps through it (ADR 0029).
+  Future<void> tellWhere() async {
+    if (onMac || pairing == null) return;
+    final ip = await tailnetIp();
+    if (ip == null) return;
+    final port = await adbPort();
+    _toldAt = DateTime.now();
+    await _post('/api/phone-run/here', {'host': ip, 'port': port});
+  }
+
+  /// After connecting: its port is another one each time it's turned on. Finding it takes 4 s, so not at every reconnect.
+  Future<void> _tellWhereSometimes() async {
+    if (kReleaseMode && (_toldAt == null || DateTime.now().difference(_toldAt!) > const Duration(minutes: 10))) await tellWhere();
   }
 
   Future<void> refreshWaits() async {
@@ -1587,7 +1617,18 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> keepBuild(String taskId) async => _setWaits(await _postLong('/api/waiting/task:$taskId/keep', {}, 60));
   /// Not now: back tomorrow morning. [key]: `install`, or `task:ID`.
   Future<void> waitLater(String key) async => _setWaits(await _post('/api/waiting/$key/later'));
+  /// The same for another Flutter app: merge it, build it and put it on the phone. Returns why it isn't installed, if so.
+  Future<String?> keepAndInstall(String taskId) async {
+    final j = await _postLong('/api/waiting/task:$taskId/keep', {'install': true}, 60);
+    _setWaits(j);
+    return j['not_installed'] as String?;
+  }
   Future<void> installApps() async => _setWaits(await _post('/api/apps/install'));
+  /// Have the Mac try once more to put the new app on the phone.
+  Future<void> putAgain() async {
+    await tellWhere().catchError((_) {});
+    _setWaits(await _post('/api/apps/put'));
+  }
   /// "It's up to date already", for an app built without its version.
   Future<void> haveApp(String app) async => _setWaits(await _post('/api/apps/have', {'app': app}));
   /// The Mac app quits, and the companion opens the new one once it has.
@@ -1598,19 +1639,25 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
 
   /// The new phone app on its way here: 0..1, null when nothing is being fetched.
   double? updateFetched;
-  Future<void> installUpdate() async {
-    if (updateFetched != null) return;
-    updateFetched = 0;
-    notifyListeners();
+  Future<void> installUpdate() => _getAndInstall('/api/apps/phone.apk', (p) => updateFetched = p);
+
+  /// Another Flutter app the Mac built (Run on phone), fetched the same way: which one, and how far.
+  ({String id, double done})? appFetched;
+  Future<void> fetchApp(String id) => _getAndInstall('/api/phone-run/app.apk?id=$id', (p) => appFetched = p == null ? null : (id: id, done: p));
+
+  Future<void> _getAndInstall(String path, void Function(double?) at) async {
+    if (updateFetched != null || appFetched != null) return;   // one at a time: they share a folder
+    void show(double? p) {
+      at(p);
+      notifyListeners();
+    }
+
+    show(0);
     try {
-      final f = await AppUpdate.fetch('${pairing!.base}/api/apps/phone.apk', {'authorization': 'Bearer ${pairing!.token}'}, (p) {
-        updateFetched = p;
-        notifyListeners();
-      });
+      final f = await AppUpdate.fetch('${pairing!.base}$path', {'authorization': 'Bearer ${pairing!.token}'}, show);
       await _runChannel.invokeMethod('install', {'path': f.path});
     } finally {
-      updateFetched = null;
-      notifyListeners();
+      show(null);
     }
   }
 

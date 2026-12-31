@@ -50,7 +50,8 @@ import { listPlans, scanPlans, mergePlan, mergeNotes, dismissPlan, unmergePlan }
 import { dueView, answerDue } from './due.ts';
 import { checkSoon, notDone } from './donecheck.ts';
 import { keep, putOff, waitingView, refresh as lookAgain } from './waiting.ts';
-import { apk, have, install, reopenMac, report } from './apps.ts';
+import { apk, have, install, phoneHere, putAgain, reopenMac, report } from './apps.ts';
+import { appFile, appInstalls, installApp, putAppAgain } from './phoneapps.ts';
 import { answerCheck, checksView } from './checker.ts';
 import { openTerminal, listTerminals, closeTerminal, screenText, attachViewer } from './terminal.ts';
 import { readFileSync, createReadStream } from 'node:fs';
@@ -90,12 +91,15 @@ export function makeServer(token: string) {
       if (url.pathname.startsWith('/api/phone-run')) {
         const r = url.pathname.slice('/api/phone-run'.length);
         try {
-          if (req.method === 'GET' && r === '') return send(res, 200, { link: phoneLink(), run: phoneRun(), projects: url.searchParams.get('projects') === '1' ? flutterProjects() : undefined });
+          if (req.method === 'GET' && r === '') return send(res, 200, { link: phoneLink(), run: phoneRun(), installs: appInstalls(), projects: url.searchParams.get('projects') === '1' ? flutterProjects() : undefined });
+          if (req.method === 'GET' && r === '/app.apk') return sendFile(req, res, appFile(String(url.searchParams.get('id') ?? '')));
           if (req.method === 'GET' && r === '/log') return send(res, 200, runLog(Number(url.searchParams.get('since') ?? 0)));
           if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
           const b = await body(req);
           if (r === '/link') return send(res, 200, { link: await linkPhone(b.host == null ? undefined : String(b.host), b.port == null ? undefined : Number(b.port)) });
-          if (r === '/start') ensureCopy(b.task_id);
+          if (r === '/here') { phoneHere(b.host, b.port); return send(res, 200, { ok: true }); }   // where its wireless debugging is; port null: off
+          if (r === '/start' || r === '/install') ensureCopy(b.task_id);
+          if (r === '/install') return send(res, 200, { install: b.id ? putAppAgain(String(b.id)) : installApp({ project: b.project ? String(b.project) : undefined, task_id: b.task_id ? String(b.task_id) : undefined, folder: b.folder ? String(b.folder) : undefined }) });
           if (r === '/start') return send(res, 200, { run: await startRun({ project: b.project ? String(b.project) : undefined, task_id: b.task_id ? String(b.task_id) : undefined, folder: b.folder ? String(b.folder) : undefined }) });
           if (r === '/reload') return send(res, 200, { result: await reload(b.full === true), run: phoneRun() });
           if (r === '/stop') { await stopRun(); return send(res, 200, { run: phoneRun() }); }
@@ -202,7 +206,7 @@ export function makeServer(token: string) {
       if (req.method === 'GET' && url.pathname === '/api/waiting') return send(res, 200, waitingView());
       const wt = url.pathname.match(/^\/api\/waiting\/(?:task:([0-9a-f]+)\/keep|(install|task:[0-9a-f]+)\/later)$/);
       if (wt && req.method === 'POST') {
-        try { return send(res, 200, wt[2] ? putOff(wt[2]) : await keep(wt[1], (await body(req)).install !== false)); }
+        try { return send(res, 200, wt[2] ? putOff(wt[2]) : await keep(wt[1], (await body(req)).install)); }
         catch (e) { return send(res, 422, { error: (e as Error).message }); }
       }
       if (url.pathname.startsWith('/api/apps')) {
@@ -213,6 +217,7 @@ export function makeServer(token: string) {
           const b = await body(req);
           if (what === '/report') { report(b.app, b.build, b.abi); return send(res, 200, { ok: true }); }
           if (what === '/install') { const apps = install(); void lookAgain(); return send(res, 200, { installing: apps, ...waitingView() }); }
+          if (what === '/put') { putAgain(); return send(res, 200, waitingView()); }
           if (what === '/have') { have(b.app); return send(res, 200, waitingView()); }
           if (what === '/reopen-mac') { reopenMac(b.pid); return send(res, 200, { ok: true }); }
           return send(res, 404, { error: 'not found' });

@@ -21,19 +21,50 @@ const short = (p: string) => p.replace(HOME, '~');
 
 const find = (name: string, dirs: string[]) => [...(process.env.PATH ?? '').split(':'), ...dirs].filter(Boolean).map(d => join(d, name)).find(p => existsSync(p)) ?? null;
 const SDK = [process.env.ANDROID_HOME, process.env.ANDROID_SDK_ROOT, `${HOME}/Library/Android/sdk`].find(d => d && existsSync(d)) ?? null;
-export const ADB = SDK && existsSync(`${SDK}/platform-tools/adb`) ? `${SDK}/platform-tools/adb` : find('adb', []) ?? 'adb';
+export const ADB = process.env.DEVOS_ADB ? process.env.DEVOS_ADB : SDK && existsSync(`${SDK}/platform-tools/adb`) ? `${SDK}/platform-tools/adb` : find('adb', []) ?? 'adb';
 // The companion's PATH (a LaunchAgent) has none of the shell's additions: look where Flutter is usually installed.
 export const FLUTTER = () => find('flutter', [`${HOME}/Development/flutter/bin`, `${HOME}/development/flutter/bin`, `${HOME}/flutter/bin`,
   `${HOME}/fvm/default/bin`, '/opt/homebrew/bin', '/usr/local/bin']);
 
 // ---- The link: the Mac's adb → the phone's wireless debugging, over the tailnet. ----
 const LINK_PORT = Number(process.env.DEVOS_ADB_LINK_PORT ?? 8796);
-export const SERIAL = `127.0.0.1:${LINK_PORT}`;   // stays the same across re-links: Flutter's device id too
+/** Tests: a device adb has already (an emulator), so there is nothing to link. */
+const DIRECT = process.env.DEVOS_ADB_SERIAL ?? null;
+export const SERIAL = DIRECT ?? `127.0.0.1:${LINK_PORT}`;   // stays the same across re-links: Flutter's device id too
 const LINK_FILE = `${DATA}phone-link.json`;
 type Link = { host: string | null; port: number | null; state: 'none' | 'linking' | 'linked' | 'down'; error: string | null; at: string | null };
 let link: Link = { host: null, port: null, state: 'none', error: null, at: null };
 try { const l = JSON.parse(readFileSync(LINK_FILE, 'utf8')); link = { ...link, host: l.host, port: l.port }; } catch {}
 export const phoneLink = () => link;
+
+/** Where the phone says it is, when it connects (its port is another one each time wireless debugging is turned on). Null:
+ *  it's off. Only remembered here: linking is for when there's something to do. Returns whether that is news. */
+export function phoneIsAt(host: unknown, port: unknown): boolean {
+  if (port == null) { off = true; return false; }
+  if (!goodAddress(host, port)) throw new Error(BAD_ADDRESS);
+  const news = off || link.host !== host || link.port !== port;
+  off = false;
+  if (link.host !== host || link.port !== port) keepAddress(host as string, port as number);
+  return news;
+}
+let off = false;
+export const debuggingOff = () => off;
+const BAD_ADDRESS = "bad address: the phone's Tailscale address (100.x.y.z) and its wireless-debugging port";
+const goodAddress = (host: unknown, port: unknown) => /^100\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(String(host)) && Number.isInteger(port) && Number(port) > 0 && Number(port) < 65536;
+function keepAddress(host: string, port: number) {
+  link.host = host; link.port = port;
+  writeFileSync(LINK_FILE, JSON.stringify({ host, port }) + '\n', { mode: 0o600 });
+}
+
+/** adb sees the phone, linked again first when it doesn't. Null, or why not. */
+export async function reachPhone(): Promise<string | null> {
+  await linking;
+  if (await adbState() === 'device') return null;
+  if (DIRECT) return `adb doesn't see ${DIRECT}`;
+  if (!link.host) return 'this Mac has never reached your phone over wireless debugging';
+  try { await linkPhone(); } catch (e) { return (e as Error).message; }
+  return link.state === 'linked' ? null : off ? 'it is off on your phone' : link.error ?? 'not linked';
+}
 
 async function adbState(): Promise<string> {
   try { return (await run(ADB, ['-s', SERIAL, 'get-state'], { timeout: 8000 })).stdout.trim(); } catch { return 'gone'; }
@@ -43,22 +74,30 @@ async function adbState(): Promise<string> {
  *  the phone; without them, the last ones it sent. */
 export async function linkPhone(host?: string, port?: number): Promise<Link> {
   if (host != null || port != null) {
-    if (!/^100\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(String(host)) || !(Number.isInteger(port) && port! > 0 && port! < 65536))
-      throw new Error("bad address: the phone's Tailscale address (100.x.y.z) and its wireless-debugging port");
-    link.host = host!; link.port = port!;
-    writeFileSync(LINK_FILE, JSON.stringify({ host, port }) + '\n', { mode: 0o600 });
+    if (!goodAddress(host, port)) throw new Error(BAD_ADDRESS);
+    keepAddress(host!, port!); off = false;
   }
+  // One at a time: Run on phone, a run that reconnects and an install may all ask, and each starts by disconnecting adb.
+  const p = linking.then(linkNow); linking = p.catch(() => {});
+  return p;
+}
+let linking: Promise<unknown> = Promise.resolve(), linkedTo = '';
+const answers = () => run(ADB, ['-s', SERIAL, 'shell', 'echo here'], { timeout: 5000 }).then(r => /here/.test(r.stdout), () => false);
+async function linkNow(): Promise<Link> {
   if (!link.host || !link.port) throw new Error('no phone to link to yet: open Run on phone on the phone');
+  const to = `${link.host}:${link.port}`;
+  // Linked there already, and it answers: linking again would cut off what is using it.
+  if (link.state === 'linked' && linkedTo === to && await answers()) return link;
   link.state = 'linking'; link.error = null;
   try {
-    await dialOut('adb', `${link.host}:${link.port}`, LINK_PORT);
+    await dialOut('adb', to, LINK_PORT);
     await run(ADB, ['disconnect', SERIAL]).catch(() => {});   // a stale transport from the last link
     const { stdout } = await run(ADB, ['connect', SERIAL], { timeout: 30_000 });
     if (!/connected to/.test(stdout)) throw new Error(stdout.trim() || 'adb did not connect');
     const st = await waitState(['device', 'unauthorized'], 10_000);
     if (st === 'unauthorized') throw new Error('the phone has not allowed this Mac: pair it once in Wireless debugging (adb pair)');
     if (st !== 'device') throw new Error(`adb sees the phone as ${st}: is Wireless debugging on, and its port ${link.port}?`);
-    link.state = 'linked'; link.at = new Date().toISOString();
+    link.state = 'linked'; link.at = new Date().toISOString(); linkedTo = to;
   } catch (e) {
     link.state = 'down';
     const m = (e as Error).message;
@@ -72,13 +111,13 @@ async function waitState(want: string[], ms: number) {
   while (Date.now() < end) { st = await adbState(); if (want.includes(st)) return st; await sleep(700); }
   return st;
 }
-const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+export const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 // ---- Flutter projects. ----
-function isFlutter(dir: string) {
+export function isFlutter(dir: string) {
   try { return /\n\s*flutter:\s*\n\s*sdk:\s*flutter/.test(readFileSync(join(dir, 'pubspec.yaml'), 'utf8')) && existsSync(join(dir, 'android')); } catch { return false; }
 }
-function packageOf(dir: string): string | null {
+export function packageOf(dir: string): string | null {
   for (const f of ['android/app/build.gradle.kts', 'android/app/build.gradle']) {
     try { const m = readFileSync(join(dir, f), 'utf8').match(/applicationId\s*=?\s*["']([\w.]+)["']/); if (m) return m[1]; } catch {}
   }
@@ -137,8 +176,9 @@ function set(state: State, message: string | null = null) {
   } catch {}
 }
 
-/** Start the app on the phone: a project's folder, or a task's copy of it (its change, before merging). */
-export async function startRun(o: { project?: string; task_id?: string; folder?: string }) {
+/** The folder a request from the phone means: a project's, a task's copy of it (its change, before merging), or an app no
+ *  project links. */
+export function flutterFolder(o: { project?: string; task_id?: string; folder?: string }): { folder: string; project: string | null; task_id: string | null } {
   let folder: string | null, project: string | null = o.project ?? null, task_id: string | null = null;
   if (o.folder) {   // an app no project links: only one Run on phone found itself (never any path the phone sends)
     const a = flutterProjects().find(x => !x.linked && x.path === o.folder);
@@ -153,6 +193,12 @@ export async function startRun(o: { project?: string; task_id?: string; folder?:
   if (!folder || !existsSync(folder)) throw new Error(o.task_id ? "the task's copy of the project is gone" : 'that project has no folder on the Mac');
   if (inProtected(folder)) throw new Error(`${short(folder)} is inside a folder macOS guards (Desktop, Documents, Downloads): DevOS stays out of it`);
   if (!isFlutter(folder)) throw new Error(`${short(folder)} isn't a Flutter app with an Android part`);
+  return { folder, project, task_id };
+}
+
+/** Start the app on the phone: a project's folder, or a task's copy of it. */
+export async function startRun(o: { project?: string; task_id?: string; folder?: string }) {
+  const { folder, project, task_id } = flutterFolder(o);
   const pkg = packageOf(folder);
   // flutter run replaces an app signed differently by uninstalling it: here, the DevOS app you're using.
   if (pkg === 'dev.devos.devos_phone') throw new Error("that's DevOS's own phone app: running it from DevOS would replace the app you're using");

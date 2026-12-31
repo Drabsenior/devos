@@ -39,6 +39,7 @@ The developer only needs this on Wi-Fi.
 - **Flutter web through Preview:** only for apps whose plugins support web.
 
 ## Consequences
+- The link also installs apps to keep, DevOS's own included (ADR 0029, 2026-12-31).
 - A full reinstall costs the same as at home (48–88 s for an 88.8 MB debug APK in the spike). Hot reload and `flutter attach` avoid it.
 - Only one phone link at a time, and one run.
 - "Send to Claude" (a task's run sends its log as a follow-up) was not exercised on the device, to save usage; it calls the same follow-up as the task page.

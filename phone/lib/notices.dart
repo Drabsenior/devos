@@ -1,8 +1,6 @@
 // Notifications inside the app (asked 2026-12-16): a bell beside the connection chip with what the Mac notified (task
-// finished, waiting for your Allow, reminders, usage, power), and the newest popping up at the top while the app is
-// open. Tapping one opens what it's about, the same as tapping the phone's notification.
-import 'dart:async';
-
+// finished, waiting for your Allow, reminders, usage, power). While the app is open only what needs you pops up, with
+// its sound (asked 2026-12-30). Tapping one opens what it's about, the same as tapping the phone's notification.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -224,8 +222,8 @@ void openAsker(NavigatorState nav, Store store, Json a) => openNotice(nav, store
       if (a['manager'] == true) ...{'screen': 'manager', 'project': a['project']},
     });
 
-/// The newest notification, popping up at the top over whatever page is open for a few seconds. Tap to open it,
-/// swipe it up to hide it.
+/// A notification that needs you, popping up over whatever page is open until you tap it or put it away: at the top of the
+/// phone (swipe it up to hide it), a small card in the top right corner on the Mac. The others only go to the bell.
 class NoticePopup extends StatefulWidget {
   const NoticePopup({super.key, required this.store, required this.navigator, required this.child});
   final Store store;
@@ -239,7 +237,6 @@ class NoticePopup extends StatefulWidget {
 class _NoticePopupState extends State<NoticePopup> {
   Json? _shown;
   bool _visible = false;
-  Timer? _hide;
 
   @override
   void initState() {
@@ -252,36 +249,26 @@ class _NoticePopupState extends State<NoticePopup> {
   void dispose() {
     widget.store.popup.removeListener(_arrived);
     widget.store.taskPagesChanged.removeListener(_pageOpened);
-    _hide?.cancel();
     super.dispose();
   }
 
   void _arrived() {
     final n = widget.store.popup.value;
-    if (n == null) return;
+    if (n == null || !interrupts(n['sound'], (n['data'] as Json?)?['screen'])) return;
     // With its sound, also when you're on its page (2026-12-26: "yes, always"). Before looking at which window this is:
     // the sound is the notification's, once, whichever window shows it.
     NoticeSound.arrived(n['id'], n['sound'] as String?);
     if (!windows.inFront(View.of(context).viewId)) return;   // the window you're in shows it
-    if (_inFront(n)) {   // you're looking at it: no pop-up over it
-      HapticFeedback.heavyImpact();
-      return;
-    }
+    HapticFeedback.heavyImpact();
+    if (_inFront(n)) return;   // you're looking at it: no pop-up over it
     setState(() {
       _shown = n;
       _visible = true;
     });
-    _hide?.cancel();
-    // A question for you (permission, a task that can't go on) stays until you tap or swipe it; others go after 7 s.
-    if (n['sound'] == 'loud') {
-      HapticFeedback.heavyImpact();
-    } else {
-      _hide = Timer(const Duration(seconds: 7), _close);
-    }
   }
 
   /// Something that needs you, on the page you're already on.
-  bool _inFront(Json? n) => n?['sound'] == 'loud' && (widget.store.isOnScreen((n?['data'] as Json?)?['task_id']) || widget.store.isOnScreen((n?['data'] as Json?)?['chat_id']));
+  bool _inFront(Json? n) => widget.store.isOnScreen((n?['data'] as Json?)?['task_id']) || widget.store.isOnScreen((n?['data'] as Json?)?['chat_id']);
 
   void _pageOpened() {
     if (_visible && _inFront(_shown)) _close();
@@ -320,8 +307,9 @@ class _NoticePopupState extends State<NoticePopup> {
         AnimatedPositioned(
           duration: const Duration(milliseconds: 280),
           curve: Curves.easeOutCubic,
-          left: 12,
+          left: onMac ? null : 12,
           right: 12,
+          width: onMac ? 340 : null,
           top: _visible ? MediaQuery.paddingOf(context).top + 8 : -200,
           child: AnimatedScale(
             scale: _visible ? 1 : 0.85,
@@ -338,35 +326,29 @@ class _NoticePopupState extends State<NoticePopup> {
               widget.store.markNoticesSeen();
             },
             child: Builder(builder: (context) {
-              final urgent = n['sound'] == 'loud';
               // Solid, bright colours that stand out over any page (2026-12-17: the muted container tones looked faded).
-              final bg = urgent ? const Color(0xFFFFB300) : theme.colorScheme.primary;
-              final fg = urgent ? Colors.black : theme.colorScheme.onPrimary;
-              final head = switch (n['sound']) {
-                'loud' => (n['body'] as String).contains('approval') ? 'Needs your permission' : 'Needs you',
-                'done' => 'Task update',
-                _ => 'DevOS',
-              };
+              const bg = Color(0xFFFFB300), fg = Colors.black;
+              final head = (n['body'] as String).contains('approval') ? 'Needs your permission' : 'Needs you';
               return Material(
                 elevation: 10,
                 shadowColor: Colors.black54,
                 color: bg,
-                borderRadius: rounded(context, 24),
+                borderRadius: rounded(context, onMac ? 14 : 24),
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
+                  padding: onMac ? const EdgeInsets.fromLTRB(12, 10, 6, 10) : const EdgeInsets.fromLTRB(16, 14, 12, 14),
                   child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    CircleAvatar(radius: 20, backgroundColor: fg.withValues(alpha: 0.12), child: Icon(noticeIcon(n), color: fg)),
-                    const SizedBox(width: 14),
+                    CircleAvatar(radius: onMac ? 15 : 20, backgroundColor: fg.withValues(alpha: 0.12), child: Icon(noticeIcon(n), size: onMac ? 17 : 24, color: fg)),
+                    SizedBox(width: onMac ? 10 : 14),
                     Expanded(
                       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text(head, style: theme.textTheme.titleMedium?.copyWith(color: fg, fontWeight: FontWeight.w700)),
+                        Text(head, style: (onMac ? theme.textTheme.titleSmall : theme.textTheme.titleMedium)?.copyWith(color: fg, fontWeight: FontWeight.w700)),
                         const SizedBox(height: 2),
-                        Text(n['body'] as String, maxLines: 3, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodyMedium?.copyWith(color: fg)),
+                        Text(n['body'] as String, maxLines: 3, overflow: TextOverflow.ellipsis, style: (onMac ? theme.textTheme.bodySmall : theme.textTheme.bodyMedium)?.copyWith(color: fg)),
                         const SizedBox(height: 6),
-                        Text(urgent ? 'Tap to answer · swipe up to hide' : 'Tap to open', style: theme.textTheme.labelSmall?.copyWith(color: fg.withValues(alpha: 0.7))),
+                        Text(onMac ? 'Click to answer' : 'Tap to answer · swipe up to hide', style: theme.textTheme.labelSmall?.copyWith(color: fg.withValues(alpha: 0.7))),
                       ]),
                     ),
-                    IconButton(visualDensity: VisualDensity.compact, onPressed: _close, icon: Icon(Icons.close, size: 18, color: fg)),
+                    IconButton(visualDensity: VisualDensity.compact, onPressed: _close, icon: const Icon(Icons.close, size: 18, color: fg)),
                   ]),
                 ),
               );

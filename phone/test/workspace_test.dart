@@ -96,7 +96,7 @@ void main() {
     expect(find.text('closed before the pick'), findsNothing);
   });
 
-  testWidgets('the stats stay on top, whatever is open, in a wide and in the smallest window', (tester) async {
+  testWidgets('session and week stay on top, whatever is open; the arrow shows the rest, in a wide and in the smallest window', (tester) async {
     SharedPreferences.setMockInitialValues({});
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1400, 900);
@@ -119,6 +119,15 @@ void main() {
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: Workspace(store: store))));
     await tester.pumpAndSettle();
 
+    Finder stat(String t) => find.descendant(of: find.byType(StatsBar), matching: find.text(t)).hitTestable();
+    expect(stat('57%'), findsOneWidget);
+    expect(stat('91%'), findsOneWidget);
+    expect(stat('Tokens today'), findsNothing);
+    expect(stat('Needs you'), findsNothing);
+    await tester.tap(find.byTooltip('More numbers'));
+    await tester.pumpAndSettle();
+    expect((await SharedPreferences.getInstance()).getBool('stats_all'), isTrue);
+
     void shown() {
       for (final t in ['Claude session', '57%', 'Claude week', '91%', 'Tokens today', '2.8M', 'Working', 'Needs you', 'To review', 'incl. 1 late']) {
         expect(find.descendant(of: find.byType(StatsBar), matching: find.text(t)).hitTestable(), findsOneWidget, reason: t);
@@ -139,6 +148,39 @@ void main() {
     tester.view.physicalSize = const Size(938, 640);
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: Column(children: [StatsBar(store: store, open: (_) {}, onNeeds: () {})]))));
     await tester.pumpAndSettle();
-    shown();
+    shown();   // unfolded still: it is kept
+    await tester.tap(find.byTooltip('Only session and week'));
+    await tester.pumpAndSettle();
+    expect(stat('Due'), findsNothing);
+    expect(stat('57%'), findsOneWidget);
+  });
+
+  testWidgets('no header above the middle; the terminal and side panel buttons are in its bottom right corner', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1400, 900);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Workspace(store: _Mac()..synced = true))));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.web), findsNothing);
+    expect(find.byTooltip('New chat (⌘L)'), findsOneWidget);   // the one over the chats
+    final middle = tester.getRect(find.byKey(const ValueKey('middle')));
+    final side = tester.getRect(find.byTooltip('Hide the side panel'));
+    expect(side.top, greaterThanOrEqualTo(middle.bottom));   // covers nothing
+    expect(side.bottom, greaterThan(890));
+    expect(middle.right - side.right, lessThan(10));
+    await tester.tap(find.byTooltip('Hide the side panel'));
+    await tester.pumpAndSettle();
+    expect(find.text('NOTES'), findsNothing);
+    expect(tester.getRect(find.byTooltip('Show the side panel')).right, greaterThan(1380));
+    await tester.tap(find.byTooltip('Show the side panel'));
+    await tester.pumpAndSettle();
+    expect(find.text('NOTES'), findsOneWidget);
+    // The terminal needs a project's folder.
+    expect(find.byTooltip('No folder for this project on the Mac'), findsOneWidget);
+    await tester.tap(find.text('demo'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Terminal in this folder (⌃`)').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

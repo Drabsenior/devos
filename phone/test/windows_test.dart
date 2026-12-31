@@ -78,20 +78,21 @@ void main() {
     // Another window in front: this page doesn't count as looked at, and the popup isn't shown here.
     await fromMac('front', 5);
     expect(s.isOnScreen('a1'), isFalse);
-    s.popup.value = {'id': 1, 'title': 'DevOS', 'body': 'Task finished', 'sound': 'done', 'data': {'task_id': 'a1'}};
+    s.popup.value = {'id': 1, 'title': 'DevOS', 'body': 'Needs a word', 'sound': 'loud', 'data': {'task_id': 'a2'}};
     await t.pump();
-    expect(find.text('Task finished'), findsNothing);
+    expect(find.text('Needs a word'), findsNothing);
 
     // Back here: it is shown, and leads to the task's window.
     await fromMac('front', t.view.viewId);
     expect(s.isOnScreen('a1'), isTrue);
-    s.popup.value = {'id': 2, 'title': 'DevOS', 'body': 'Task finished', 'sound': 'done', 'data': {'task_id': 'a1'}};
+    await windows.open('task:a2');
+    s.popup.value = {'id': 2, 'title': 'DevOS', 'body': 'Needs a word', 'sound': 'loud', 'data': {'task_id': 'a2'}};
     await t.pump(const Duration(milliseconds: 10));
     await t.pump(const Duration(milliseconds: 500));
     asked.clear();
-    await t.tap(find.text('Task finished'));
+    await t.tap(find.text('Needs a word'));
     await t.pump(const Duration(milliseconds: 500));
-    expect(asked, contains('open task:a1'));
+    expect(asked, contains('open task:a2'));
 
     // A status change renames the window, once.
     s.tasks['a1'] = task('a1', 'done');
@@ -102,6 +103,5 @@ void main() {
 
     await fromMac('closed', 'task:a1');
     expect(windows.isOpen('task:a1'), isFalse);
-    await t.pump(const Duration(seconds: 8));   // the popup's own timer
   });
 }

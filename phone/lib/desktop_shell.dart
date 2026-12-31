@@ -1,5 +1,5 @@
 // The desktop app on the Mac: the same screens as the phone, laid out for a big window, like an editor. An icon bar
-// on the far left; first the projects' managers, then the workspace (projects, the chat, side panels, a terminal:
+// on the far left, which widens to show names and the day's numbers (asked 2026-12-30); first the projects' managers, then the workspace (projects, the chat, side panels, a terminal:
 // workspace.dart), then lists with what you open in them beside the list, and an Overview in columns. What only the phone
 // needs (the Mac's power and internet, Run on phone, offline voice notes, pairing) isn't here.
 
@@ -7,6 +7,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'activities_screen.dart';
 import 'autorun_screen.dart';
@@ -23,6 +24,7 @@ import 'notices.dart';
 import 'overview.dart';
 import 'prompts_screen.dart';
 import 'run_status.dart' show modelLabel, showClaudePicker;
+import 'stats_bar.dart' show Num, otherNumbers;
 import 'store.dart';
 import 'threads_screen.dart';
 import 'usage_screen.dart';
@@ -84,6 +86,69 @@ class _DesktopShellState extends State<DesktopShell> {
   final _splits = List.generate(_sections.length, (_) => GlobalKey<_SplitPaneState>());
   final _workspace = GlobalKey<WorkspaceState>();
   final _keys = FocusNode(debugLabel: 'shell');
+  // The left bar with names, and the numbers unfolded on it: kept on this Mac.
+  bool _wide = false, _numbers = false;
+  /// In a window too small for the wide bar beside a page, it lies over the page until you pick something.
+  bool _peek = false;
+  static const _roomForWide = 1180.0;
+
+  @override
+  void initState() {
+    super.initState();
+    SharedPreferences.getInstance().then((p) {
+      if (!mounted) return;
+      setState(() {
+        _wide = p.getBool('rail_wide') ?? false;
+        _numbers = p.getBool('rail_numbers') ?? false;
+      });
+    }).ignore();
+  }
+
+  void _setBar({bool? wide, bool? numbers, required bool small}) {
+    setState(() {
+      if (small) {
+        _peek = wide ?? _peek;
+      } else {
+        _wide = wide ?? _wide;
+      }
+      _numbers = numbers ?? _numbers;
+    });
+    SharedPreferences.getInstance().then((p) async {
+      await p.setBool('rail_wide', _wide);
+      await p.setBool('rail_numbers', _numbers);
+    }).ignore();
+  }
+
+  /// A number on the left bar: the page it's about.
+  void _openNumber(Num n) => switch (n) {
+        Num.tokens => _show('Claude usage'),
+        Num.working || Num.review => _show('Now'),
+        Num.needs => _inWorkspace((w) => w.showNeeds()),
+        Num.due => _show('Due'),
+      };
+
+  void _show(String label) {
+    final i = _sections.indexWhere((s) => s.label == label);
+    if (i != _at) _go(i);
+  }
+
+  Widget _rail({required bool wide, required bool small}) => ListenableBuilder(
+        listenable: widget.store,
+        builder: (context, _) => _Rail(
+          store: widget.store,
+          at: _at,
+          wide: wide,
+          numbers: _numbers,
+          onPick: _go,
+          onNumber: (n) {
+            if (_peek) setState(() => _peek = false);
+            _openNumber(n);
+          },
+          onWide: () => _setBar(wide: !wide, small: small),
+          // From the icons alone they open with the names: there is no room for them otherwise.
+          onNumbers: () => wide ? _setBar(numbers: !_numbers, small: small) : _setBar(wide: true, numbers: true, small: small),
+        ),
+      );
 
   @override
   void dispose() {
@@ -92,6 +157,7 @@ class _DesktopShellState extends State<DesktopShell> {
   }
 
   void _go(int i) {
+    if (_peek) setState(() => _peek = false);
     if (i == _at) {
       // Again: back to the section's start.
       _navs[i].currentState?.popUntil((r) => r.isFirst);
@@ -142,30 +208,41 @@ class _DesktopShellState extends State<DesktopShell> {
         focusNode: _keys,
         autofocus: true,
         child: Scaffold(
-          body: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            ListenableBuilder(listenable: store, builder: (context, _) => _Rail(store: store, at: _at, onPick: _go)),
-            const VerticalDivider(width: 1),
-            Expanded(
-              child: ListenableBuilder(
-                listenable: store,
-                builder: (context, _) => IndexedStack(
-                  // Nothing loaded and no answer: say so instead of empty lists. The pages stay behind it, as you left them.
-                  index: store.unreached ? _sections.length : _at,
-                  children: [
-                    for (final (i, s) in _sections.indexed)
-                      !_opened.contains(i)
-                          ? const SizedBox.shrink()
-                          : i == _workspaceAt
-                              ? Workspace(key: _workspace, store: store)
-                              : s.split
-                                  ? SplitPane(key: _splits[i], list: s.page(store), empty: s.empty, listKey: _navs[i])
-                                  : Navigator(key: _navs[i], onGenerateRoute: (_) => MaterialPageRoute(builder: (_) => s.page(store))),
-                    store.unreached ? _Unreached(store: store) : const SizedBox.shrink(),
-                  ],
-                ),
+          body: LayoutBuilder(builder: (context, box) {
+            final small = box.maxWidth < _roomForWide, over = small && _peek;
+            return Stack(children: [
+              Positioned.fill(
+                child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  _rail(wide: _wide && !small, small: small),
+                  const VerticalDivider(width: 1),
+                  Expanded(
+                    child: ListenableBuilder(
+                      listenable: store,
+                      builder: (context, _) => IndexedStack(
+                        // Nothing loaded and no answer: say so instead of empty lists. The pages stay behind it, as you left them.
+                        index: store.unreached ? _sections.length : _at,
+                        children: [
+                          for (final (i, s) in _sections.indexed)
+                            !_opened.contains(i)
+                                ? const SizedBox.shrink()
+                                : i == _workspaceAt
+                                    ? Workspace(key: _workspace, store: store)
+                                    : s.split
+                                        ? SplitPane(key: _splits[i], list: s.page(store), empty: s.empty, listKey: _navs[i])
+                                        : Navigator(key: _navs[i], onGenerateRoute: (_) => MaterialPageRoute(builder: (_) => s.page(store))),
+                          store.unreached ? _Unreached(store: store) : const SizedBox.shrink(),
+                        ],
+                      ),
+                    ),
+                  ),
+                ]),
               ),
-            ),
-          ]),
+              if (over) ...[
+                Positioned.fill(child: GestureDetector(behavior: HitTestBehavior.opaque, onTap: () => setState(() => _peek = false))),
+                Positioned(left: 0, top: 0, bottom: 0, child: Material(elevation: 8, child: _rail(wide: true, small: true))),
+              ],
+            ]);
+          }),
         ),
       ),
     );
@@ -217,12 +294,16 @@ class _Unreached extends StatelessWidget {
   }
 }
 
-/// The far-left bar, as in an editor: the workspace, your other pages, and a few settings.
+/// The far-left bar, as in an editor: the workspace, your other pages, and a few settings. Icons; [wide]: with
+/// their names, and with [numbers] the ones the top bar folds away (stats_bar.dart).
 class _Rail extends StatelessWidget {
-  const _Rail({required this.store, required this.at, required this.onPick});
+  const _Rail({required this.store, required this.at, required this.wide, required this.numbers, required this.onPick, required this.onNumber, required this.onWide, required this.onNumbers});
   final Store store;
   final int at;
+  final bool wide, numbers;
   final void Function(int) onPick;
+  final void Function(Num) onNumber;
+  final VoidCallback onWide, onNumbers;
 
   int _badge(String label) => switch (label) {
         'Overview' => store.pending().length + store.openNeeds.length,
@@ -239,72 +320,113 @@ class _Rail extends StatelessWidget {
 
   Widget _bar(BuildContext context, double height) {
     final theme = Theme.of(context);
-    // In a low window the icons sit closer together, so that all of them show: the sections, "+", Claude for builds and Design; 65 is
-    // the rest of the bar (its line, the dot, the space at both ends).
-    final each = ((height - 65) / (_sections.length + 3)).clamp(30.0, 46.0);
-    Widget item(IconData icon, String tip, bool on, VoidCallback onTap, {int badge = 0}) => Tooltip(
-          message: tip,
-          waitDuration: const Duration(milliseconds: 300),
-          child: Padding(
-            padding: EdgeInsets.symmetric(horizontal: 8, vertical: each < 40 ? 1 : 3),
-            child: Material(
-              color: on ? theme.colorScheme.secondaryContainer : Colors.transparent,
+    // In a low window the icons sit closer together, so that all of them show: the sections, the names, "+", the numbers,
+    // Claude for builds and Design; 65 is the rest of the bar (its line, the dot, the space at both ends), and the numbers
+    // unfolded take 30 each. In the lowest window with those it scrolls.
+    final unfolded = wide && numbers;
+    final each = ((height - 65 - (unfolded ? 30 * Num.values.length : 0)) / (_sections.length + 5)).clamp(27.0, 46.0);
+    final quiet = theme.colorScheme.onSurfaceVariant;
+    Widget item(IconData icon, String name, String tip, bool on, VoidCallback onTap, {int badge = 0, Widget? end}) {
+      final color = on ? theme.colorScheme.onSecondaryContainer : quiet;
+      return Tooltip(
+        message: tip,
+        waitDuration: const Duration(milliseconds: 300),
+        child: Padding(
+          padding: EdgeInsets.symmetric(horizontal: 8, vertical: each < 40 ? 1 : 3),
+          child: Material(
+            color: on ? theme.colorScheme.secondaryContainer : Colors.transparent,
+            borderRadius: rounded(context, 10),
+            child: InkWell(
               borderRadius: rounded(context, 10),
-              child: InkWell(
-                borderRadius: rounded(context, 10),
-                onTap: onTap,
-                child: SizedBox(
-                  width: 44,
-                  height: each - (each < 40 ? 2 : 6),
-                  child: Center(
-                    child: Badge(
-                      isLabelVisible: badge > 0,
-                      label: Text('$badge'),
-                      child: Icon(icon, size: 22, color: on ? theme.colorScheme.onSecondaryContainer : theme.colorScheme.onSurfaceVariant),
-                    ),
-                  ),
-                ),
+              onTap: onTap,
+              child: SizedBox(
+                width: wide ? null : 44,
+                height: each - (each < 40 ? 2 : 6),
+                child: wide
+                    ? Row(children: [
+                        const SizedBox(width: 11),
+                        Icon(icon, size: 22, color: color),
+                        const SizedBox(width: 12),
+                        Expanded(child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodyMedium?.copyWith(color: color))),
+                        if (badge > 0) Badge(label: Text('$badge')),
+                        ?end,
+                        const SizedBox(width: 10),
+                      ])
+                    : Center(
+                        child: Badge(
+                          isLabelVisible: badge > 0,
+                          label: Text('$badge'),
+                          child: Icon(icon, size: 22, color: color),
+                        ),
+                      ),
               ),
             ),
           ),
-        );
+        ),
+      );
+    }
+
     Widget section(int i) {
       final s = _sections[i];
-      return item(s.icon, i < 9 ? '${s.label}   ⌘${i + 1}' : s.label, i == at, () => onPick(i), badge: _badge(s.label));
+      return item(s.icon, s.label, i < 9 ? '${s.label}   ⌘${i + 1}' : s.label, i == at, () => onPick(i), badge: _badge(s.label));
     }
 
     final claude = store.claude;
     return ColoredBox(
       color: theme.colorScheme.surfaceContainerLow,
       child: SizedBox(
-        width: 61,
-        child: Column(children: [
-          const SizedBox(height: 10),
-          item(Icons.add, 'New note or task   ⌘N', false, () => showCompose(context, store)),
-          const Padding(padding: EdgeInsets.symmetric(horizontal: 14, vertical: 6), child: Divider(height: 1)),
-          for (var i = 0; i < _sections.length; i++)
-            if (!_sections[i].more) section(i),
-          const Spacer(),
-          for (var i = 0; i < _sections.length; i++)
-            if (_sections[i].more) section(i),
-          item(
-            Icons.tune,
-            claude == null ? 'Claude for builds' : 'Claude for builds: ${modelLabel(claude['model'] as String?)}${claude['effort'] != null ? ' · ${claude['effort']}' : ''}',
-            false,
-            () => showClaudePicker(context, store),
+        width: wide ? 208 : 61,
+        child: SingleChildScrollView(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: height),
+            child: Column(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+              Column(children: [
+                const SizedBox(height: 10),
+                item(wide ? Icons.menu_open : Icons.menu, 'Hide names', wide ? 'Only the icons' : 'Show names', false, onWide),
+                item(Icons.add, 'New note or task', 'New note or task   ⌘N', false, () => showCompose(context, store)),
+                const Padding(padding: EdgeInsets.symmetric(horizontal: 14, vertical: 6), child: Divider(height: 1)),
+                for (var i = 0; i < _sections.length; i++)
+                  if (!_sections[i].more) section(i),
+              ]),
+              Column(children: [
+                item(Icons.bar_chart, 'Numbers', 'Tokens today, working, needs you, to review, due', false, onNumbers,
+                    end: Icon(unfolded ? Icons.expand_less : Icons.expand_more, size: 18, color: quiet)),
+                if (unfolded)
+                  for (final n in otherNumbers(store))
+                    InkWell(
+                      onTap: () => onNumber(n.of),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(53, 5, 18, 5),
+                        child: Row(children: [
+                          Expanded(child: Text(n.label, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodySmall?.copyWith(color: quiet))),
+                          Text(n.value, style: theme.textTheme.labelLarge?.copyWith(color: n.color)),
+                        ]),
+                      ),
+                    ),
+                for (var i = 0; i < _sections.length; i++)
+                  if (_sections[i].more) section(i),
+                item(
+                  Icons.tune,
+                  'Claude for builds',
+                  claude == null ? 'Claude for builds' : 'Claude for builds: ${modelLabel(claude['model'] as String?)}${claude['effort'] != null ? ' · ${claude['effort']}' : ''}',
+                  false,
+                  () => showClaudePicker(context, store),
+                ),
+                item(Icons.palette_outlined, 'Design', 'Design: corners, colors, text, spacing, sections', false, looks.show),
+                // Only when the companion isn't answering: on the Mac itself there's nothing else to know about the connection.
+                if (!store.live)
+                  Tooltip(
+                    message: store.lostSince != null ? "DevOS's companion isn't answering" : 'Connecting…',
+                    child: Padding(
+                      padding: const EdgeInsets.all(10),
+                      child: Icon(Icons.circle, size: 10, color: store.lostSince != null ? Colors.red : Colors.amber),
+                    ),
+                  ),
+                const SizedBox(height: 10),
+              ]),
+            ]),
           ),
-          item(Icons.palette_outlined, 'Design: corners, colors, text, spacing, sections', false, looks.show),
-          // Only when the companion isn't answering: on the Mac itself there's nothing else to know about the connection.
-          if (!store.live)
-            Tooltip(
-              message: store.lostSince != null ? "DevOS's companion isn't answering" : 'Connecting…',
-              child: Padding(
-                padding: const EdgeInsets.all(10),
-                child: Icon(Icons.circle, size: 10, color: store.lostSince != null ? Colors.red : Colors.amber),
-              ),
-            ),
-          const SizedBox(height: 10),
-        ]),
+        ),
       ),
     );
   }

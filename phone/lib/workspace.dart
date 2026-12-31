@@ -2,7 +2,8 @@
 // chats on the left; in the middle a note box (no project is opened by itself, asked 2026-12-28), or the chat, Ask (talk it through, nothing changes) or Agent (Claude Code in the
 // project's folder, as in your terminal), with tabs above it for the builds, chats and sessions you have open (tabs.dart);
 // on the right your notes (the picked project's), the project's threads and due dates, what changed, and what's running
-// everywhere; a terminal in the project's folder at the bottom (⌃`). Over all of it, always, the stats (stats_bar.dart).
+// everywhere; a terminal in the project's folder at the bottom (⌃`). Over all of it, always, the stats (stats_bar.dart). The
+// buttons for the terminal and the side panel are in the middle's bottom right corner (asked 2026-12-30).
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -25,7 +26,6 @@ import 'look.dart';
 import 'note_screen.dart' show NoteScreen;
 import 'send_key.dart';
 import 'notices.dart' show openAsker;
-import 'preview_screen.dart';
 import 'prompts_screen.dart' show ago;
 import 'screens.dart' as screens show statusLabel;
 import 'screens.dart' show ApprovalCard, ChangesScreen, taskStatusIcon;
@@ -94,8 +94,8 @@ class WorkspaceState extends State<Workspace> {
     if (_tabs.sync() && mounted) setState(() {});
   }
 
-  /// From the stats: the side panel at its top, with "Needs you" unfolded.
-  Future<void> _showNeeds() async {
+  /// From the stats, there or on the left bar: the side panel at its top, with "Needs you" unfolded.
+  Future<void> showNeeds() async {
     setState(() => _right = true);
     await WidgetsBinding.instance.endOfFrame;
     if (_rightScroll.hasClients) _rightScroll.jumpTo(0);
@@ -298,8 +298,6 @@ class WorkspaceState extends State<Workspace> {
             const VerticalDivider(width: 1),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                _toolbar(theme),
-                const Divider(height: 1),
                 WaitingBanner(store: store, open: () => _push(WaitingScreen(store: store))),
                 if (_tabs.tabs.isNotEmpty) ...[
                   TabStrip(
@@ -326,6 +324,7 @@ class WorkspaceState extends State<Workspace> {
                     child: TerminalPanel(key: ValueKey('term-$p'), store: store, project: p, onClose: () => setState(() => _terminal = false)),
                   ),
                 ],
+                _corner(),
               ]),
             ),
             if (_right) ...[
@@ -336,7 +335,7 @@ class WorkspaceState extends State<Workspace> {
           return Focus(
             focusNode: _focus,
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              StatsBar(store: store, open: _push, onNeeds: _showNeeds),
+              StatsBar(store: store, open: _push, onNeeds: showNeeds),
               const Divider(height: 1),
               Expanded(child: panes),
             ]),
@@ -344,40 +343,28 @@ class WorkspaceState extends State<Workspace> {
         },
       );
 
-  Widget _toolbar(ThemeData theme) {
-    final folder = (_proj?['folder'] as String?)?.replaceFirst(RegExp(r'^/Users/[^/]+'), '~');
-    return SizedBox(
-      height: 44,
-      child: Row(children: [
-        const SizedBox(width: 16),
-        Flexible(child: Text(_project != null ? projectLabel(_project) : _open == null ? 'New note' : '', style: theme.textTheme.titleSmall, overflow: TextOverflow.ellipsis)),
-        if (folder != null) ...[
-          const SizedBox(width: 10),
-          Flexible(child: Text(folder, style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.outline), overflow: TextOverflow.ellipsis)),
-        ],
-        const Spacer(),
-        IconButton(tooltip: 'New chat (⌘L)', icon: const Icon(Icons.add_comment_outlined, size: 20), onPressed: _project == null ? null : newChat),
-        IconButton(
-          tooltip: _hasCode ? "Preview: this project's web app" : 'No folder for this project on the Mac',
-          icon: const Icon(Icons.web, size: 20),
-          onPressed: _hasCode ? () => _push(PreviewScreen(store: store, project: _project)) : null,
-        ),
-        IconButton(
-          tooltip: _hasCode ? 'Terminal in this folder (⌃`)' : 'No folder for this project on the Mac',
-          isSelected: _terminal,
-          icon: const Icon(Icons.terminal, size: 20),
-          onPressed: _hasCode ? toggleTerminal : null,
-        ),
-        IconButton(
-          tooltip: _right ? 'Hide the side panel' : 'Show the side panel',
-          isSelected: _right,
-          icon: const Icon(Icons.view_sidebar_outlined, size: 20),
-          onPressed: () => setState(() => _right = !_right),
-        ),
-        const SizedBox(width: 6),
-      ]),
-    );
-  }
+  /// A row of its own under the middle, so that it never covers what you write or Send.
+  Widget _corner() => Padding(
+        padding: const EdgeInsets.only(right: 6, bottom: 2),
+        child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+          IconButton(
+            tooltip: _hasCode ? 'Terminal in this folder (⌃`)' : 'No folder for this project on the Mac',
+            isSelected: _terminal,
+            iconSize: 18,
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.terminal),
+            onPressed: _hasCode ? toggleTerminal : null,
+          ),
+          IconButton(
+            tooltip: _right ? 'Hide the side panel' : 'Show the side panel',
+            isSelected: _right,
+            iconSize: 18,
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.view_sidebar_outlined),
+            onPressed: () => setState(() => _right = !_right),
+          ),
+        ]),
+      );
 
   // ---- left: projects, then the picked project's chats ----
   Widget _left(ThemeData theme) {

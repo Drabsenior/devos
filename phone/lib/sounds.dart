@@ -8,7 +8,7 @@ import 'package:flutter/widgets.dart';
 import 'store.dart' show onMac;
 
 /// The set of notification channels this version of the app has (push.ts sends to the matching ones).
-const kSoundChannels = 1;
+const kSoundChannels = 2;
 
 /// Whether a notification may interrupt you while DevOS is open: a permission, a question, a reminder you set. Not the
 /// lists DevOS repeats (what's due, unfinished work, what waits to be merged): those are on its pages already.

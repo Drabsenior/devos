@@ -1,25 +1,29 @@
 package dev.devos.devos_phone
 
 // How DevOS's notifications sound (asked 2026-12-26: "chime then voice", for everything, also with the app open): its
-// chime, then a voice. The clips are res/raw/devos_*.ogg, made by phone/tool/make_sounds.sh. Android plays them for a
-// notification it shows; with the app on screen it shows none, so the app plays the same sound beside its own pop-up.
+// chime, then a voice; "Needs you" rings long and loud before its voice (asked 2026-12-31). The clips are
+// res/raw/devos_*.ogg, made by phone/tool/make_sounds.sh. Android plays them for a notification it shows; with the app on
+// screen it shows none, so the app plays the same sound beside its own pop-up.
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioManager
+import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
 import android.media.Ringtone
 import android.media.RingtoneManager
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 
 object Sounds {
     /** By the companion's name for the sound (push.ts sends to the same ids). A channel keeps its first sound for good,
      *  so a new sound needs a new id here and there. */
     private class Kind(val channel: String, val name: String, val about: String, val clip: String?, val importance: Int)
     private val kinds = mapOf(
-        "loud" to Kind("devos_needs_you_1", "Needs you", "Approvals, questions and reminders. The voice says \"DevOS needs you\"",
+        "loud" to Kind("devos_needs_you_2", "Needs you", "Approvals, questions and reminders: a long ring, then \"DevOS needs you\"",
             "devos_needs_you", NotificationManager.IMPORTANCE_HIGH),
         "done" to Kind("devos_task_1", "Task finished", "A task finished or failed. The voice says \"DevOS, task update\"",
             "devos_task", NotificationManager.IMPORTANCE_HIGH),
@@ -32,8 +36,9 @@ object Sounds {
 
     fun createChannels(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
-        // The ones before 2026-12-26: the phone's own sound, and the chime without a voice.
-        for (old in listOf("reminders", "updates", "task_done")) nm.deleteNotificationChannel(old)
+        // The ones before: the phone's own sound and the chime without a voice (2026-12-26), "Needs you" with the short chime
+        // (2026-12-31).
+        for (old in listOf("reminders", "updates", "task_done", "devos_needs_you_1")) nm.deleteNotificationChannel(old)
         for (k in kinds.values) nm.createNotificationChannel(NotificationChannel(k.channel, k.name, k.importance).apply {
             description = k.about
             if (k.clip == null) setSound(null, null)
@@ -47,6 +52,19 @@ object Sounds {
 
     private var playing: Ringtone? = null   // kept: a Ringtone nobody holds can stop halfway
 
+    private fun recording(configs: List<AudioRecordingConfiguration>) =
+        configs.any { it.clientAudioSource == MediaRecorder.AudioSource.MIC || it.clientAudioSource == MediaRecorder.AudioSource.DEFAULT }
+
+    private var watching = false
+    /** "Needs you" rings for seconds: a voice memo started meanwhile would have it in its words, so it stops there. */
+    private fun stopForRecording(am: AudioManager) {
+        if (watching) return
+        watching = true
+        am.registerAudioRecordingCallback(object : AudioManager.AudioRecordingCallback() {
+            override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) { if (recording(configs)) playing?.stop() }
+        }, Handler(Looper.getMainLooper()))
+    }
+
     /** Play what a notification of this kind would: its channel's sound, so what was changed or turned off in Android's
      *  settings holds here too. As a notification sound it follows the phone's volume, silent mode and Do Not Disturb. */
     fun play(ctx: Context, sound: String): Boolean {
@@ -56,9 +74,9 @@ object Sounds {
         if (!nm.areNotificationsEnabled() || ch.importance < NotificationManager.IMPORTANCE_DEFAULT) return false
         val uri = ch.sound ?: return false
         // A voice memo is being recorded: the voice would end up in its words.
-        val recording = ctx.getSystemService(AudioManager::class.java).activeRecordingConfigurations
-            .any { it.clientAudioSource == MediaRecorder.AudioSource.MIC || it.clientAudioSource == MediaRecorder.AudioSource.DEFAULT }
-        if (recording) return false
+        val am = ctx.getSystemService(AudioManager::class.java)
+        if (recording(am.activeRecordingConfigurations)) return false
+        stopForRecording(am)
         // Several at once: the first is heard to its end; only something that needs you cuts in.
         if (playing?.isPlaying == true) { if (sound != "loud") return false; playing?.stop() }
         playing = RingtoneManager.getRingtone(ctx.applicationContext, uri)?.apply { audioAttributes = attrs; play() }

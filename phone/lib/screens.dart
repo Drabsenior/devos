@@ -622,6 +622,7 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
   bool _details = false;   // all of the request, under the bar
   bool _open = false;      // what Claude is waiting for, out of its slim bar
   bool _inAsks = false;    // the cursor is in one of those cards
+  bool _titleOpen = false; // while you choose an answer, the bar on top is a thin line until you tap it
   bool _reading = false;   // scrolled up: the bars step aside, and come back at the end
   bool _saying = false;    // the mic is on in the box below: that one stays
   String? _line;           // what the slim bar said last
@@ -745,20 +746,28 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
         final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
         // Typing an answer: the keyboard takes half the screen, so the rest of the page steps aside for the card.
         final answering = asks.isNotEmpty && _open && _inAsks && keyboard;
+        final narrow = !onMac && MediaQuery.sizeOf(context).width < kNarrow;
         final reading = _reading && !keyboard && MediaQuery.sizeOf(context).width < kNarrow;
+        // The answers are open on a phone: everything around them gives its room to what the build says above (ADR 0046).
+        final choosing = narrow && _open && asks.isNotEmpty;
+        if (!choosing) _titleOpen = false;
+        final slim = choosing && !_titleOpen;
         final canMove = t != null && (canMoveTask(t) || const {'running', 'waiting_approval'}.contains(t['status']));
         return Scaffold(
           body: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             _away(_top, reading, MediaQuery.paddingOf(context).top, Alignment.bottomCenter, Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              BuildBar(
-                store: store,
-                taskId: taskId,
-                details: _details,
-                onDetails: () => setState(() => _details = !_details),
-                onFull: _full,
-                onMove: canMove ? () => _move(t) : null,
-              ),
-              if (t != null && _details && !keyboard) BuildDetails(store: store, task: t),
+              if (slim)
+                BuildStrip(store: store, taskId: taskId, onTap: () => setState(() => _titleOpen = true))
+              else
+                BuildBar(
+                  store: store,
+                  taskId: taskId,
+                  details: _details,
+                  onDetails: () => setState(() => _details = !_details),
+                  onFull: _full,
+                  onMove: canMove ? () => _move(t) : null,
+                ),
+              if (t != null && _details && !keyboard && !slim) BuildDetails(store: store, task: t),
               if (pickedThought(store, taskId: taskId) case final i? when !answering) PickedLine(store: store, item: i),
             ])),
             // The log, and under it what Claude is waiting on, folded into a bar. Opened, the cards get at most the room
@@ -774,7 +783,7 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
                       child: Stack(children: [
                         BuildLog(store: store, taskId: taskId, controller: _scroll, near: reading ? 40 : 500),
                         // The bar with this button is away: it's here, where the full screen has the one to close it.
-                        if (reading) Positioned(top: 4, right: 8, child: FullScreenButton(onTap: _full)),
+                        if (reading || slim) Positioned(top: 4, right: 8, child: FullScreenButton(onTap: _full)),
                       ]),
                     ),
                   ),
@@ -784,7 +793,7 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
                       visible: _open || onlyAnswered,
                       maintainState: true,   // folded in the middle of an answer: it's all still there
                       child: ConstrainedBox(
-                        constraints: BoxConstraints(maxHeight: answering ? room.maxHeight : (room.maxHeight - 56).clamp(0, double.infinity) * 0.75),
+                        constraints: BoxConstraints(maxHeight: answering ? room.maxHeight : (room.maxHeight - 56).clamp(0, double.infinity) * (narrow ? 0.5 : 0.75)),
                         child: Focus(
                           canRequestFocus: false,
                           skipTraversal: true,
@@ -792,7 +801,14 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
                           child: Scrollbar(
                             controller: _asksScroll,
                             thumbVisibility: true,   // there may be more below: another question, the Answer button
-                            child: SingleChildScrollView(controller: _asksScroll, child: Column(children: asks)),
+                            child: SingleChildScrollView(
+                              controller: _asksScroll,
+                              // Smaller buttons, so more of them fit in less room.
+                              child: Theme(
+                                data: choosing ? Theme.of(context).copyWith(visualDensity: VisualDensity.compact, materialTapTargetSize: MaterialTapTargetSize.shrinkWrap) : Theme.of(context),
+                                child: Column(children: asks),
+                              ),
+                            ),
                           ),
                         ),
                       ),
@@ -809,7 +825,7 @@ class _TaskScreenState extends State<TaskScreen> with ShowsTask {
                   reading && !_saying,
                   MediaQuery.paddingOf(context).bottom,
                   Alignment.topCenter,
-                  _TaskActions(store: store, task: t, onMove: () => _move(t), page: true, keyboard: keyboard, onSaying: (v) => setState(() => _saying = v)),
+                  _TaskActions(store: store, task: t, onMove: () => _move(t), page: true, keyboard: keyboard, choosing: choosing, onSaying: (v) => setState(() => _saying = v)),
                 ),
               ),
           ]),
@@ -1784,11 +1800,12 @@ extension on MacSheet {
 
 /// Stop, stuck, paused and follow-up controls for one task, plus Review changes.
 class _TaskActions extends StatefulWidget {
-  const _TaskActions({required this.store, required this.task, this.onMove, this.page = false, this.keyboard = false, this.onSaying});
+  const _TaskActions({required this.store, required this.task, this.onMove, this.page = false, this.keyboard = false, this.choosing = false, this.onSaying});
   final Store store;
   final Json task;
   final Future<void> Function()? onMove;   // the build's own page goes on to the moved build
   final bool page, keyboard;   // on the build's own page; the keyboard is up, so there's little room
+  final bool choosing;   // the answers are open above: only Stop stays of the row of buttons
   final void Function(bool on)? onSaying;   // the mic is on here, or not any more
 
   @override
@@ -2058,7 +2075,7 @@ class _TaskActionsState extends State<_TaskActions> {
             ]),
           UpNext(store: widget.store, task: t, brief: widget.keyboard),
           // On the build's own page one row, over the box: the log has the room (ADR 0046).
-          if (widget.page) _buttons(context, t, status, chip: chip, canAutomatic: canAutomatic, stop: working && stuckFor == null),
+          if (widget.page && (!widget.choosing || (working && stuckFor == null))) _buttons(context, t, status, chip: chip, canAutomatic: canAutomatic, stop: working && stuckFor == null),
           if (next)
             CaptureBar(
               key: const ValueKey('next'),

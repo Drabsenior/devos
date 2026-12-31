@@ -499,7 +499,7 @@ class _ComposeState extends State<_Compose> {
       final w = await sent.went;
       if (!here()) return;
       if (w.reply == null) {
-        setState(() => _error = "Added, and saved on your phone. ${w.refused ?? "Your Mac isn't answering: it goes there when it does."}");
+        setState(() => _error = "Added, and saved on $thisDevice. ${w.refused ?? "$theOtherUp isn't answering: it goes there when it does."}");
         return;
       }
       _words!.done();

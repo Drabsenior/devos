@@ -54,7 +54,7 @@ String? claudeBusy(Store store, String taskId, {bool fixing = false}) {
   if (fixing) return 'Claude is fixing the clash…';
   if (const ['running', 'waiting_approval', 'queued', 'paused_offline'].contains(store.tasks[taskId]?['status'])) return 'Claude is working on it…';
   if (store.tasks[taskId]?['status'] == 'paused') return 'The build is paused.';
-  return store.waiting('task:$taskId').any((k) => !k.refused) ? 'Waiting to reach your Mac…' : null;
+  return store.waiting('task:$taskId').any((k) => !k.refused) ? 'Waiting to reach $theOther…' : null;
 }
 
 /// The button's place while [claudeBusy]: greyed, with a spinner.

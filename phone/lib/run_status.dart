@@ -72,7 +72,7 @@ class StopControl extends StatelessWidget {
       await store.stop(taskId);
     }
 
-    if (st == 'pending') return note(Icons.schedule_send, 'Stop is waiting for your Mac to answer. It goes as soon as it can.');
+    if (st == 'pending') return note(Icons.schedule_send, 'Stop is waiting for $theOther to answer. It goes as soon as it can.');
     if (st == 'sent' && !store.stopSlow(taskId)) {
       return Row(children: [
         const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),

@@ -2,6 +2,7 @@
 // stands by status, and the Build and Merge cards.
 import 'dart:convert';
 
+import 'package:devos_phone/busy.dart';
 import 'package:devos_phone/choices.dart';
 import 'package:devos_phone/desktop_shell.dart';
 import 'package:devos_phone/kept.dart';
@@ -265,7 +266,7 @@ void main() {
   testWidgets('the Mac not answering: it says so, and what you type can still be sent', (tester) async {
     final s = _store()..fails = Exception('no answer');
     await _open(tester, ManagerScreen(store: s));
-    expect(find.text('Waiting for your Mac…'), findsOneWidget);
+    expect(find.text('Waiting for $theOther…'), findsOneWidget);
     await tester.enterText(find.byType(TextField), 'Build it later');
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
@@ -277,6 +278,22 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Two things wait to be merged.', findRichText: true), findsOneWidget);
+  });
+
+  // 2026-12-29: "it's saying it's trying to connect to the Mac, but the desktop app is on the Mac".
+  testWidgets("not connected: the Mac app waits for DevOS's companion, the phone for your Mac", (tester) async {
+    final was = onMac;
+    addTearDown(() => onMac = was);
+    for (final (mac, words, error) in [
+      (true, "Waiting for DevOS's companion…", "Couldn't reach DevOS's companion."),
+      (false, 'Waiting for your Mac…', "Couldn't reach your Mac."),
+    ]) {
+      onMac = mac;
+      await _open(tester, ManagerScreen(key: ValueKey(mac), store: _store()..fails = Exception('no answer')));
+      expect(find.text(words), findsOneWidget);
+      expect(find.textContaining('your Mac'), mac ? findsNothing : findsOneWidget);
+      expect(busyError(Exception('SocketException: Connection refused')), error);
+    }
   });
 
   testWidgets("what you sent elsewhere and didn't get to the Mac is said on the first page", (tester) async {

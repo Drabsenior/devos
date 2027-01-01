@@ -1,4 +1,4 @@
-// How notifications sound (asked 2026-12-26: DevOS's chime, then a voice, for everything): each kind goes to its own
+// How notifications sound (a voice, with nothing before it, asked 2027-01-01): each kind goes to its own
 // channel, a phone whose app is older keeps the channels it has, and the app has every channel and clip named here. And a
 // "needs you" alert you missed rings twice more (asked 2026-12-31).
 // Google is a stand-in: nothing is sent. No Claude calls.
@@ -45,11 +45,11 @@ check('the push says which notification it is, and its sound', last.data.notice_
 check('those stay out of the stored notification', !('notice_id' in n.data));
 addToken(OLD, 1);
 check('once its app is updated, a phone gets the new ones', (await channels('done')).old === 'devos_task_1');
-addToken(NEW, 2); addToken(OLD, 0);
-const long = await channels('loud');
-check('only "needs you" moved to the long ring, on the app that has it', long.now === 'devos_needs_you_2' && long.old === 'reminders' && (await channels('done')).now === 'devos_task_1' && (await channels('quiet')).now === 'devos_updates_1');
-addToken(OLD, 1);
-check('the app before it keeps its "needs you" channel', (await channels('loud')).old === 'devos_needs_you_1');
+addToken(NEW, 3); addToken(OLD, 2);
+const voice = [await channels('loud'), await channels('done'), await channels('quiet'), await channels('silent')];
+check('the app with the voice alone gets its new channels', voice.map(c => c.now).join() === 'devos_needs_you_3,devos_task_2,devos_updates_2,devos_silent_1', voice.map(c => c.now).join(', '));
+check('the app before it keeps its channels', voice.map(c => c.old).join() === 'devos_needs_you_2,devos_task_1,devos_updates_1,devos_silent_1', voice.map(c => c.old).join(', '));
+addToken(OLD, 0);
 
 // ---- Missed: it rings twice more ----
 const MIN = 60_000;
@@ -62,7 +62,7 @@ const first = listNotices(1)[0];
 check('not before 3 minutes', (await later(2)).n === 0);
 const r1 = await later(3.1);
 check('rings again after 3 minutes, on the new app only, same words and place', r1.n === 1 && r1.sent.length === 1 && r1.sent[0].token === NEW
-  && r1.sent[0].android.notification.channel_id === 'devos_needs_you_2' && r1.sent[0].android.notification.tag === 'reminders'
+  && r1.sent[0].android.notification.channel_id === 'devos_needs_you_3' && r1.sent[0].android.notification.tag === 'reminders'
   && r1.sent[0].notification.body === 'demo: call them' && r1.sent[0].data.notice_id === String(first.id));
 check('and no second time at once', (await later(3.2)).n === 0);
 check('a second time, 7 minutes on', (await later(10.2)).n === 1);
@@ -111,7 +111,8 @@ check('the app makes exactly these channels', kinds.every(([s, id]) => new RegEx
 const clips = [...kt.matchAll(/"(devos_[a-z_]+)", NotificationManager/g)].map(m => m[1]);
 check('every channel but the silent one has its clip in the app', clips.length === 3 && clips.every(c => existsSync(`${main}res/raw/${c}.ogg`)), clips.join(', '));
 const seconds = (c: string) => Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', `${main}res/raw/${c}.ogg`]).toString());
-check('"needs you" rings for over 5 seconds', seconds('devos_needs_you') > 5, `${seconds('devos_needs_you').toFixed(1)} s`);
+// The words alone take under 3 seconds: a chime or ring before them would show here.
+check('each clip is only its words', clips.every(c => seconds(c) < 3), clips.map(c => `${c} ${seconds(c).toFixed(1)} s`).join(', '));
 check("a push for a channel the app doesn't have falls back to DevOS's sound", readFileSync(`${main}AndroidManifest.xml`, 'utf8').includes(`android:value="${channelFor('quiet', version)}"`));
 
 console.log(checks.join('\n'));

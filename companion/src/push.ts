@@ -48,15 +48,16 @@ async function accessToken(sa: Account): Promise<string> {
   return cached.token;
 }
 
-/** How it sounds on the phone (an Android channel each): DevOS's chime, then a voice (asked 2026-12-26). 'quiet' (Updates:
- *  "DevOS"), 'loud' (Needs you, pops up: "DevOS needs you"), 'done' (Task finished, pops up: "DevOS, task update"),
- *  'silent' (At night: no sound). 'loud' rings long before its words (asked 2026-12-31). The app makes the channels
- *  (Sounds.kt): a new id there is a new number and id here. */
+/** How it sounds on the phone (an Android channel each): a voice, with no chime or ring before it (asked 2027-01-01).
+ *  'quiet' (Updates: "DevOS"), 'loud' (Needs you, pops up: "DevOS needs you"), 'done' (Task finished, pops up: "DevOS, task
+ *  update"), 'silent' (At night: no sound). The app makes the channels (Sounds.kt): a new id there is a new number and id
+ *  here. */
 export type Sound = 'quiet' | 'loud' | 'done' | 'silent';
 const CHANNELS: Record<Sound, string>[] = [
   { quiet: 'updates', loud: 'reminders', done: 'task_done', silent: 'updates' },
   { quiet: 'devos_updates_1', loud: 'devos_needs_you_1', done: 'devos_task_1', silent: 'devos_silent_1' },
   { quiet: 'devos_updates_1', loud: 'devos_needs_you_2', done: 'devos_task_1', silent: 'devos_silent_1' },
+  { quiet: 'devos_updates_2', loud: 'devos_needs_you_3', done: 'devos_task_2', silent: 'devos_silent_1' },
 ];
 export const channelFor = (sound: Sound, channels: number) => (CHANNELS[channels] ?? CHANNELS.at(-1)!)[sound];
 const pops = (sound: Sound) => sound === 'loud' || sound === 'done';

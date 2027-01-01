@@ -536,3 +536,8 @@ and a project (`companion/src/ingest.ts`, adapters in `companion/src/sources/`).
   `phone/test/build_page_test.dart`; on an Android 14 emulator (`files-phone-test.ts`) a photo and a PDF, picked in Android's own
   pickers, arrived whole. Not run on the real phone yet, nor the Mac app's file picker, nor the updated steps in
   `phone-test.ts` and `phone-parity-test.ts`.
+- **Notifications start with the voice** (asked 2027-01-01: "remove the ringing before saying devos update notification",
+  for all three sounds). The chime and the long ring of "Needs you" are gone: "DevOS needs you" (1.2 s, as loud as
+  before), "DevOS, task update" and "DevOS", also with the app open. New channels (`devos_needs_you_3`, `devos_task_2`,
+  `devos_updates_2`), so what was changed for the old ones in Android's settings is back to the default. "Needs you" still
+  sounds again when missed. Tested: `push-sound-test.ts`, `phone/test/sounds_test.dart`. Not heard on the real phone yet.

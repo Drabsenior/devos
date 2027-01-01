@@ -1,16 +1,17 @@
 // Tabs in the middle of the Mac's workspace, as in an editor (asked 2026-12-29: "like we have on editors like Cursor or
 // Visual Studio Code... so I can switch between different builds and see what's going on", ADR 0037). A tab is a build,
 // a conversation, an investigation or a Claude Code session; its key is the one its own window would have (windows.dart).
-// Running builds get one by themselves. The first tab is the note box and can't be closed. A tab is tinted with how it
-// is doing (asked 2026-12-31): needs you, running, or finished, failed or stopped until you've looked.
+// Running builds get one by themselves. The first tab is the note box and can't be closed. A tab is filled with the
+// colour of how it is doing (asked 2026-12-31, made solid and bright 2027-01-01): needs you, running, or finished, failed
+// or stopped until you've looked. The one you're on stands taller than the others, outlined.
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import 'activities_screen.dart' show ActivityScreen;
 import 'live_screen.dart' show LiveSessionScreen, liveActive;
+import 'look.dart' show rounded;
 import 'note_screen.dart' show NoteScreen;
-import 'sessions.dart' show sessionWord;
 import 'screens.dart' show TaskScreen;
 import 'store.dart';
 import 'windows.dart' show windowName, windowPage;
@@ -29,16 +30,15 @@ String? tabKeyOf(Widget page) => switch (page) {
 
 /// How a tab is doing, as its colour says it. The last three are over: their colour goes once you've looked.
 enum TabState {
-  needsYou('needs_you'),
-  running('running'),
-  finished('merged'),
-  failed('failed'),
-  stopped('interrupted');
+  needsYou(Color(0xFFFFC400), Colors.black),
+  running(Color(0xFF2962FF), Colors.white),
+  finished(Color(0xFF00C853), Colors.black),
+  failed(Color(0xFFD50000), Colors.white),
+  stopped(Color(0xFFAA00FF), Colors.white);
 
-  const TabState(this.status);
-  /// The build status whose colour it shares, so a colour means the same here as in the lists (sessions.dart; [stopped]
-  /// is grey, see [TabStrip]).
-  final String status;
+  const TabState(this.color, this.ink);
+  /// What fills the tab, and what is written on it. Fixed, so they stay bright whatever the look (look.dart) is.
+  final Color color, ink;
   bool get over => index >= finished.index;
 }
 
@@ -233,7 +233,7 @@ class _TabNavigatorState extends NavigatorState {
 const _icons = {'task': Icons.play_circle_outline, 'note': Icons.forum_outlined, 'activity': Icons.manage_search, 'live': Icons.terminal};
 
 /// The row of tabs above the middle. Each title starts with how it is doing, as its own window's would: ● working,
-/// ✋ waiting for you, ✓ finished, ■ stopped, ✕ failed, and the whole tab is tinted to match ([TabState]). Close with ×, a
+/// ✋ waiting for you, ✓ finished, ■ stopped, ✕ failed, and the whole tab is filled to match ([TabState]). Close with ×, a
 /// middle click or ⌘W; ⌃Tab goes round them.
 class TabStrip extends StatefulWidget {
   const TabStrip({super.key, required this.tabs, required this.onPick, required this.onClose});
@@ -275,22 +275,24 @@ class _TabStripState extends State<TabStrip> {
     _reveal();
     final theme = Theme.of(context);
     final store = widget.tabs.store;
-    Widget one(String? key, IconData icon, String label, String tip, [Color? tint]) {
+    Widget one(String? key, IconData icon, String label, String tip, [TabState? state]) {
       final on = key == widget.tabs.selected;
-      final color = on || tint != null ? theme.colorScheme.onSurface : theme.colorScheme.onSurfaceVariant;
-      // The one you're on keeps its line on top, and a stronger tint.
-      final ground = on ? theme.colorScheme.surface : theme.colorScheme.surfaceContainerLow;
+      final color = state?.ink ?? (on ? theme.colorScheme.onSurface : theme.colorScheme.onSurfaceVariant);
       return GestureDetector(
         key: _keys.putIfAbsent(key, GlobalKey.new),
         onTertiaryTapUp: key == null ? null : (_) => widget.onClose(key),
         child: Container(
           constraints: const BoxConstraints(maxWidth: 230),
+          // The one you're on stands taller than the others, with an outline and a shadow under it.
+          margin: EdgeInsets.fromLTRB(2, on ? 2 : 8, 2, 4),
           decoration: BoxDecoration(
-            color: tint == null ? (on ? ground : null) : Color.alphaBlend(tint.withValues(alpha: on ? 0.34 : 0.24), ground),
-            border: Border(
-              top: BorderSide(color: on ? theme.colorScheme.primary : Colors.transparent, width: 2),
-              right: BorderSide(color: theme.colorScheme.outlineVariant),
+            color: state?.color ?? (on ? theme.colorScheme.surface : null),
+            borderRadius: rounded(context, 8),
+            border: Border.all(
+              width: on ? 3 : 1,
+              color: on ? theme.colorScheme.onSurface : (state == null ? theme.colorScheme.outlineVariant : Colors.transparent),
             ),
+            boxShadow: on ? const [BoxShadow(color: Color(0x80000000), blurRadius: 6, offset: Offset(0, 2))] : null,
           ),
           child: Tooltip(
             message: tip,
@@ -298,23 +300,26 @@ class _TabStripState extends State<TabStrip> {
             child: Material(
               type: MaterialType.transparency,
               child: InkWell(
+              borderRadius: rounded(context, 6),
               onTap: () => widget.onPick(key),
               child: Padding(
-                padding: EdgeInsets.only(left: 12, right: key == null ? 14 : 4),
+                // Less where the outline is thicker, so the outline itself moves nothing.
+                padding: EdgeInsets.only(left: on ? 9 : 11, right: (key == null ? 13 : 3) - (on ? 2 : 0)),
                 child: Row(mainAxisSize: MainAxisSize.min, children: [
-                  Icon(icon, size: 15, color: on ? theme.colorScheme.primary : color),
+                  Icon(icon, size: 15, color: on && state == null ? theme.colorScheme.primary : color),
                   const SizedBox(width: 6),
                   Flexible(
                     child: Text(label,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodySmall?.copyWith(color: color, fontWeight: on ? FontWeight.w600 : null)),
+                        style: theme.textTheme.bodySmall?.copyWith(color: color, fontWeight: on ? FontWeight.w700 : null)),
                   ),
                   if (key != null) ...[
                     const SizedBox(width: 4),
                     IconButton(
                       tooltip: 'Close (⌘W)',
                       iconSize: 14,
+                      color: color,
                       padding: EdgeInsets.zero,
                       constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
                       style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
@@ -331,15 +336,13 @@ class _TabStripState extends State<TabStrip> {
       );
     }
 
-    Color? tintOf(WorkTab t) {
+    TabState? shownState(WorkTab t) {
       final state = tabState(store, t.key);
-      if (state == null || (state.over && t.looked)) return null;
-      // Stopped is amber in the lists, beside the word: here there is only the colour, and amber has to mean you.
-      return state == TabState.stopped ? theme.colorScheme.onSurfaceVariant : sessionWord(context, {'status': state.status}).$2;
+      return state != null && state.over && t.looked ? null : state;
     }
 
     return Container(
-      height: 36,
+      height: 42,
       color: theme.colorScheme.surfaceContainerLow,
       child: Listener(
         // A mouse wheel only goes up and down: here that moves along the row.
@@ -355,7 +358,7 @@ class _TabStripState extends State<TabStrip> {
             for (final t in widget.tabs.tabs)
               () {
                 final (title, subtitle) = windowName(store, t.key);
-                return one(t.key, _icons[t.key.substring(0, t.key.indexOf(':'))]!, title, subtitle.isEmpty ? title : '$title\n$subtitle', tintOf(t));
+                return one(t.key, _icons[t.key.substring(0, t.key.indexOf(':'))]!, title, subtitle.isEmpty ? title : '$title\n$subtitle', shownState(t));
               }(),
           ]),
         ),

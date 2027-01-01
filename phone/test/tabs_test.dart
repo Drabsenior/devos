@@ -1,8 +1,12 @@
 // The tabs in the middle of the Mac's workspace (ADR 0037): running builds get one by themselves, chats and sessions
 // when you open them.
+// SHOTS=<folder> flutter test --update-goldens test/tabs_test.dart saves pictures of the row, dark and light.
+import 'dart:io';
+
 import 'package:devos_phone/compose.dart';
 import 'package:devos_phone/desktop_shell.dart';
 import 'package:devos_phone/live_screen.dart';
+import 'package:devos_phone/look.dart';
 import 'package:devos_phone/note_screen.dart';
 import 'package:devos_phone/screens.dart';
 import 'package:devos_phone/store.dart';
@@ -73,12 +77,86 @@ Future<void> _settle(WidgetTester t) async {
   }
 }
 
-/// The colour a tab is tinted with; null: none.
-Color? _tint(WidgetTester t, String title) =>
-    (t.widget<Container>(find.ancestor(of: _tab(title), matching: find.byType(Container)).first).decoration as BoxDecoration).color;
+/// A tab's own box (its colour, its outline).
+Finder _box(String title) => find.ancestor(of: _tab(title), matching: find.byType(Container)).first;
+BoxDecoration _decoration(WidgetTester t, String title) => t.widget<Container>(_box(title)).decoration as BoxDecoration;
+
+/// The colour a tab is filled with; null: none.
+Color? _tint(WidgetTester t, String title) => _decoration(t, title).color;
 
 void main() {
-  testWidgets('a tab is tinted with how it is doing; what is over stays so until you look', (t) async {
+  setUpAll(() async {
+    if (Platform.environment['SHOTS'] == null) return;
+    final root = File(Platform.resolvedExecutable).parent.parent.parent.parent.parent.path;   // flutter/bin/cache/…
+    final fonts = [for (final p in [root, '${Platform.environment['HOME']}/Development/flutter/bin/cache']) Directory('$p/artifacts/material_fonts')].firstWhere((d) => d.existsSync());
+    Future<ByteData> read(String f) async => ByteData.sublistView(File('${fonts.path}/$f').readAsBytesSync());
+    await (FontLoader('Roboto')..addFont(read('Roboto-Regular.ttf'))..addFont(read('Roboto-Medium.ttf'))..addFont(read('Roboto-Bold.ttf'))).load();
+    await (FontLoader('MaterialIcons')..addFont(read('MaterialIcons-Regular.otf'))).load();
+  });
+
+  testWidgets('each state has its own solid colour, and the tab you are on stands out', (t) async {
+    final (store, _) = await _open(t, (s) {
+      for (final (i, name) in ['Working', 'Done', 'Broke', 'Halted'].indexed) {
+        s.task('a$i', 'running', prompt: name);
+      }
+      s.task('a4', 'waiting_you', prompt: 'Asks');
+    });
+    store.task('a1', 'done');
+    store.task('a2', 'failed');
+    store.task('a3', 'interrupted');
+    await _settle(t);
+    final titles = ['● Working', '✓ Done', '✕ Broke', '■ Halted', '✋ Asks'];
+    expect([for (final x in titles) _tint(t, x)], [for (final s in [TabState.running, TabState.finished, TabState.failed, TabState.stopped, TabState.needsYou]) s.color]);
+
+    // On a running one: still its colour, but taller than the others, outlined, with a shadow.
+    await t.tap(_tab('● Working'));
+    await _settle(t);
+    final on = _decoration(t, '● Working'), off = _decoration(t, '✓ Done');
+    expect(on.color, TabState.running.color);
+    final dark = Theme.of(t.element(find.byType(Workspace))).colorScheme.onSurface;
+    expect((on.border as Border).top, BorderSide(color: dark, width: 3));
+    expect((off.border as Border).top.color, Colors.transparent);
+    expect(on.boxShadow, isNotEmpty);
+    expect(off.boxShadow, isNull);
+    final plate = find.byType(DecoratedBox);
+    double height(String title) => t.getSize(find.descendant(of: _box(title), matching: plate).first).height;
+    expect(height('● Working'), greaterThan(height('✓ Done')));
+    // The thicker outline takes no more room: picking a tab doesn't move the ones after it.
+    final before = t.getTopLeft(_tab('✕ Broke'));
+    await t.tap(_tab('✓ Done'));
+    await _settle(t);
+    expect(t.getTopLeft(_tab('✕ Broke')), before);
+    expect(t.takeException(), isNull);
+  });
+
+  for (final brightness in Brightness.values) {
+    testWidgets('picture of the row, ${brightness.name}', (t) async {
+      final dir = Platform.environment['SHOTS'];
+      SharedPreferences.setMockInitialValues({});
+      t.view.devicePixelRatio = 2;
+      t.view.physicalSize = const Size(3000, 1400);
+      addTearDown(t.view.reset);
+      final store = _Mac()..synced = true;
+      for (final (i, name) in ['Working', 'Done', 'Broke', 'Halted'].indexed) {
+        store.task('a$i', 'running', prompt: 'Build: $name');
+      }
+      store.task('a4', 'waiting_you', prompt: 'Build: Asks you');
+      await t.pumpWidget(MaterialApp(debugShowCheckedModeBanner: false, theme: lookTheme(const Look(), brightness), home: Scaffold(body: Workspace(store: store))));
+      await _settle(t);
+      store.task('a1', 'done');
+      store.task('a2', 'failed');
+      store.task('a3', 'interrupted');
+      await _settle(t);
+      for (final (name, tab) in [('new', 'New note'), ('running', '● Build: Working')]) {
+        await t.tap(_tab(tab));
+        await _settle(t);
+        if (dir != null) await expectLater(find.byType(MaterialApp), matchesGoldenFile('$dir/tabs-${brightness.name}-$name.png'));
+      }
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  testWidgets('a tab is filled with how it is doing; what is over stays so until you look', (t) async {
     final (store, key) = await _open(t, (s) {
       s.task('a1', 'running', prompt: 'One');
       s.task('a2', 'running', prompt: 'Two');
@@ -95,9 +173,7 @@ void main() {
     store.task('a3', 'interrupted');
     await _settle(t);
     final finished = _tint(t, '✓ One'), failed = _tint(t, '✕ Two'), stopped = _tint(t, '■ Three');
-    expect({running, needs, finished, failed}, hasLength(4));
-    expect(stopped, isNotNull);
-    expect(stopped, isNot(needs));
+    expect({running, needs, finished, failed, stopped}, hasLength(5));
 
     // Looked at, then left: no colour any more. The others keep theirs.
     await t.tap(_tab('✓ One'));

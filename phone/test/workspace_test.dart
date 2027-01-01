@@ -99,7 +99,7 @@ void main() {
     expect(find.text('closed before the pick'), findsNothing);
   });
 
-  testWidgets('session and week stay on top, whatever is open; the arrow shows the rest, in a wide and in the smallest window', (tester) async {
+  testWidgets('session and week stay under the chats, whatever is open; the arrow shows the rest, in a wide and in the smallest window', (tester) async {
     SharedPreferences.setMockInitialValues({});
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1400, 900);
@@ -125,6 +125,10 @@ void main() {
     Finder stat(String t) => find.descendant(of: find.byType(StatsBar), matching: find.text(t)).hitTestable();
     expect(stat('57%'), findsOneWidget);
     expect(stat('91%'), findsOneWidget);
+    final bar = tester.getRect(find.byType(StatsBar));
+    expect(bar.left, 0);
+    expect(bar.bottom, 900);
+    expect(bar.top, greaterThan(tester.getBottomLeft(find.text('CHATS')).dy));
     expect(stat('Tokens today'), findsNothing);
     expect(stat('Needs you'), findsNothing);
     await tester.tap(find.byTooltip('More numbers'));
@@ -147,9 +151,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('New note in demo'), findsOneWidget);
     shown();
-    // The smallest window, less the icon bar: two rows, nothing hidden.
+    // The smallest window, less the icon bar: everything still fits.
     tester.view.physicalSize = const Size(938, 640);
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Column(children: [StatsBar(store: store, open: (_) {}, onNeeds: () {})]))));
     await tester.pumpAndSettle();
     shown();   // unfolded still: it is kept
     await tester.tap(find.byTooltip('Only session and week'));

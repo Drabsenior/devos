@@ -1,5 +1,5 @@
 // The Mac app's left bar (asked 2026-12-30: "manager overview notes and things like that i want an option to expand them"):
-// icons, or with their names; and the numbers the top bar folds away unfold there too.
+// icons, or with their names; and the numbers the Workspace's stats fold away unfold there too.
 // SHOTS=<folder> flutter test --update-goldens test/left_bar_test.dart saves pictures, with a pop-up in the corner.
 import 'dart:io';
 

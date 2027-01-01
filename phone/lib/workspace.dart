@@ -2,7 +2,7 @@
 // chats on the left; in the middle a note box, also with a project picked (a new chat until 2026-12-31; no project is
 // opened by itself, asked 2026-12-28), with tabs above it for the builds, chats and sessions you have open (tabs.dart);
 // on the right your notes (the picked project's), the project's threads and due dates, what changed, and what's running
-// everywhere; a terminal in the project's folder at the bottom (⌃`). Over all of it, always, the stats (stats_bar.dart). The
+// everywhere; a terminal in the project's folder at the bottom (⌃`). Under the chats, always, the stats (stats_bar.dart). The
 // buttons for the terminal and the side panel are in the middle's bottom right corner (asked 2026-12-30).
 
 import 'package:flutter/material.dart';
@@ -317,14 +317,7 @@ class WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
               SizedBox(width: 340, child: _rightPanel(theme)),
             ],
           ]);
-          return Focus(
-            focusNode: _focus,
-            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              StatsBar(store: store, open: _push, onNeeds: showNeeds),
-              const Divider(height: 1),
-              Expanded(child: panes),
-            ]),
-          );
+          return Focus(focusNode: _focus, child: panes);
         },
       );
 
@@ -403,6 +396,8 @@ class WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                     ),
                 ]),
         ),
+        const Divider(height: 1),
+        StatsBar(store: store, open: _push, onNeeds: showNeeds),
       ]),
     );
   }

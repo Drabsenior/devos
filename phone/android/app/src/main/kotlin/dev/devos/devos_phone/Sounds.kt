@@ -1,9 +1,8 @@
 package dev.devos.devos_phone
 
-// How DevOS's notifications sound (asked 2026-12-26: "chime then voice", for everything, also with the app open): its
-// chime, then a voice; "Needs you" rings long and loud before its voice (asked 2026-12-31). The clips are
-// res/raw/devos_*.ogg, made by phone/tool/make_sounds.sh. Android plays them for a notification it shows; with the app on
-// screen it shows none, so the app plays the same sound beside its own pop-up.
+// How DevOS's notifications sound (also with the app open, asked 2026-12-26): a voice, with no chime or ring before it
+// (asked 2027-01-01). The clips are res/raw/devos_*.ogg, made by phone/tool/make_sounds.sh. Android plays them for a
+// notification it shows; with the app on screen it shows none, so the app plays the same sound beside its own pop-up.
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -23,11 +22,11 @@ object Sounds {
      *  so a new sound needs a new id here and there. */
     private class Kind(val channel: String, val name: String, val about: String, val clip: String?, val importance: Int)
     private val kinds = mapOf(
-        "loud" to Kind("devos_needs_you_2", "Needs you", "Approvals, questions and reminders: a long ring, then \"DevOS needs you\"",
+        "loud" to Kind("devos_needs_you_3", "Needs you", "Approvals, questions and reminders. The voice says \"DevOS needs you\"",
             "devos_needs_you", NotificationManager.IMPORTANCE_HIGH),
-        "done" to Kind("devos_task_1", "Task finished", "A task finished or failed. The voice says \"DevOS, task update\"",
+        "done" to Kind("devos_task_2", "Task finished", "A task finished or failed. The voice says \"DevOS, task update\"",
             "devos_task", NotificationManager.IMPORTANCE_HIGH),
-        "quiet" to Kind("devos_updates_1", "Updates", "Automatic runs, usage warnings. The voice says \"DevOS\"",
+        "quiet" to Kind("devos_updates_2", "Updates", "Automatic runs, usage warnings. The voice says \"DevOS\"",
             "devos_update", NotificationManager.IMPORTANCE_DEFAULT),
         "silent" to Kind("devos_silent_1", "At night", "What can wait until morning: no sound", null, NotificationManager.IMPORTANCE_LOW),
     )
@@ -37,8 +36,9 @@ object Sounds {
     fun createChannels(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
         // The ones before: the phone's own sound and the chime without a voice (2026-12-26), "Needs you" with the short chime
-        // (2026-12-31).
-        for (old in listOf("reminders", "updates", "task_done", "devos_needs_you_1")) nm.deleteNotificationChannel(old)
+        // (2026-12-31), the voice after a chime or a ring (2027-01-01).
+        for (old in listOf("reminders", "updates", "task_done", "devos_needs_you_1", "devos_needs_you_2", "devos_task_1",
+            "devos_updates_1")) nm.deleteNotificationChannel(old)
         for (k in kinds.values) nm.createNotificationChannel(NotificationChannel(k.channel, k.name, k.importance).apply {
             description = k.about
             if (k.clip == null) setSound(null, null)
@@ -56,7 +56,7 @@ object Sounds {
         configs.any { it.clientAudioSource == MediaRecorder.AudioSource.MIC || it.clientAudioSource == MediaRecorder.AudioSource.DEFAULT }
 
     private var watching = false
-    /** "Needs you" rings for seconds: a voice memo started meanwhile would have it in its words, so it stops there. */
+    /** A voice memo started while a sound plays would have it in its words, so it stops there. */
     private fun stopForRecording(am: AudioManager) {
         if (watching) return
         watching = true

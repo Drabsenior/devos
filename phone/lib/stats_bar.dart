@@ -1,7 +1,7 @@
-// The numbers that matter, always on top of the Mac app's main page, whatever is open under them (asked 2026-12-28: "I always
-// want them to show on the main page, not somewhere else"): the Claude plan's session and week. The arrow beside them shows
-// the rest (asked 2026-12-30: those two "are important ... to be visible in front"): what DevOS spent today, and what runs,
-// waits for you, is ready to review and is due. Each opens its page. The left bar unfolds the same ones (desktop_shell.dart).
+// The Claude plan's session and week, always in sight on the Mac's workspace, under the chats on the left (asked 2026-12-31;
+// on top of the page until then: "important ... to be visible in front"). The arrow beside them shows the rest, above
+// them: what DevOS spent today, and what runs, waits for you, is ready to review and is due. Each opens its page. The left
+// bar unfolds the same ones (desktop_shell.dart).
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -87,44 +87,63 @@ class _StatsBarState extends State<StatsBar> {
       return _Stat(label: label, value: pct == null ? '–' : '${pct.round()}%', sub: _resets(x), color: color, bar: pct == null ? 0 : (pct / 100).clamp(0, 1).toDouble(), onTap: usage);
     }
 
-    final stats = [
-      plan('Claude session', w('five_hour')),
-      plan('Claude week', w('seven_day')),
-      if (_all)
-        for (final n in otherNumbers(store))
-          _Stat(
-            label: n.label, value: n.value, sub: n.sub, color: n.color,
-            onTap: switch (n.of) {
-              Num.tokens => usage,
-              Num.working || Num.review => jobs,
-              Num.needs => n.value == '0' ? null : widget.onNeeds,
-              Num.due => () => open(DueScreen(store: store)),
-            },
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+        if (_all) ...[
+          for (final n in otherNumbers(store))
+            _Number(
+              n,
+              onTap: switch (n.of) {
+                Num.tokens => usage,
+                Num.working || Num.review => jobs,
+                Num.needs => n.value == '0' ? null : widget.onNeeds,
+                Num.due => () => open(DueScreen(store: store)),
+              },
+            ),
+          const Divider(height: 8),
+        ],
+        Stack(children: [
+          plan('Claude session', w('five_hour')),
+          Positioned(
+            top: 0,
+            right: 0,
+            child: IconButton(
+              tooltip: _all ? 'Only session and week' : 'More numbers',
+              iconSize: 18,
+              visualDensity: VisualDensity.compact,
+              icon: Icon(_all ? Icons.expand_more : Icons.expand_less),
+              onPressed: _toggle,
+            ),
           ),
-    ];
-    // They share the width; a narrow window gets two rows, never a hidden stat.
-    return ColoredBox(
-      color: theme.colorScheme.surfaceContainerLow,
+        ]),
+        plan('Claude week', w('seven_day')),
+      ]),
+    );
+  }
+}
+
+/// One of the other numbers, on a line of its own.
+class _Number extends StatelessWidget {
+  const _Number(this.n, {required this.onTap});
+  final NumberNow n;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final quiet = theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant);
+    return InkWell(
+      borderRadius: rounded(context, 8),
+      onTap: onTap,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Expanded(
-            child: LayoutBuilder(builder: (context, box) {
-              final perRow = !_all || box.maxWidth >= 1150 ? stats.length : 4;
-              return Column(mainAxisSize: MainAxisSize.min, children: [
-                for (var i = 0; i < stats.length; i += perRow)
-                  Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    for (var j = i; j < i + perRow; j++) Expanded(child: j < stats.length ? stats[j] : const SizedBox.shrink()),
-                  ]),
-              ]);
-            }),
-          ),
-          IconButton(
-            tooltip: _all ? 'Only session and week' : 'More numbers',
-            iconSize: 20,
-            icon: Icon(_all ? Icons.expand_less : Icons.expand_more),
-            onPressed: _toggle,
-          ),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+        child: Row(children: [
+          Text(n.label, style: quiet),
+          const SizedBox(width: 8),
+          Expanded(child: Text(n.sub, style: quiet?.copyWith(color: theme.colorScheme.outline), maxLines: 1, overflow: TextOverflow.ellipsis, textAlign: TextAlign.end)),
+          const SizedBox(width: 8),
+          Text(n.value, style: theme.textTheme.labelLarge?.copyWith(color: n.color)),
         ]),
       ),
     );

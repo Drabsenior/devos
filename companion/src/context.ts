@@ -3,7 +3,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { repoDir, linkedFolder, PROTECTED } from './folders.ts';
+import { repoDir, linkedFolder, guardedTop } from './folders.ts';
 import { db } from './db.ts';
 
 const ROOT = process.env.DEVOS_CLAUDE_PROJECTS ?? `${homedir()}/.claude/projects`;
@@ -37,9 +37,8 @@ const read = (p: string, max: number) => { try { const t = readFileSync(p, 'utf8
 export function projectKnowledge(project: string | null, max = 14_000): { text: string; memoryDir: string | null } {
   const folder = projectFolder(project);
   if (!folder) return { text: '', memoryDir: null };
-  const top = folder.startsWith(homedir() + '/') ? folder.slice(homedir().length + 1).split('/')[0] : '';
   const parts: string[] = [];
-  if (!PROTECTED.test(top)) for (const f of ['CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md']) {
+  if (!guardedTop(folder)) for (const f of ['CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md']) {
     const t = read(join(folder, f), 5_000);
     if (t) parts.push(`--- ${f}\n${t}`);
   }

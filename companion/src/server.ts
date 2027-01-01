@@ -10,7 +10,7 @@ import { FolderBusy, listProjects, startTask, startInFolder, resume, startFresh,
 import { status as macStatus, setAway, powerAction, publish as publishMac } from './power.ts';
 import { db, listTasks, pendingApprovals } from './db.ts';
 import { projectGit } from './git.ts';
-import { findRepos, linkFolder, linkAll, setBypass, setEnvOn, setEnvAll, setBypassAll } from './folders.ts';
+import { findRepos, linkFolder, linkAll, browseFolders, addFolder, reach, setBypass, setEnvOn, setEnvAll, setBypassAll } from './folders.ts';
 import { listWork, scan, actOnWork } from './sessions.ts';
 import { listThreads, threadDetail, setThread, moveThread, setThreads, buildThread, answerThread, makeBrief, scan as readThreads } from './threads.ts';
 import { listSummaries, makeSummary, todaysSummary } from './daysummary.ts';
@@ -347,6 +347,8 @@ export function makeServer(token: string) {
       }
       // Real project folders for "Look in the code" (read-only): the git repositories found, and linking one.
       if (req.method === 'GET' && url.pathname === '/api/folders') return send(res, 200, { folders: await findRepos(url.searchParams.get('fresh') === '1') });
+      if (req.method === 'GET' && url.pathname === '/api/folders/browse') { try { return send(res, 200, await browseFolders(url.searchParams.get('path') ?? '')); } catch (e) { return send(res, 422, { error: (e as Error).message }); } }
+      if (req.method === 'POST' && url.pathname === '/api/folders/add') { try { return send(res, 200, { ...await addFolder(String((await body(req)).path ?? '')), projects: listProjects(), details: projectsWithDescriptions() }); } catch (e) { return send(res, 422, { error: (e as Error).message }); } }
       if (req.method === 'POST' && url.pathname === '/api/folders/link-all') return send(res, 200, { linked: await linkAll(), projects: listProjects(), details: projectsWithDescriptions() });
       if (req.method === 'POST' && url.pathname === '/api/projects-bypass') { setBypassAll((await body(req)).on === true); emit(null, 'projects', {}); return send(res, 200, { projects: listProjects(), details: projectsWithDescriptions() }); }
       if (req.method === 'POST' && url.pathname === '/api/projects-env') { setEnvAll((await body(req)).on === true); emit(null, 'projects', {}); return send(res, 200, { projects: listProjects(), details: projectsWithDescriptions() }); }
@@ -359,6 +361,7 @@ export function makeServer(token: string) {
       if (gm && req.method === 'GET') return send(res, 200, await projectGit(gm[1]));
       const fm = url.pathname.match(/^\/api\/projects\/([a-z0-9-]{1,40})\/folder$/);
       if (fm && req.method === 'POST') { const b = await body(req);
+        if (b.path) await reach(String(b.path)).catch(() => {});   // one macOS guards is asked for first; linkFolder says what's wrong
         return send(res, 200, { folder: linkFolder(fm[1], b.path ? String(b.path) : null, b.work === true), projects: listProjects(), details: projectsWithDescriptions() }); }
       if (req.method === 'POST' && url.pathname === '/api/projects') { const b = await body(req);
         addIdeaProject(String(b.name ?? ''), String(b.description ?? '')); return send(res, 200, { projects: listProjects(), details: projectsWithDescriptions() }); }

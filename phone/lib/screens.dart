@@ -21,6 +21,7 @@ import 'project_screen.dart' show showProject;
 import 'build_page.dart';
 import 'run_status.dart';
 import 'phone_run_screen.dart';
+import 'folder_browser.dart';
 import 'project_picker.dart' show pickProject;
 import 'send_key.dart';
 import 'preview_screen.dart';
@@ -473,12 +474,23 @@ class _NewTaskSheetState extends State<NewTaskSheet> {
             Text('New task', style: Theme.of(context).textTheme.titleLarge),
             const SizedBox(height: 12),
             DropdownButtonFormField<String>(
+              key: ValueKey(_project),   // shows one picked from a folder
               initialValue: _project,
               decoration: const InputDecoration(labelText: 'Project'),
               items: [for (final p in projects) DropdownMenuItem(value: p, child: Text(p))],
               onChanged: (v) => setState(() => _project = v),
             ),
-            const SizedBox(height: 12),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                icon: const Icon(Icons.folder_open, size: 18),
+                label: const Text('Folder on your Mac…'),
+                onPressed: () async {
+                  final n = await pickFolder(context, widget.store, needsCode: true);
+                  if (n != null && mounted) setState(() => _project = n);
+                },
+              ),
+            ),
             WhereChoice(onChanged: () => setState(() {})),
             const SizedBox(height: 12),
             SendKey(
@@ -553,7 +565,7 @@ bool canMoveTask(Json t) => t['moved_to'] == null && t['done_at'] == null && !fo
 Future<String?> moveTask(BuildContext context, Store store, Json t) async {
   final m = ScaffoldMessenger.of(context), id = t['id'] as String, from = t['project'] as String;
   store.refreshProjects();   // one just opened to tasks
-  final to = await pickProject(context, store, current: from, only: {...store.projects, from});
+  final to = await pickProject(context, store, current: from, only: {...store.projects, from}, tasks: true);
   if (to == null || !context.mounted) return null;
   var inFolder = t['folder'] != null;   // where it worked before, unless changed here
   if (t['status'] != 'queued') {

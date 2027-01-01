@@ -344,6 +344,61 @@ class LookTextScaler extends TextScaler {
   int get hashCode => Object.hash(device, times);
 }
 
+/// A text field's outline: [short] round while it is one line, and less round the taller it gets, down to [tall]
+/// (asked 2026-12-31: "for bigger text areas more smaller roundedness").
+class FieldBorder extends OutlineInputBorder {
+  FieldBorder({super.borderSide, super.gapPadding, required this.short, required this.tall})
+      : super(borderRadius: BorderRadius.circular(short));
+  final double short, tall;
+
+  /// One line at the usual text size is about 50 high; from 96 on it is a text area.
+  double cornerFor(double height) => short + (tall - short) * ((height - 60) / 36).clamp(0.0, 1.0);
+
+  OutlineInputBorder _at(Rect rect) =>
+      OutlineInputBorder(borderSide: borderSide, gapPadding: gapPadding, borderRadius: BorderRadius.circular(cornerFor(rect.height)));
+
+  @override
+  Path getInnerPath(Rect rect, {TextDirection? textDirection}) => _at(rect).getInnerPath(rect, textDirection: textDirection);
+
+  @override
+  Path getOuterPath(Rect rect, {TextDirection? textDirection}) => _at(rect).getOuterPath(rect, textDirection: textDirection);
+
+  @override
+  void paintInterior(Canvas canvas, Rect rect, Paint paint, {TextDirection? textDirection}) =>
+      _at(rect).paintInterior(canvas, rect, paint, textDirection: textDirection);
+
+  @override
+  void paint(Canvas canvas, Rect rect, {double? gapStart, double gapExtent = 0, double gapPercentage = 0, TextDirection? textDirection}) => _at(rect)
+      .paint(canvas, rect, gapStart: gapStart, gapExtent: gapExtent, gapPercentage: gapPercentage, textDirection: textDirection);
+
+  @override
+  FieldBorder copyWith({BorderSide? borderSide, BorderRadius? borderRadius, double? gapPadding}) =>
+      FieldBorder(borderSide: borderSide ?? this.borderSide, gapPadding: gapPadding ?? this.gapPadding, short: short, tall: tall);
+
+  @override
+  FieldBorder scale(double t) => FieldBorder(borderSide: borderSide.scale(t), gapPadding: gapPadding, short: short * t, tall: tall * t);
+
+  FieldBorder _between(FieldBorder a, FieldBorder b, double t) => FieldBorder(
+      borderSide: BorderSide.lerp(a.borderSide, b.borderSide, t),
+      gapPadding: b.gapPadding,
+      short: a.short + (b.short - a.short) * t,
+      tall: a.tall + (b.tall - a.tall) * t);
+
+  // Without these, the change to the focused outline would go through a plain one.
+  @override
+  ShapeBorder? lerpFrom(ShapeBorder? a, double t) => a is FieldBorder ? _between(a, this, t) : super.lerpFrom(a, t);
+
+  @override
+  ShapeBorder? lerpTo(ShapeBorder? b, double t) => b is FieldBorder ? _between(this, b, t) : super.lerpTo(b, t);
+
+  @override
+  bool operator ==(Object other) =>
+      other is FieldBorder && other.borderSide == borderSide && other.gapPadding == gapPadding && other.short == short && other.tall == tall;
+
+  @override
+  int get hashCode => Object.hash(borderSide, gapPadding, short, tall);
+}
+
 ThemeData lookTheme(Look look, Brightness b) {
   final variant = switch (look.strength) {
     'muted' => DynamicSchemeVariant.neutral,
@@ -360,8 +415,8 @@ ThemeData lookTheme(Look look, Brightness b) {
   RoundedRectangleBorder r(double x) => RoundedRectangleBorder(borderRadius: BorderRadius.circular(sizes.corner(x)));
   // Pills stay pills until the corners get smaller than they come; then they square off with the rest.
   OutlinedBorder pill(double x) => sizes.corners >= 1 ? const StadiumBorder() : r(x);
-  OutlineInputBorder field([BorderSide side = BorderSide.none]) =>
-      OutlineInputBorder(borderRadius: BorderRadius.circular(sizes.corner(28)), borderSide: side);
+  // The theme's outline wins over a `border:` given to one field, so the corners are decided here.
+  FieldBorder field([BorderSide side = BorderSide.none]) => FieldBorder(short: sizes.corner(28), tall: sizes.corner(12), borderSide: side);
   final s = look.spacing;
   final usualGaps = s == 1;
 

@@ -18,7 +18,7 @@ import { homedir } from 'node:os';
 import { extname } from 'node:path';
 import { db, now, getTask, type Task } from './db.ts';
 import { emit } from './events.ts';
-import { absPath, linkedFolder, PROTECTED, repoDir, SECRET } from './folders.ts';
+import { absPath, linkedFolder, guardedTop, repoDir, SECRET } from './folders.ts';
 import { devLog, devServers, onDevosPath, openPath, startDev, type DevServer } from './preview.ts';
 
 db.exec(`create table if not exists tunings (id text primary key, chat_id text, task_id text, project text, title text not null, page text,
@@ -63,7 +63,7 @@ const HOME = homedir();
 function sampleFile(path: string, folder: string | null): string {
   const p = absPath(folder ?? HOME, path), m = mediaOf(p);
   if (!m) throw new Error(`${path} isn't a sound, picture or font file`);
-  if (SECRET.test(p) || (p.startsWith(`${HOME}/`) && PROTECTED.test(p.slice(HOME.length + 1).split('/')[0]))) throw new Error(`${path} can't be shown from there: copy it into the project or a temporary folder`);
+  if (SECRET.test(p) || guardedTop(p)) throw new Error(`${path} can't be shown from there: copy it into the project or a temporary folder`);
   if (!existsSync(p)) throw new Error(`there is no file ${p}`);
   const real = realpathSync(p); if (!mediaOf(real) || !statSync(real).isFile()) throw new Error(`${path} isn't a sound, picture or font file`);
   if (statSync(real).size > 25 << 20) throw new Error(`${path} is over 25 MB`);

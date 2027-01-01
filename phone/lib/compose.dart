@@ -712,9 +712,7 @@ class _ComposeState extends State<_Compose> {
             textCapitalization: TextCapitalization.sentences,
             decoration: InputDecoration(
               hintText: rec ? 'Listening… click stop (or ⌘⇧D) when done' : 'Type or talk…',
-              border: OutlineInputBorder(borderRadius: rounded(context, 14)),
               contentPadding: const EdgeInsets.all(16),
-              suffixIcon: AttachButton(store: widget.store, box: _text, enabled: !rec && !_busy),
             ),
           )),
           if (_text.files.isNotEmpty && !rec) _sayWords(),
@@ -737,6 +735,8 @@ class _ComposeState extends State<_Compose> {
                       ClaudeChip(store: widget.store, chat: true, draft: _chatPick, onDraft: (p) => setState(() => _chatPick = p)),
                     ]),
             ),
+            // Down here with the others: inside a tall box it floated halfway up its side.
+            AttachButton(store: widget.store, box: _text, enabled: !rec && !_busy),
             IconButton(
               tooltip: rec ? 'Stop' : 'Record',
               onPressed: _busy || _text.files.isNotEmpty ? null : talk,   // with files, what you say goes into the box

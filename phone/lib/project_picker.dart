@@ -2,6 +2,7 @@
 // Many projects have similar names (taxi-pay-…), so each shows its folder, and a search box narrows them.
 import 'package:flutter/material.dart';
 
+import 'folder_browser.dart';
 import 'ideas_screen.dart' show projectLabel, general;
 import 'look.dart';
 import 'store.dart';
@@ -42,17 +43,18 @@ class ProjectButton extends StatelessWidget {
 
 /// Every project, to move something to. [more] adds names only known from elsewhere (threads from a folder that
 /// isn't a project yet); [only] lists just these (a build goes where tasks can work). Returns the one picked, or null.
-Future<String?> pickProject(BuildContext context, Store store, {required String current, Iterable<String> more = const [], Iterable<String>? only, String title = 'Move to project'}) =>
+Future<String?> pickProject(BuildContext context, Store store, {required String current, Iterable<String> more = const [], Iterable<String>? only, String title = 'Move to project', bool tasks = false}) =>
     showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (_) => _ProjectPicker(store: store, current: current, more: more.toSet(), only: only?.toSet(), title: title),
+      builder: (_) => _ProjectPicker(store: store, current: current, more: more.toSet(), only: only?.toSet(), title: title, tasks: tasks),
     );
 
 class _ProjectPicker extends StatefulWidget {
-  const _ProjectPicker({required this.store, required this.current, required this.more, required this.title, this.only});
+  const _ProjectPicker({required this.store, required this.current, required this.more, required this.title, required this.tasks, this.only});
   final String title;
+  final bool tasks;   // what moves is a task: a folder picked for it must be one tasks can work in
   final Store store;
   final String current;
   final Set<String> more;
@@ -155,6 +157,11 @@ class _ProjectPickerState extends State<_ProjectPicker> {
         ),
         Expanded(
           child: ListView(controller: scroll, children: [
+            if (q.isEmpty)
+              FolderTile(onTap: () async {
+                final n = await pickFolder(context, widget.store, needsCode: widget.tasks);
+                if (n != null && context.mounted) Navigator.pop(context, n == widget.current ? null : n);
+              }),
             if (recent.isNotEmpty) ...[head('Lately'), for (final n in recent) tile(n), head('All projects')],
             for (final n in rest) tile(n),
             if (rest.isEmpty && recent.isEmpty) Padding(padding: const EdgeInsets.all(24), child: Text(widget.only == null || widget.title != 'Move to project' ? 'No project matches.' : 'No project matches. Only projects with "Tasks can work here" on are listed: turn it on from the project\'s page.')),

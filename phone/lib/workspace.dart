@@ -2,11 +2,12 @@
 // chats on the left; in the middle a note box, also with a project picked (a new chat until 2026-12-31; no project is
 // opened by itself, asked 2026-12-28), with tabs above it for the builds, chats and sessions you have open (tabs.dart);
 // on the right your notes (the picked project's), the project's threads and due dates, what changed, and what's running
-// everywhere; a terminal in the project's folder at the bottom (⌃`). Over all of it, always, the stats (stats_bar.dart). The
+// everywhere; a terminal in the project's folder at the bottom (⌃`). Under the chats, always, the stats (stats_bar.dart). The
 // buttons for the terminal and the side panel are in the middle's bottom right corner (asked 2026-12-30).
 
 import 'package:flutter/material.dart';
 
+import 'folder_browser.dart';
 import 'activities_screen.dart' show ActivityScreen, ActivitiesScreen;
 import 'compose.dart' show NoteBox;
 import 'ideas_screen.dart' show DoneScreen, addedLabel, byRecent, inDone, lastActive, onList, priorityIcons, projectLabel, statusLabel;
@@ -116,6 +117,14 @@ class WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     } catch (_) {}
   }
 
+  /// A project that isn't listed: pick its folder, and the note box is for it.
+  Future<void> _openFolder() async {
+    final n = await pickFolder(context, store);
+    if (n == null || !mounted) return;
+    await _loadProjects();
+    if (mounted) _goHome(n);
+  }
+
   // ---- what the shell's shortcuts call ----
   void toggleTerminal() => setState(() => _terminal = !_terminal);
   /// ⌘L and the + over the chats: to the note box, for this project (a note can be made a chat).
@@ -162,8 +171,8 @@ class WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   bool get _hasCode => _proj?['folder'] != null;
 
   void _pickProject(String name) {
-    if (name == _home && _open == null) return;
-    _goHome(name);
+    // Picked again on its own note box: no project any more.
+    _goHome(name == _home && _open == null ? null : name);
   }
 
   /// Picked in a list: its tab, on its own page (not on a diff left open above it).
@@ -317,14 +326,7 @@ class WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
               SizedBox(width: 340, child: _rightPanel(theme)),
             ],
           ]);
-          return Focus(
-            focusNode: _focus,
-            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              StatsBar(store: store, open: _push, onNeeds: showNeeds),
-              const Divider(height: 1),
-              Expanded(child: panes),
-            ]),
-          );
+          return Focus(focusNode: _focus, child: panes);
         },
       );
 
@@ -360,13 +362,24 @@ class WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       color: theme.colorScheme.surfaceContainerLow,
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
+          // As wide as a picked row, with its magnifier and words in line with the rows' icons and names.
+          padding: const EdgeInsets.fromLTRB(6, 10, 6, 6),
           child: TextField(
-            decoration: const InputDecoration(isDense: true, prefixIcon: Icon(Icons.search, size: 18), hintText: 'Projects', contentPadding: EdgeInsets.symmetric(vertical: 8)),
+            decoration: const InputDecoration(
+              isDense: true,
+              prefixIcon: Icon(Icons.search, size: 18),
+              prefixIconConstraints: BoxConstraints(minWidth: 38, minHeight: 36),
+              hintText: 'Projects',
+              contentPadding: EdgeInsets.only(top: 8, bottom: 8, right: 10),
+            ),
             onChanged: (v) => setState(() => _filter = v),
           ),
         ),
-        _Head('PROJECTS', trailing: IconButton(tooltip: 'Reload the list', iconSize: 16, visualDensity: VisualDensity.compact, icon: const Icon(Icons.refresh), onPressed: _loadProjects)),
+        _Head('PROJECTS',
+            trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+              IconButton(tooltip: 'Folder on your Mac', iconSize: 16, visualDensity: VisualDensity.compact, icon: const Icon(Icons.folder_open), onPressed: _openFolder),
+              IconButton(tooltip: 'Reload the list', iconSize: 16, visualDensity: VisualDensity.compact, icon: const Icon(Icons.refresh), onPressed: _loadProjects),
+            ])),
         Expanded(
           flex: 4,
           child: ListView(padding: const EdgeInsets.only(bottom: 8), children: [
@@ -380,6 +393,7 @@ class WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                 title: p['name'] as String,
                 sub: (p['folder'] as String?)?.replaceFirst(RegExp(r'^/Users/[^/]+'), '~'),
                 onTap: () => _pickProject(p['name'] as String),
+                onClear: p['name'] == _project ? () => _goHome(null) : null,
               ),
           ]),
         ),
@@ -403,6 +417,8 @@ class WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                     ),
                 ]),
         ),
+        const Divider(height: 1),
+        StatsBar(store: store, open: _push, onNeeds: showNeeds),
       ]),
     );
   }
@@ -793,12 +809,13 @@ class _Head extends StatelessWidget {
 }
 
 class _Row extends StatelessWidget {
-  const _Row({required this.selected, required this.leading, required this.title, this.sub, required this.onTap});
+  const _Row({required this.selected, required this.leading, required this.title, this.sub, required this.onTap, this.onClear});
   final bool selected;
   final Widget leading;
   final String title;
   final String? sub;
   final VoidCallback onTap;
+  final VoidCallback? onClear;   // the picked project: not picked any more
 
   @override
   Widget build(BuildContext context) {
@@ -823,6 +840,8 @@ class _Row extends StatelessWidget {
                     Text(sub!, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.outline)),
                 ]),
               ),
+              if (onClear != null)
+                IconButton(tooltip: 'Clear the picked project', iconSize: 16, visualDensity: VisualDensity.compact, icon: const Icon(Icons.close), onPressed: onClear),
             ]),
           ),
         ),

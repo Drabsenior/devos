@@ -4,14 +4,13 @@
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { CLAUDE_BIN, DATA, agentEnv } from './config.ts';
 import { db, now } from './db.ts';
 import { emit } from './events.ts';
 import { getIdea } from './ideas.ts';
 import { memoryDirFor, projectFolder, type Ref } from './context.ts';
-import { PROTECTED } from './folders.ts';
+import { guardedTop } from './folders.ts';
 
 
 
@@ -36,8 +35,7 @@ function filesOf(folder: string): string[] {
 function candidates(project: string, text: string) {
   const have = words(text);
   const folder = projectFolder(project);
-  const top = folder?.startsWith(homedir() + '/') ? folder.slice(homedir().length + 1).split('/')[0] : '';
-  const files = folder && !PROTECTED.test(top) ? filesOf(folder).map(f => ({ f, n: overlap(have, f.replace(/\.[a-z]+$/i, '')) })).filter(x => x.n > 0)
+  const files = folder && !guardedTop(folder) ? filesOf(folder).map(f => ({ f, n: overlap(have, f.replace(/\.[a-z]+$/i, '')) })).filter(x => x.n > 0)
     .sort((a, b) => b.n - a.n || a.f.length - b.f.length).slice(0, 80).map(x => x.f) : [];
   let memory: { file: string; line: string }[] = [];
   if (folder) try {

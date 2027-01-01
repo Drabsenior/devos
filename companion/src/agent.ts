@@ -20,7 +20,7 @@ import { setBusy, setOnline, asleepMsSince } from './power.ts';
 import { guardFor, label, danger, withoutExclusions, remote, OUTWARD } from './memory.ts';
 import { onRateLimitEvent, addTaskTokens, sessionTotals, since, totalsOf, usageStatus } from './usage.ts';
 import { accountDir, activeAccount, type AccountId } from './accounts.ts';
-import { repoDir, isReal, projectFolders, workingProjects, SECRET, PROTECTED, bypassOn, envOn } from './folders.ts';
+import { repoDir, isReal, projectFolders, workingProjects, SECRET, guardedTop, bypassOn, envOn } from './folders.ts';
 import { sessionActivity, liveSessions } from './live.ts';
 import { queueAsk, dropAsk, describe } from './asks.ts';
 import { OPTIONS_RULE, DEPLOY_RULE, beforeOptions, findOptions } from './options.ts';
@@ -223,8 +223,8 @@ export function whyNotContinue(cwd: string | null, folder: string | null = cwd):
   if (!cwd) return "DevOS couldn't tell which folder this session works in.";
   const home = homedir();
   if (!cwd.startsWith(home + '/')) return `It works in ${folder}, outside your home folder: DevOS only works inside it.`;
-  const top = cwd.slice(home.length + 1).split('/')[0];
-  if (PROTECTED.test(top)) return `It works in ${folder}, inside ~/${top}. macOS asks on the Mac's screen before any program reads ~/${top}, so DevOS stays out of it. To continue it from the phone, move the project out of ~/${top} (for example to ~/${cwd.split('/').at(-1)}) and open it from there.`;
+  const top = guardedTop(cwd);
+  if (top) return `It works in ${folder}, inside ~/${top}. macOS asks on the Mac's screen before any program reads ~/${top}. To continue it from the phone, first add its folder as a project ("Folder on your Mac" where you pick a project) and tap Allow on the Mac.`;
   if (!existsSync(cwd)) return `The folder ${folder} is gone.`;
   return null;
 }

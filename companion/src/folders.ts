@@ -2,10 +2,11 @@
 // work in one too). Linking makes a folder readable by the code chat, inside its fence (no secret files, git's read
 // commands only). Only when the developer also turns on "Tasks can work here" do tasks run for it, each in its own git
 // worktree on its own branch: the developer's checkout is touched only by a merge they tap, and nothing is ever pushed.
+import { spawn } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync, type Dirent } from 'node:fs';
-import { readdir, stat } from 'node:fs/promises';
+import { readdir, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join, resolve, sep } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { db, now } from './db.ts';
 import { emit } from './events.ts';
 import { DATA, PROJECTS_DIR } from './config.ts';
@@ -53,14 +54,90 @@ export async function findRepos(fresh = false): Promise<{ path: string; name: st
   return list;
 }
 
-/** Link (or with null, unlink) a project to a folder on the Mac: a git repository inside the home folder. */
-/** A folder under ~/Desktop, ~/Documents or ~/Downloads: macOS asks on the Mac's screen before anyone reads there,
- *  so DevOS doesn't (no git, no shell). Returns the guarded folder's name, or null. */
+// A guarded folder (Desktop, Documents, Downloads) is opened only when the developer picks something in it (asked
+// 2027-01-01: some of their projects live there). The first read is made by a process of its own: macOS shows its
+// question on the Mac's screen and that process waits for the answer, while DevOS carries on.
+const opened = new Set<string>();   // the guarded folders macOS has let DevOS read since it started
+const asking = new Map<string, Promise<boolean>>();
+const topOf = (p: string) => p.startsWith(HOME + sep) ? p.slice(HOME.length + 1).split(sep)[0] : '';
+const guardedName = (top: string) => ['Desktop', 'Documents', 'Downloads'].find(n => n.toLowerCase() === top.toLowerCase()) ?? null;   // the Mac's disk ignores case
+
+/** A folder under ~/Desktop, ~/Documents or ~/Downloads that macOS hasn't let DevOS read yet: nothing there is touched
+ *  (no git, no shell). Returns the guarded folder's name, or null. */
 export function guardedTop(dir: string): string | null {
-  const home = homedir();
-  if (!dir.startsWith(home + sep)) return null;
-  const top = dir.slice(home.length + 1).split(sep)[0];
-  return PROTECTED.test(top) ? top : null;
+  const name = guardedName(topOf(dir));
+  return name && !opened.has(name) ? name : null;
+}
+
+/** Read a guarded folder once, in a process of its own. null: macOS is still waiting for an answer on the Mac. */
+function ask(name: string, wait: number): Promise<boolean | null> {
+  let answer = asking.get(name);
+  if (!answer) {
+    answer = new Promise<boolean>(done => {
+      const child = spawn(process.execPath, ['-e', 'require("node:fs").readdirSync(process.argv[1])', join(HOME, name)], { stdio: 'ignore' });
+      const end = (ok: boolean) => { asking.delete(name); if (ok) opened.add(name); done(ok); };
+      child.on('exit', code => end(code === 0));
+      child.on('error', () => end(false));
+    });
+    asking.set(name, answer);
+  }
+  return new Promise(done => { const t = setTimeout(() => done(null), wait); void answer.then(ok => { clearTimeout(t); done(ok); }); });
+}
+
+/** A folder the developer named ("~/Downloads/app", or a path pasted from Finder or a terminal), checked and made real. */
+export async function reach(path: string): Promise<string> {
+  const typed = path.trim().replace(/^(['"])(.*)\1$/, '$2').replace(/\\(?=[^\\])/g, '');
+  const check = async (p: string) => {
+    if (p !== HOME && !p.startsWith(HOME + sep)) throw new Error('only folders inside your home folder can be opened');
+    if (p.slice(HOME.length + 1).split(sep).some(part => part && any(OFF, part))) throw new Error("that folder can't be opened: it's hidden, or the Mac keeps settings there");
+    const name = guardedName(topOf(p));
+    if (!name || opened.has(name)) return;
+    const ok = await ask(name, 4000);
+    if (ok === null) throw new Error(`Your Mac is asking on its screen whether "node" (DevOS) may open ${name}. Tap Allow there, then try again.`);
+    if (!ok && existsSync(join(HOME, name))) throw new Error(`macOS didn't let DevOS open ${name}. On the Mac: System Settings → Privacy & Security → Files and Folders → node → turn on ${name}.`);
+  };
+  const abs = absPath(HOME, typed || '~');
+  await check(abs);
+  const real = await realpath(abs).catch(() => { throw new Error(`there's no folder at ${short(abs)}`); });
+  await check(real);
+  if (!(await stat(real)).isDirectory()) throw new Error("that's a file: pick the folder it's in");
+  return real;
+}
+
+const linkedNames = () => new Map((db.prepare('select name, folder from projects where folder is not null').all() as { name: string; folder: string }[]).map(r => [r.folder, r.name]));
+
+/** The folders inside one, for picking a project's ("" is the home folder). Names only. */
+export async function browseFolders(path: string) {
+  const dir = await reach(path);
+  const names = linkedNames();
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => { throw new Error(`DevOS can't read ${short(dir)}`); });
+  const folder = (p: string) => ({ path: short(p), git: !guardedTop(p) && existsSync(join(p, '.git')), project: names.get(p) ?? null });
+  return {
+    ...folder(dir),
+    parent: dir === HOME ? null : short(dirname(dir)),
+    // Your home folder, Downloads and the like hold projects; they aren't one.
+    usable: dir !== HOME && !(guardedName(topOf(dir)) && dirname(dir) === HOME),
+    folders: entries.filter(e => e.isDirectory() && !OFF.test(e.name) && e.name !== 'node_modules')
+      .sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }))
+      .map(e => ({ name: e.name, ...folder(join(dir, e.name)) })),
+  };
+}
+
+/** The project for a folder the developer picked: the one already linked to it, else one named after the folder (one
+ *  known only from notes or sessions gets the folder; a name another folder has gets a number). */
+export async function addFolder(path: string): Promise<{ project: string; folder: string; works: boolean }> {
+  const real = await reach(path);
+  if (real === HOME || (guardedName(topOf(real)) && dirname(real) === HOME)) throw new Error("pick a project's own folder");
+  let name = linkedNames().get(real);
+  if (!name) {
+    let base = real.split(sep).pop()!.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 36);
+    if (base.length < 2 || base === 'general') base = `${base || 'folder'}-project`;
+    const folderOf = db.prepare('select folder from projects where name = ?');
+    name = base;
+    for (let i = 2; (folderOf.get(name) as { folder: string | null } | undefined)?.folder; i++) name = `${base}-${i}`;
+    linkFolder(name, real, existsSync(join(real, '.git')) && !existsSync(join(PROJECTS_DIR, name, '.git')));
+  }
+  return { project: name, folder: short(real), works: worksHere(name) };
 }
 
 export function linkFolder(project: string, path: string | null, work = false) {
@@ -69,13 +146,13 @@ export function linkFolder(project: string, path: string | null, work = false) {
   }
   if (path == null || path === '') { db.prepare('update projects set folder = null, works = 0 where name = ?').run(project); emit(null, 'projects', {}); return null; }
   const abs = path.startsWith('~') ? join(HOME, path.slice(1)) : path;
-  const top = abs.startsWith(HOME + sep) ? abs.slice(HOME.length + 1).split(sep)[0] : '';
-  if (PROTECTED.test(top)) throw new Error(`macOS guards ~/${top}: DevOS doesn't read there. Move the project out of it to link it.`);   // before touching it
+  const refuse = (top: string) => new Error(`macOS guards ~/${top}: pick the folder with "Folder on your Mac" to let DevOS open it.`);
+  const closed = guardedTop(abs); if (closed) throw refuse(closed);   // before touching it
   let real: string; try { real = realpathSync(abs); } catch { throw new Error(`no folder at ${path}`); }
   if (!real.startsWith(HOME + sep)) throw new Error('only folders inside your home folder can be linked');
   const parts = real.slice(HOME.length + 1).split(sep);
   if (parts.some(part => OFF.test(part))) throw new Error('that folder can\'t be linked');
-  if (PROTECTED.test(parts[0])) throw new Error(`macOS guards ~/${parts[0]}: DevOS doesn't read there. Move the project out of it to link it.`);
+  const still = guardedTop(real); if (still) throw refuse(still);
   if (!statSync(real).isDirectory()) throw new Error('pick a project folder');
   // Without git a folder can still be read (2026-12-23: two of the developer's apps have none); a task needs its own branch.
   if (work && !existsSync(join(real, '.git'))) throw new Error(`${short(real)} isn't a git repository: Claude can read it, but tasks need git, for a branch of their own`);
@@ -88,7 +165,7 @@ export function linkFolder(project: string, path: string | null, work = false) {
 /** A project's linked folder, if it still exists. */
 export function linkedFolder(project: string): string | null {
   const r = db.prepare('select folder from projects where name = ?').get(project) as { folder: string | null } | undefined;
-  if (!r?.folder) return null;
+  if (!r?.folder || guardedTop(r.folder)) return null;
   try { return realpathSync(r.folder); } catch { return null; }
 }
 /** Every other project's linked folder: what a code chat may read besides its own project. */
@@ -193,7 +270,8 @@ export function closedToAssess(from: string, path: string, search = false): stri
     if (search && (p === '/' || (HOME + sep).startsWith(p + sep))) return "that's too wide to search: name a project's folder";
     if (!p.startsWith(HOME + sep)) return null;
     const top = p.slice(HOME.length + 1).split(sep)[0];
-    if (any(PROTECTED, top)) return `macOS asks on the Mac's screen before any program reads ~/${top}`;
+    // A project's own folder there, once picked and allowed, is looked at like any other.
+    if (any(PROTECTED, top) && !(!guardedTop(p) && [...linkedNames().keys()].some(f => p === f || p.startsWith(f + sep)))) return `macOS asks on the Mac's screen before any program reads ~/${top}`;
     return any(OFF, top) ? `~/${top} is where the Mac keeps settings and logins` : null;
   };
   const abs = absPath(from, path);
@@ -251,3 +329,7 @@ export async function linkAll(): Promise<{ project: string; folder: string; work
   }
   return out;
 }
+
+// Projects already linked inside a guarded folder: asked for again as DevOS starts, so they're there from the first
+// request. Nothing is read (and nothing asked) when there are none.
+await Promise.all([...new Set([...linkedNames().keys()].map(f => guardedName(topOf(f))).filter((n): n is string => !!n))].map(n => ask(n, 1500)));

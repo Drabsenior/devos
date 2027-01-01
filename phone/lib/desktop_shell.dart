@@ -295,7 +295,7 @@ class _Unreached extends StatelessWidget {
 }
 
 /// The far-left bar, as in an editor: the workspace, your other pages, and a few settings. Icons; [wide]: with
-/// their names, and with [numbers] the ones the top bar folds away (stats_bar.dart).
+/// their names, and with [numbers] the ones the workspace's stats fold away (stats_bar.dart).
 class _Rail extends StatelessWidget {
   const _Rail({required this.store, required this.at, required this.wide, required this.numbers, required this.onPick, required this.onNumber, required this.onWide, required this.onNumbers});
   final Store store;

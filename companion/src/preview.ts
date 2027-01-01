@@ -27,7 +27,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { db } from './db.ts';
 import { PORT, WORKTREES_DIR } from './config.ts';
-import { PROTECTED } from './folders.ts';
+import { guardedTop } from './folders.ts';
 import { kept, listening, stopKept, stopKeptOf } from './localhost.ts';
 
 const pexec = promisify(execFile);
@@ -75,7 +75,7 @@ export function kindOf(cmd: string): { kind: string; frontend: boolean } {
   return { kind: 'Server', frontend: false };
 }
 
-const inProtected = (dir: string) => dir.startsWith(HOME + '/') && PROTECTED.test(dir.slice(HOME.length + 1).split('/')[0]);
+const inProtected = (dir: string) => !!guardedTop(dir);
 
 function projectOf(dir: string): string {
   const linked = db.prepare("select name from projects where folder is not null and (? = folder or ? like folder || '/%') order by length(folder) desc").get(dir, dir) as { name: string } | undefined;

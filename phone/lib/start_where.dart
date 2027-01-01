@@ -3,6 +3,7 @@
 // (based on an existing one, read as its reference), the project DevOS guessed, or another.
 import 'package:flutter/material.dart';
 
+import 'folder_browser.dart';
 import 'ideas_screen.dart' show projectLabel;
 import 'screens.dart' show WhereChoice;
 import 'send_key.dart';
@@ -49,6 +50,10 @@ Future<Json?> askWhere(BuildContext context, Store store, {String? guess, String
               },
             ),
             if (known) project(guess, sub: "DevOS's guess: work inside this project"),
+            FolderTile(onTap: () async {
+              final n = await pickFolder(ctx, store, needsCode: true);
+              if (n != null && ctx.mounted) Navigator.pop(ctx, {'action': 'start', 'project': n});
+            }),
             const Divider(),
             if (where) Padding(padding: const EdgeInsets.fromLTRB(16, 4, 16, 8), child: WhereChoice(onChanged: () => set(() {}))),
             for (final p in store.projects) if (p != guess) project(p),

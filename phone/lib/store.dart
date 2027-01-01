@@ -1918,6 +1918,23 @@ class Store extends ChangeNotifier with WidgetsBindingObserver {
     return (j['linked'] as List).length;
   }
 
+  /// The folders inside one on the Mac ('' is the home folder), to pick a project's.
+  Future<Json> browseFolders(String path) async {
+    final r = await http.get(Uri.parse('${pairing!.base}/api/folders/browse?path=${Uri.encodeQueryComponent(path)}'), headers: _headers).timeout(const Duration(seconds: 15));
+    final j = jsonDecode(r.body) as Json;
+    if (r.statusCode != 200) throw Exception(j['error'] ?? 'HTTP ${r.statusCode}');
+    return j;
+  }
+
+  /// The project for a folder picked on the Mac: the one it has, else a new one.
+  Future<Json> addFolder(String path) async {
+    final j = await _post('/api/folders/add', {'path': path});
+    projectDetails = List<Json>.from(j['details'] as List);
+    projects = List<String>.from(j['projects'] as List);
+    notifyListeners();
+    return j;
+  }
+
   /// One Claude Code session's recent activity: your prompts, Claude's answers, its tool calls and their results.
   Future<Json> sessionActivity(String id) async {
     final r = await http.get(Uri.parse('${pairing!.base}/api/live/$id'), headers: _headers).timeout(const Duration(seconds: 15));

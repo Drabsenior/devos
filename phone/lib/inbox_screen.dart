@@ -4,6 +4,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'folder_browser.dart';
 import 'ideas_screen.dart';
 import 'screens.dart';
 import 'send_key.dart';
@@ -700,7 +701,14 @@ class _ChooseSheetState extends State<ChooseSheet> {
                     onChanged: (v) => setState(() => _ideaProject = v),
                   ),
                 ),
-                const SizedBox(width: 8),
+                IconButton(
+                  tooltip: 'Folder on your Mac',
+                  icon: const Icon(Icons.folder_open),
+                  onPressed: () async {
+                    final n = await pickFolder(context, store);
+                    if (n != null && mounted) setState(() => _ideaProject = n);
+                  },
+                ),
                 BusyButton(
                   onPressed: () => widget.onChoice({'action': 'idea', if (_ideaProject != null) 'project': _ideaProject}, false),
                   label: const Text('File it'),
@@ -710,12 +718,24 @@ class _ChooseSheetState extends State<ChooseSheet> {
             const Divider(height: 24),
             Text('New task in a project', style: theme.textTheme.titleSmall),
             // The picker on a line of its own: beside both buttons there was no room for it on a phone.
-            DropdownButton<String>(
-              isExpanded: true,
-              value: _project,
-              items: [for (final p in store.projects) DropdownMenuItem(value: p, child: Text(p, overflow: TextOverflow.ellipsis))],
-              onChanged: (v) => setState(() => _project = v),
-            ),
+            Row(children: [
+              Expanded(
+                child: DropdownButton<String>(
+                  isExpanded: true,
+                  value: _project,
+                  items: [for (final p in store.projects) DropdownMenuItem(value: p, child: Text(p, overflow: TextOverflow.ellipsis))],
+                  onChanged: (v) => setState(() => _project = v),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Folder on your Mac',
+                icon: const Icon(Icons.folder_open),
+                onPressed: () async {
+                  final n = await pickFolder(context, store, needsCode: true);
+                  if (n != null && mounted) setState(() => _project = n);
+                },
+              ),
+            ]),
             Wrap(spacing: 8, runSpacing: 4, children: [
               BusyButton(
                 onPressed: _project == null ? null : () => widget.onChoice({'action': 'start', 'project': _project}, true),

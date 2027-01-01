@@ -14,7 +14,7 @@ import { CLAUDE_BIN, PROJECTS_DIR, agentEnv } from './config.ts';
 import { db, now } from './db.ts';
 import { emit } from './events.ts';
 import { notify } from './push.ts';
-import { PROTECTED } from './folders.ts';
+import { guardedTop } from './folders.ts';
 import { GENERAL, createIdea, projectName, outOfQuiet } from './ideas.ts';
 
 const ROOT = process.env.DEVOS_CLAUDE_PROJECTS ?? `${homedir()}/.claude/projects`;
@@ -38,7 +38,7 @@ type Item = { id: string; session_id: string; n: number; project: string; cwd: s
   last_at: string; status: string; snooze_until: string | null; note_id: string | null };
 
 const short = (p: string) => (p.startsWith(HOME) ? `~${p.slice(HOME.length)}` : p);
-export const guarded = (p: string) => { const top = p.startsWith(HOME + sep) ? p.slice(HOME.length + 1).split(sep)[0] : ''; return PROTECTED.test(top); };
+export const guarded = (p: string) => !!guardedTop(p);
 /** DevOS's own folders: its sandbox and task copies are DevOS's work, not the developer's sessions. */
 const ours = (dir: string) => /devos-worktrees|devos-spike-sandbox/.test(dir);
 

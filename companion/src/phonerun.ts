@@ -11,12 +11,12 @@ import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DATA } from './config.ts';
 import { db, getTask } from './db.ts';
-import { PROTECTED } from './folders.ts';
+import { guardedTop, PROTECTED } from './folders.ts';
 import { dialOut } from './tailnet.ts';
 
 const run = promisify(execFile);
 const HOME = homedir();
-const inProtected = (dir: string) => dir.startsWith(HOME + '/') && PROTECTED.test(dir.slice(HOME.length + 1).split('/')[0]);
+const inProtected = (dir: string) => !!guardedTop(dir);
 const short = (p: string) => p.replace(HOME, '~');
 
 const find = (name: string, dirs: string[]) => [...(process.env.PATH ?? '').split(':'), ...dirs].filter(Boolean).map(d => join(d, name)).find(p => existsSync(p)) ?? null;

@@ -32,6 +32,7 @@ The real DevOS code. Plan: `docs/BUILD_PLAN.md`. Decisions: `docs/adr/` (follow 
 - Shift+Enter sends on the Mac, Enter is a new line (`phone/lib/send_key.dart`: put `SendKey` around a new writing box, with what its button does): `phone/test/send_key_test.dart`.
 - Lists of notes: the most recent on top, by last activity (`byRecent`, `lastActive` in `phone/lib/ideas_screen.dart`; only Today, Next and Planning keep the developer's order): `phone/test/recent_first_test.dart`.
 - Terminal: `npx tsx scripts/term-test.ts <scratch dir>` (no Claude calls); the page is re-read per request, so page fixes need only reopening it on the phone.
+- "Folder on your Mac" (a project picked by its folder, ADR 0048; `src/folders.ts`, `phone/lib/folder_browser.dart`): `npx tsx scripts/browse-test.ts <scratch dir>`, then the same with `again` after it (a made-up home folder, no Claude calls); `phone/test/folder_browser_test.dart`.
 - Git status of projects: `npx tsx scripts/git-test.ts <scratch dir>` (a made-up home folder, no Claude calls; `--claude` adds three short Haiku replies); `GET /api/projects/<name>/git`.
 - The Mac app's left bar (icons, or with names and the numbers unfolded; `phone/lib/desktop_shell.dart`) and the top bar's arrow (`stats_bar.dart`): `phone/test/left_bar_test.dart` (`SHOTS=<folder> flutter test --update-goldens test/left_bar_test.dart` saves pictures), `phone/test/workspace_test.dart`.
 - With DevOS open, only what needs you pops up and sounds (`interrupts` in `phone/lib/sounds.dart`): `phone/test/sounds_test.dart`.
